@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -31,15 +32,16 @@ const ctxSessionKey ctxKey = "session"
 
 // Server holds shared dependencies for HTTP handlers.
 type Server struct {
-	cfg     config.Config
-	store   *store.Store
-	ints    *integrations.Manager
-	mon     *monitor.Runner
-	broker  *events.Broker
-	logger  *slog.Logger
-	version string
-	mux     *http.ServeMux
-	handler http.Handler
+	cfg          config.Config
+	store        *store.Store
+	ints         *integrations.Manager
+	mon          *monitor.Runner
+	broker       *events.Broker
+	logger       *slog.Logger
+	version      string
+	loginLimiter *loginRateLimiter
+	mux          *http.ServeMux
+	handler      http.Handler
 }
 
 // New wires routes and middleware into a ready-to-serve Server.
@@ -53,19 +55,20 @@ func New(
 	version string,
 ) *Server {
 	s := &Server{
-		cfg:     cfg,
-		store:   st,
-		ints:    ints,
-		mon:     mon,
-		broker:  broker,
-		logger:  logger,
-		version: version,
-		mux:     http.NewServeMux(),
+		cfg:          cfg,
+		store:        st,
+		ints:         ints,
+		mon:          mon,
+		broker:       broker,
+		logger:       logger,
+		version:      version,
+		loginLimiter: newLoginRateLimiter(10, 5*time.Minute),
+		mux:          http.NewServeMux(),
 	}
 	s.routes()
 
 	csrf := http.NewCrossOriginProtection()
-	s.handler = s.requestLogger(csrf.Handler(s.mux))
+	s.handler = s.requestLogger(s.securityHeaders(csrf.Handler(s.mux)))
 	return s
 }
 
@@ -90,6 +93,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /d/{slug}", s.handlePublicDashboard)
 	s.mux.HandleFunc("GET /d/{slug}/fragment", s.handlePublicDashboardFragment)
 	s.mux.HandleFunc("GET /d/{slug}/events", s.handlePublicDashboardEvents)
+	s.mux.HandleFunc("GET /d/{slug}/telemetry.json", s.handlePublicDashboardTelemetryJSON)
 
 	// Authenticated routes.
 	auth := func(pattern string, fn http.HandlerFunc) {
@@ -100,14 +104,18 @@ func (s *Server) routes() {
 		http.Redirect(w, r, "/racks", http.StatusSeeOther)
 	})
 	auth("GET /events", s.handleEvents)
+	auth("GET /account", s.handleAccountPage)
+	auth("POST /account/password", s.handleChangePassword)
 
-	// Sites & Racks.
+	// Sites, Racks & Custom Templates.
 	auth("POST /sites", s.handleCreateSite)
 	auth("GET /racks", s.handleRacksIndex)
 	auth("POST /racks", s.handleCreateRack)
 	auth("GET /racks/{id}", s.handleRackDetail)
 	auth("GET /racks/{id}/fragment", s.handleRackFragment)
+	auth("GET /racks/{id}/telemetry.json", s.handleRackTelemetryJSON)
 	auth("GET /racks/{id}/slot/{u}", s.handleSlotPicker)
+	auth("POST /racks/{id}/update", s.handleUpdateRack)
 	auth("POST /racks/{id}/delete", s.handleDeleteRack)
 	auth("POST /racks/{id}/devices/from-template", s.handleMountTemplate)
 	auth("POST /racks/{id}/devices/{devId}/move", s.handleMoveDevice)
@@ -117,6 +125,11 @@ func (s *Server) routes() {
 	auth("GET /racks/{id}/devices/{devId}/ports/{portId}/inspector", s.handlePortInspector)
 	auth("POST /racks/{id}/cables", s.handleCreateCable)
 	auth("POST /racks/{id}/cables/{cableId}/delete", s.handleDeleteCable)
+
+	auth("GET /templates", s.handleTemplatesPage)
+	auth("POST /templates", s.handleCreateTemplate)
+	auth("POST /templates/{id}/update", s.handleUpdateTemplate)
+	auth("POST /templates/{id}/delete", s.handleDeleteTemplate)
 
 	// Audited live actions.
 	auth("POST /actions/devices/{devId}/restart", s.handleActionRestartDevice)
@@ -128,6 +141,8 @@ func (s *Server) routes() {
 	auth("GET /integrations", s.handleIntegrationsPage)
 	auth("POST /integrations", s.handleCreateIntegration)
 	auth("POST /integrations/sync-all", s.handleSyncAllIntegrations)
+	auth("POST /integrations/{id}/update", s.handleUpdateIntegration)
+	auth("POST /integrations/{id}/test", s.handleTestIntegration)
 	auth("POST /integrations/{id}/sync", s.handleSyncOneIntegration)
 	auth("POST /integrations/{id}/delete", s.handleDeleteIntegration)
 	auth("POST /integrations/mount", s.handleMountLiveDevice)
@@ -136,7 +151,10 @@ func (s *Server) routes() {
 	auth("GET /ipam", s.handleIPAMPage)
 	auth("POST /ipam/networks", s.handleCreateNetwork)
 	auth("POST /ipam/networks/{id}/delete", s.handleDeleteNetwork)
+	auth("GET /ipam/networks/{id}/next-ip", s.handleNextFreeIP)
 	auth("POST /ipam/networks/{id}/allocations", s.handleUpsertAllocation)
+	auth("POST /ipam/allocations/{id}/update", s.handleUpdateAllocation)
+	auth("POST /ipam/allocations/{id}/clear-conflict", s.handleClearIPConflict)
 	auth("POST /ipam/allocations/{id}/delete", s.handleDeleteAllocation)
 	auth("POST /ipam/reconcile", s.handleReconcileIPAM)
 
@@ -145,9 +163,11 @@ func (s *Server) routes() {
 	auth("GET /probes/fragment", s.handleProbesFragment)
 	auth("POST /probes", s.handleCreateProbe)
 	auth("POST /probes/run-all", s.handleRunAllProbes)
+	auth("POST /probes/{id}/update", s.handleUpdateProbe)
 	auth("POST /probes/{id}/toggle", s.handleToggleProbe)
 	auth("POST /probes/{id}/delete", s.handleDeleteProbe)
 	auth("POST /alerts/webhooks", s.handleCreateWebhook)
+	auth("POST /alerts/webhooks/{id}/test", s.handleTestWebhook)
 	auth("POST /alerts/webhooks/{id}/delete", s.handleDeleteWebhook)
 	auth("POST /alerts/{id}/ack", s.handleAckAlert)
 
@@ -159,6 +179,7 @@ func (s *Server) routes() {
 	auth("POST /dashboards/{id}/update", s.handleUpdateDashboard)
 	auth("POST /dashboards/{id}/delete", s.handleDeleteDashboard)
 	auth("POST /dashboards/{id}/widgets", s.handleCreateWidget)
+	auth("POST /dashboards/{id}/widgets/{wid}/update", s.handleUpdateWidget)
 	auth("POST /dashboards/{id}/widgets/{wid}/move", s.handleMoveWidget)
 	auth("POST /dashboards/{id}/widgets/{wid}/resize", s.handleResizeWidget)
 	auth("POST /dashboards/{id}/widgets/{wid}/delete", s.handleDeleteWidget)
@@ -254,24 +275,34 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	s.streamSSE(w, r)
+	s.streamSSE(w, r, nil, nil)
 }
 
-func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request) {
+func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, topics []string, authCheck func() bool) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	ch, unsub, err := s.broker.Subscribe(topics...)
+	if err != nil {
+		if errors.Is(err, events.ErrTooManySubscribers) {
+			http.Error(w, "too many active live streams", http.StatusServiceUnavailable)
+			return
+		}
+		http.Error(w, "live stream unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer unsub()
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ch, unsub := s.broker.Subscribe()
-	defer unsub()
-
-	_, _ = fmt.Fprint(w, ": connected\n\n")
+	if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
+		return
+	}
 	flusher.Flush()
 
 	keepalive := time.NewTicker(25 * time.Second)
@@ -281,14 +312,29 @@ func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.broker.Done():
+			return
 		case <-keepalive.C:
-			_, _ = fmt.Fprint(w, ": ping\n\n")
+			if authCheck != nil && !authCheck() {
+				return
+			}
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 		case ev, open := <-ch:
 			if !open {
 				return
 			}
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Topic, ev.Payload)
+			if strings.HasPrefix(ev.Topic, "dashboard-auth:") {
+				if authCheck != nil && !authCheck() {
+					return
+				}
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Topic, ev.Payload); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}
@@ -324,4 +370,10 @@ func checkPublicDashboardAccess(d store.Dashboard, r *http.Request) bool {
 	}
 	provided := r.URL.Query().Get("token")
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(d.AccessToken)) == 1
+}
+
+func (s *Server) recordAuditBestEffort(ctx context.Context, actor, action, targetType, targetName, detail, status string) {
+	if _, err := s.store.RecordAudit(ctx, actor, action, targetType, targetName, detail, status); err != nil {
+		s.logger.Warn("record audit failed", "action", action, "target", targetName, "err", err)
+	}
 }

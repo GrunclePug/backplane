@@ -1,10 +1,12 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/grunclepug/backplane/internal/store"
 	"github.com/grunclepug/backplane/internal/views"
 )
 
@@ -22,15 +24,6 @@ func (s *Server) handleSetupForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
-	count, err := s.store.UserCount(r.Context())
-	if err != nil {
-		http.Error(w, "database error", http.StatusInternalServerError)
-		return
-	}
-	if count > 0 {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
 	if err := r.ParseForm(); err != nil {
 		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", "Invalid form submission", s.version))
 		return
@@ -51,12 +44,16 @@ func (s *Server) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.store.CreateUser(r.Context(), username, password)
+	user, err := s.store.CreateInitialUser(r.Context(), username, password)
+	if errors.Is(err, store.ErrSetupComplete) {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
 	if err != nil {
 		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", err.Error(), s.version))
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), user.Username, "setup_admin", "user", user.Username, "initial administrator created", "ok")
+	s.recordAuditBestEffort(r.Context(), user.Username, "setup_admin", "user", user.Username, "initial administrator created", "ok")
 
 	if err := s.startSessionCookie(w, r, user.ID); err != nil {
 		s.render(w, r, http.StatusInternalServerError, views.AuthPage("setup", "Could not start session", s.version))
@@ -81,6 +78,14 @@ func (s *Server) handleLoginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	allowed, shouldAudit := s.loginLimiter.Allow(ip)
+	if !allowed {
+		w.Header().Set("Retry-After", "300")
+		s.render(w, r, http.StatusTooManyRequests, views.AuthPage("login", "Too many failed login attempts. Please wait a few minutes and try again.", s.version))
+		return
+	}
+
 	if err := r.ParseForm(); err != nil {
 		s.render(w, r, http.StatusBadRequest, views.AuthPage("login", "Invalid form submission", s.version))
 		return
@@ -90,15 +95,19 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	user, err := s.store.AuthenticateUser(r.Context(), username, password)
 	if err != nil {
-		_ = s.store.RecordAudit(r.Context(), username, "login", "auth", username, "invalid credentials", "denied")
+		if shouldAudit {
+			s.recordAuditBestEffort(r.Context(), username, "login", "auth", username, "invalid credentials from "+ip, "denied")
+		}
 		s.render(w, r, http.StatusUnauthorized, views.AuthPage("login", "Invalid username or password", s.version))
 		return
 	}
+
+	s.loginLimiter.Reset(ip)
 	if err := s.startSessionCookie(w, r, user.ID); err != nil {
 		s.render(w, r, http.StatusInternalServerError, views.AuthPage("login", "Could not create session", s.version))
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), user.Username, "login", "auth", user.Username, r.RemoteAddr, "ok")
+	s.recordAuditBestEffort(r.Context(), user.Username, "login", "auth", user.Username, ip, "ok")
 	http.Redirect(w, r, "/racks", http.StatusSeeOther)
 }
 
@@ -107,7 +116,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookieName); err == nil {
 		_ = s.store.DeleteSession(r.Context(), c.Value)
 	}
-	_ = s.store.RecordAudit(r.Context(), sess.Username, "logout", "auth", sess.Username, "signed out", "ok")
+	s.recordAuditBestEffort(r.Context(), sess.Username, "logout", "auth", sess.Username, "signed out", "ok")
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
@@ -118,6 +127,42 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Secure:   s.cfg.SecureCookies,
 	})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (s *Server) handleAccountPage(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, http.StatusOK, views.AccountPage(s.pageMeta(r, "Account", "account")))
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	sess := currentSession(r)
+	if err := r.ParseForm(); err != nil {
+		redirectWithMsg(w, r, "/account", "err", "Invalid form submission")
+		return
+	}
+	current := r.FormValue("current_password")
+	nextPass := r.FormValue("new_password")
+	confirm := r.FormValue("confirm_password")
+
+	if len(nextPass) < 8 {
+		redirectWithMsg(w, r, "/account", "err", "New password must be at least 8 characters")
+		return
+	}
+	if nextPass != confirm {
+		redirectWithMsg(w, r, "/account", "err", "New passwords do not match")
+		return
+	}
+	if err := s.store.ChangePassword(r.Context(), sess.UserID, current, nextPass); err != nil {
+		s.recordAuditBestEffort(r.Context(), sess.Username, "change_password", "user", sess.Username, "failed verification", "denied")
+		redirectWithMsg(w, r, "/account", "err", err.Error())
+		return
+	}
+	// Rotate active session cookie on password change.
+	if c, err := r.Cookie(sessionCookieName); err == nil {
+		_ = s.store.DeleteSession(r.Context(), c.Value)
+	}
+	_ = s.startSessionCookie(w, r, sess.UserID)
+	s.recordAuditBestEffort(r.Context(), sess.Username, "change_password", "user", sess.Username, "password updated", "ok")
+	redirectWithMsg(w, r, "/account", "ok", "Password updated")
 }
 
 func (s *Server) startSessionCookie(w http.ResponseWriter, r *http.Request, userID int64) error {

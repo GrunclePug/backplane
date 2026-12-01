@@ -21,6 +21,9 @@ templ RacksIndexPage(meta PageMeta, sites []store.Site, items []RackCardItem) {
 				<p class="text-sm text-mute mt-1">Physical elevations, patch cabling, and live hardware telemetry across your sites.</p>
 			</div>
 			<div class="flex items-center gap-2">
+				<a href="/templates" class="rounded border border-line bg-well px-3 py-1.5 text-xs font-medium text-mute hover:border-line-strong hover:text-ink">
+					Templates
+				</a>
 				<details class="relative">
 					<summary class="list-none cursor-pointer rounded border border-line bg-raised px-3 py-1.5 text-xs font-medium text-ink hover:border-line-strong">
 						Add site
@@ -118,6 +121,11 @@ templ RacksIndexPage(meta PageMeta, sites []store.Site, items []RackCardItem) {
 											<span class="h-1.5 w-1.5 rounded-full bg-bad"></span>
 											{ fmt.Sprintf("%d offline", item.Summary.OfflineCount) }
 										</span>
+									} else if item.Summary.StaleCount > 0 {
+										<span class="inline-flex items-center gap-1 font-mono text-[11px] text-warn">
+											<span class="h-1.5 w-1.5 rounded-full bg-warn"></span>
+											{ fmt.Sprintf("%d stale", item.Summary.StaleCount) }
+										</span>
 									} else if item.Summary.OnlineCount > 0 {
 										<span class="inline-flex items-center gap-1 font-mono text-[11px] text-good">
 											<span class="h-1.5 w-1.5 rounded-full bg-good"></span>
@@ -145,7 +153,11 @@ templ RacksIndexPage(meta PageMeta, sites []store.Site, items []RackCardItem) {
 								</div>
 								<div>
 									<div class="text-[11px] text-mute">Live PoE</div>
-									<div class="font-mono font-medium text-warn">{ fmt.Sprintf("%.1f W", item.Summary.LivePoEWatts) }</div>
+									if item.Summary.PoEWattsKnown {
+										<div class="font-mono font-medium text-warn">{ fmt.Sprintf("%.1f W", item.Summary.LivePoEWatts) }</div>
+									} else {
+										<div class="font-mono font-medium text-mute">—</div>
+									}
 								</div>
 							</div>
 						</div>
@@ -158,7 +170,12 @@ templ RacksIndexPage(meta PageMeta, sites []store.Site, items []RackCardItem) {
 
 templ RackDetailPage(meta PageMeta, data RackViewData) {
 	@AppShell(meta) {
-		<div id="rack-studio" data-rack-id={ strconv.FormatInt(data.Rack.ID, 10) } class="flex-1 min-h-[calc(100vh-3rem)] flex flex-col">
+		<div
+			id="rack-studio"
+			data-rack-id={ strconv.FormatInt(data.Rack.ID, 10) }
+			data-telemetry-url={ fmt.Sprintf("/racks/%d/telemetry.json", data.Rack.ID) }
+			class="flex-1 min-h-[calc(100vh-3rem)] flex flex-col"
+		>
 			<!-- Studio Control Bar -->
 			<div class="border-b border-line bg-panel px-4 py-2 flex flex-wrap items-center justify-between gap-3">
 				<div class="flex items-center gap-3 min-w-0">
@@ -195,6 +212,56 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 						<button type="button" data-rack-zoom="1" class="rounded bg-raised px-2 py-0.5 text-ink cursor-pointer">100%</button>
 						<button type="button" data-rack-zoom="1.15" class="rounded px-2 py-0.5 text-mute hover:text-ink cursor-pointer">115%</button>
 					</div>
+					<!-- Edit Rack Cabinet Settings -->
+					<details class="relative">
+						<summary class="list-none cursor-pointer rounded border border-line bg-well px-2.5 py-1 text-xs text-mute hover:border-line-strong hover:text-ink">Edit</summary>
+						<div class="absolute right-0 mt-2 w-80 z-30 rounded-md border border-line-strong bg-panel p-4 shadow-2xl">
+							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/update", data.Rack.ID)) } class="space-y-2.5 text-xs">
+								<input type="hidden" name="face" value={ data.Face }/>
+								<h3 class="font-medium text-ink">Edit rack cabinet</h3>
+								<div>
+									<label class="block text-[11px] text-mute mb-0.5">Name</label>
+									<input type="text" name="name" value={ data.Rack.Name } required class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
+								</div>
+								<div>
+									<label class="block text-[11px] text-mute mb-0.5">Location</label>
+									<input type="text" name="location" value={ data.Rack.Location } class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
+								</div>
+								<div class="grid grid-cols-2 gap-2 font-mono">
+									<div>
+										<label class="block font-sans text-[11px] text-mute mb-0.5">Height (U)</label>
+										<input type="number" name="u_height" value={ strconv.Itoa(data.Rack.UHeight) } min="4" max="60" class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
+									</div>
+									<div>
+										<label class="block font-sans text-[11px] text-mute mb-0.5">Depth (mm)</label>
+										<input type="number" name="depth_mm" value={ strconv.Itoa(data.Rack.DepthMM) } min="300" max="1400" class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
+									</div>
+								</div>
+								<div class="grid grid-cols-2 gap-2 font-mono">
+									<div>
+										<label class="block font-sans text-[11px] text-mute mb-0.5">Power budget (W)</label>
+										<input type="number" name="power_budget_w" value={ strconv.Itoa(data.Rack.PowerBudgetW) } min="0" class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
+									</div>
+									<div>
+										<label class="block font-sans text-[11px] text-mute mb-0.5">Weight limit (kg)</label>
+										<input type="number" step="1" name="weight_limit_kg" value={ fmt.Sprintf("%.0f", data.Rack.WeightLimitKG) } min="0" class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
+									</div>
+								</div>
+								<div>
+									<label class="block text-[11px] text-mute mb-0.5">U numbering</label>
+									<select name="numbering" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
+										<option value="bottom_up" selected?={ data.Rack.Numbering != "top_down" }>Bottom-up (EIA)</option>
+										<option value="top_down" selected?={ data.Rack.Numbering == "top_down" }>Top-down</option>
+									</select>
+								</div>
+								<div>
+									<label class="block text-[11px] text-mute mb-0.5">Notes</label>
+									<textarea name="notes" rows="2" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">{ data.Rack.Notes }</textarea>
+								</div>
+								<button type="submit" class="w-full rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-accent-hover cursor-pointer">Save rack</button>
+							</form>
+						</div>
+					</details>
 					<!-- Shortcuts Hint -->
 					<details class="relative hidden lg:block">
 						<summary class="list-none cursor-pointer rounded border border-line bg-well px-2 py-1 font-mono text-[11px] text-mute hover:text-ink" title="Keyboard shortcuts">?</summary>
@@ -246,6 +313,10 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 				<!-- Left Rail: Searchable Hardware Palette + Cable Manifest -->
 				<aside class="lg:col-span-3 xl:col-span-2 border-b lg:border-b-0 lg:border-r border-line bg-panel flex flex-col min-h-0">
 					<div class="p-3 border-b border-line space-y-2">
+						<div class="flex items-center justify-between text-[11px]">
+							<span class="font-medium text-mute">Hardware palette</span>
+							<a href="/templates" class="text-accent hover:underline">+ Custom</a>
+						</div>
 						<input
 							id="palette-search"
 							type="search"
@@ -290,6 +361,7 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/from-template", data.Rack.ID)) }>
 									<input type="hidden" name="template_id" value={ strconv.FormatInt(t.ID, 10) }/>
 									<input type="hidden" name="face" value={ defaultMountFace(data.Face) }/>
+									<input type="hidden" name="view_face" value={ data.Face }/>
 									<button
 										type="submit"
 										title="Mount in first open slot"
@@ -327,12 +399,11 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 					</div>
 				</aside>
 				<!-- Center Stage: Live Rack Cabinet on Blueprint Dot Grid -->
+				<!-- Note: Live polls patch DOM in-place via /racks/{id}/telemetry.json so zoom, drag, patch & tooltips never reset. -->
 				<section class="lg:col-span-6 xl:col-span-7 bench-grid overflow-auto p-4 md:p-6 flex flex-col">
 					<div
 						id="rack-elevations-live"
-						hx-get={ fmt.Sprintf("/racks/%d/fragment?face=%s", data.Rack.ID, data.Face) }
-						hx-trigger="backplane:refresh from:body"
-						hx-swap="innerHTML"
+						data-fragment-url={ fmt.Sprintf("/racks/%d/fragment?face=%s", data.Rack.ID, data.Face) }
 					>
 						@RackElevationsLiveFragment(data)
 					</div>
@@ -361,7 +432,13 @@ templ RackElevationsLiveFragment(data RackViewData) {
 		</div>
 		<div>
 			<span class="text-mute mr-2">Live PoE</span>
-			<span class="font-mono font-medium text-warn">{ fmt.Sprintf("%.1f W", data.Summary.LivePoEWatts) }</span>
+			<span data-tele-summary="poe" class="font-mono font-medium text-warn">
+				if data.Summary.PoEWattsKnown {
+					{ fmt.Sprintf("%.1f W", data.Summary.LivePoEWatts) }
+				} else {
+					—
+				}
+			</span>
 		</div>
 		<div>
 			<span class="text-mute mr-2">Weight</span>
@@ -369,10 +446,19 @@ templ RackElevationsLiveFragment(data RackViewData) {
 		</div>
 		<div class="flex items-center gap-2">
 			<span class="text-mute">Live</span>
-			<span class="font-mono font-medium text-good">{ fmt.Sprintf("%d online", data.Summary.OnlineCount) }</span>
-			if data.Summary.OfflineCount > 0 {
-				<span class="font-mono font-medium text-bad">{ fmt.Sprintf("%d offline", data.Summary.OfflineCount) }</span>
-			}
+			<span data-tele-summary="live" class="font-mono font-medium text-good">
+				if data.WarmingUp && data.Summary.OnlineCount == 0 && data.Summary.OfflineCount == 0 {
+					Syncing…
+				} else {
+					{ fmt.Sprintf("%d online", data.Summary.OnlineCount) }
+				}
+			</span>
+			<span data-tele-summary="offline" class="font-mono font-medium text-bad" hidden?={ data.Summary.OfflineCount == 0 }>
+				{ fmt.Sprintf("%d offline", data.Summary.OfflineCount) }
+			</span>
+			<span data-tele-summary="stale" class="rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 font-mono text-[10px] text-warn" hidden?={ data.Summary.StaleCount == 0 }>
+				{ fmt.Sprintf("%d stale", data.Summary.StaleCount) }
+			</span>
 		</div>
 	</div>
 	<!-- Zoomable Cabinet Stage -->
@@ -396,6 +482,7 @@ templ RackElevationCanvas(data RackViewData, face string, rows []RackRow) {
 		data-rack-canvas
 		data-rack-id={ strconv.FormatInt(data.Rack.ID, 10) }
 		data-u-height={ strconv.Itoa(data.Rack.UHeight) }
+		data-face={ face }
 		data-cables={ CablesJSON(data.Cables) }
 	>
 		<!-- Cabinet Top Frame -->
@@ -426,7 +513,7 @@ templ RackElevationCanvas(data RackViewData, face string, rows []RackRow) {
 						if row.Span > 1 {
 							<div class="flex flex-col justify-between h-full py-1 text-[9px]">
 								<span>{ fmt.Sprintf("%02d", row.LabelTop) }</span>
-								<span>{ fmt.Sprintf("%02d", row.LabelTop-row.Span+1) }</span>
+								<span>{ fmt.Sprintf("%02d", row.LabelBottom) }</span>
 							</div>
 						} else {
 							<span>{ fmt.Sprintf("%02d", row.LabelTop) }</span>
@@ -480,10 +567,13 @@ templ RackDeviceUnit(data RackViewData, dev store.Device) {
 	{{ primaryPorts, opticalPorts := SplitPortBanks(ports) }}
 	{{ guests := data.Live.Guests[dev.ID] }}
 	{{ pools := data.Live.Pools[dev.ID] }}
+	{{ probeSt := ProbeRollupStatus(data.Live.ProbesByDev[dev.ID]) }}
 	{{ bays := DriveBaySlice(dev.UHeight, dev.Category) }}
 	<div
 		draggable={ strconv.FormatBool(!data.ReadOnly) }
+		data-device-id={ strconv.FormatInt(dev.ID, 10) }
 		data-drag-device-id={ strconv.FormatInt(dev.ID, 10) }
+		data-device-face={ dev.Face }
 		data-u-position={ strconv.Itoa(dev.UPosition) }
 		data-u-height={ strconv.Itoa(dev.UHeight) }
 		if !data.ReadOnly {
@@ -498,8 +588,8 @@ templ RackDeviceUnit(data RackViewData, dev store.Device) {
 		<!-- Left Identity Block (LCM OLED for UniFi, Status LED for servers) -->
 		<div class="flex items-center gap-2 min-w-0 shrink-0 max-w-[33%]">
 			if dev.FaceStyle == "unifi_silver" {
-				<div class="unifi-lcm" aria-hidden="true">
-					if hasLive && ld.PoETotalW > 0 {
+				<div class="unifi-lcm" data-tele-lcm aria-hidden="true">
+					if hasLive && ld.PoEWattsKnown && ld.PoETotalW > 0 {
 						<span class="text-amber-300 font-medium">{ fmt.Sprintf("%.0fW", ld.PoETotalW) }</span>
 					} else if hasLive && ld.State == "online" {
 						<span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
@@ -509,12 +599,17 @@ templ RackDeviceUnit(data RackViewData, dev store.Device) {
 					}
 				</div>
 			} else if hasLive {
-				<span class={ liveStateDotClass(ld.State) } title={ "State: " + ld.State }></span>
+				<span data-tele-dot class={ liveStateDotClass(ld.State) } title={ "State: " + ld.State }></span>
 			} else {
-				<span class="h-2 w-2 rounded-full bg-faint/60 shrink-0"></span>
+				<span data-tele-dot class="h-2 w-2 rounded-full bg-faint/60 shrink-0"></span>
 			}
 			<div class="min-w-0">
-				<div class="text-xs font-semibold truncate leading-tight">{ dev.Name }</div>
+				<div class="flex items-center gap-1.5">
+					<span class="text-xs font-semibold truncate leading-tight">{ dev.Name }</span>
+					if probeSt != "" {
+						<span data-tele-probe class={ probeDotClass(probeSt, true) } title={ "Linked probe: " + probeSt }></span>
+					}
+				</div>
 				<div class={ deviceSubtitleClass(dev.FaceStyle) }>
 					{ dev.Model }
 					if dev.MgmtIP != "" {
@@ -559,24 +654,24 @@ templ RackDeviceUnit(data RackViewData, dev store.Device) {
 					if hasLive {
 						<div class="flex items-center gap-2.5 font-mono text-[10px] tabular shrink-0">
 							if ld.CPUPct > 0 {
-								<div class="w-16">
+								<div class="w-16" data-tele-cpu>
 									<div class="flex justify-between text-[9px] text-mute">
 										<span>CPU</span>
-										<span class="text-ink">{ fmt.Sprintf("%.0f%%", ld.CPUPct) }</span>
+										<span class="text-ink" data-tele-val>{ fmt.Sprintf("%.0f%%", ld.CPUPct) }</span>
 									</div>
 									<div class="h-1 rounded-full bg-black/50 overflow-hidden mt-0.5">
-										<div class="h-full bg-accent" style={ fmt.Sprintf("width:%d%%", Pct(ld.CPUPct, 100)) }></div>
+										<div class="h-full bg-accent" data-tele-bar style={ fmt.Sprintf("width:%d%%", Pct(ld.CPUPct, 100)) }></div>
 									</div>
 								</div>
 							}
 							if ld.MemPct > 0 {
-								<div class="w-16">
+								<div class="w-16" data-tele-ram>
 									<div class="flex justify-between text-[9px] text-mute">
 										<span>RAM</span>
-										<span class="text-ink">{ fmt.Sprintf("%.0f%%", ld.MemPct) }</span>
+										<span class="text-ink" data-tele-val>{ fmt.Sprintf("%.0f%%", ld.MemPct) }</span>
 									</div>
 									<div class="h-1 rounded-full bg-black/50 overflow-hidden mt-0.5">
-										<div class="h-full bg-fast" style={ fmt.Sprintf("width:%d%%", Pct(ld.MemPct, 100)) }></div>
+										<div class="h-full bg-fast" data-tele-bar style={ fmt.Sprintf("width:%d%%", Pct(ld.MemPct, 100)) }></div>
 									</div>
 								</div>
 							}
@@ -619,9 +714,7 @@ templ RackPortButton(data RackViewData, dev store.Device, p store.DevicePort, li
 			class={ fmt.Sprintf("port-jack %s %s", PortKindClass(p.Kind), PortLEDClass(lpPtr)) }
 		>
 			<span class="port-led"></span>
-			if ok && lp.PoEActive {
-				<span class="port-poe-dot"></span>
-			}
+			<span class="port-poe-dot" hidden?={ !(ok && lp.PoEActive) }></span>
 			{ strconv.Itoa(p.PortIdx) }
 		</span>
 	} else {
@@ -633,13 +726,10 @@ templ RackPortButton(data RackViewData, dev store.Device, p store.DevicePort, li
 			hx-get={ fmt.Sprintf("/racks/%d/devices/%d/ports/%d/inspector", data.Rack.ID, dev.ID, p.ID) }
 			hx-target="#inspector-panel"
 			hx-swap="innerHTML"
-			onclick="event.stopPropagation()"
 			class={ fmt.Sprintf("port-jack %s %s", PortKindClass(p.Kind), PortLEDClass(lpPtr)) }
 		>
 			<span class="port-led"></span>
-			if ok && lp.PoEActive {
-				<span class="port-poe-dot"></span>
-			}
+			<span class="port-poe-dot" hidden?={ !(ok && lp.PoEActive) }></span>
 			{ strconv.Itoa(p.PortIdx) }
 		</button>
 	}
@@ -728,6 +818,7 @@ templ SlotPickerFragment(data SlotPickerData) {
 					<input type="hidden" name="template_id" value={ strconv.FormatInt(t.ID, 10) }/>
 					<input type="hidden" name="u_position" value={ strconv.Itoa(data.UPosition) }/>
 					<input type="hidden" name="face" value={ data.Face }/>
+					<input type="hidden" name="view_face" value={ data.Face }/>
 					<div class="flex items-center gap-2 min-w-0">
 						<span class={ paletteSwatchClass(t.FaceStyle) }></span>
 						<div class="min-w-0">
@@ -778,7 +869,10 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 				<div class="flex items-center justify-between text-xs">
 					<span class="inline-flex items-center gap-1.5 font-medium text-ink">
 						<span class={ liveStateDotClass(data.LiveDevice.State) }></span>
-						{ strings.ToUpper(data.LiveDevice.State[:1]) + data.LiveDevice.State[1:] }
+						{ formatStateTitle(data.LiveDevice.State) }
+						if data.LiveDevice.Stale {
+							<span class="rounded border border-warn/40 bg-warn/10 px-1 py-0.5 font-mono text-[9px] text-warn">STALE</span>
+						}
 					</span>
 					<span class="font-mono text-[11px] text-mute tabular">Uptime { FormatUptime(data.LiveDevice.UptimeSec) }</span>
 				</div>
@@ -792,7 +886,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 						<div class="font-medium text-ink mt-0.5">{ fmt.Sprintf("%.1f%%", data.LiveDevice.MemPct) }</div>
 					</div>
 					<div class="rounded border border-line/70 bg-panel px-2.5 py-2">
-						if data.LiveDevice.PoETotalW > 0 {
+						if data.LiveDevice.PoEWattsKnown && data.LiveDevice.PoETotalW > 0 {
 							<div class="text-[10px] font-sans text-mute">PoE load</div>
 							<div class="font-medium text-warn mt-0.5">{ fmt.Sprintf("%.1f W", data.LiveDevice.PoETotalW) }</div>
 						} else {
@@ -806,6 +900,9 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 						<span class="text-mute">Rx <span class="text-fast ml-1">{ FormatBps(data.LiveDevice.UplinkRxBps) }</span></span>
 						<span class="text-mute">Tx <span class="text-good ml-1">{ FormatBps(data.LiveDevice.UplinkTxBps) }</span></span>
 					</div>
+				}
+				if data.LiveDevice.PartialError != "" {
+					<div class="text-[11px] font-mono text-warn border-t border-line/70 pt-2">Partial telemetry: { data.LiveDevice.PartialError }</div>
 				}
 				<div class="flex flex-wrap gap-2 border-t border-line/70 pt-2.5">
 					if data.LiveDevice.Kind == "unifi_device" && data.Device.IntegrationID != nil {
@@ -834,6 +931,52 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 					}
 				</div>
 			</div>
+		} else {
+			if data.Device.IntegrationID != nil && data.WarmingUp {
+				<div class="rounded border border-line bg-well/70 px-3 py-2 text-xs text-mute font-mono">
+					Waiting for first telemetry sync…
+				</div>
+			}
+			if data.Device.MAC != "" {
+				<div class="rounded border border-line bg-well/80 p-3 flex items-center justify-between gap-2">
+					<div class="text-xs">
+						<div class="font-medium text-ink">Power control</div>
+						<div class="font-mono text-[11px] text-mute">{ data.Device.MAC }</div>
+					</div>
+					<form
+						hx-post={ fmt.Sprintf("/actions/devices/%d/wol", data.Device.ID) }
+						hx-target="#inspector-panel"
+						hx-swap="innerHTML"
+						data-confirm={ fmt.Sprintf("Send a Wake-on-LAN packet to %s (%s)?", data.Device.Name, data.Device.MAC) }
+					>
+						<button type="submit" class="rounded border border-line-strong bg-raised px-2.5 py-1 text-xs font-medium text-ink hover:border-accent cursor-pointer">
+							Wake on LAN
+						</button>
+					</form>
+				</div>
+			}
+		}
+		if len(data.Probes) > 0 {
+			<div class="space-y-1.5">
+				<div class="text-xs font-medium text-ink">Attached monitors</div>
+				<div class="divide-y divide-line rounded border border-line bg-well/70 text-xs">
+					for _, pr := range data.Probes {
+						<div class="flex items-center justify-between gap-2 px-2.5 py-1.5">
+							<span class="flex items-center gap-1.5 truncate">
+								<span class={ probeDotClass(pr.LastStatus, pr.Enabled) }></span>
+								<span class="truncate text-ink">{ pr.Name }</span>
+							</span>
+							<span class="font-mono text-[10px] text-mute shrink-0 tabular">
+								if pr.LastStatus == "up" {
+									{ fmt.Sprintf("%.1f ms", pr.LastRTTMS) }
+								} else {
+									{ strings.ToUpper(pr.LastStatus) }
+								}
+							</span>
+						</div>
+					}
+				</div>
+			</div>
 		}
 		if len(data.Guests) > 0 {
 			<div class="space-y-2">
@@ -852,32 +995,54 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 								</div>
 								<div class="font-mono text-[10px] text-mute tabular mt-0.5">
 									CPU { fmt.Sprintf("%.1f%%", g.CPUPct) } RAM { FormatBytes(g.MemUsedBytes) }/{ FormatBytes(g.MemMaxBytes) }
+									if g.IP != "" {
+										<span class="ml-1.5 text-accent">{ g.IP }</span>
+									}
 								</div>
 							</div>
 							<div class="flex items-center gap-1 shrink-0">
 								if g.Status != "running" {
-									<button
-										type="button"
-										hx-post={ fmt.Sprintf("/actions/devices/%d/vm?node=%s&type=%s&vmid=%d&op=vm_start", data.Device.ID, g.NodeName, g.GuestType, g.VMID) }
+									<form
+										hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) }
 										hx-target="#inspector-panel"
+										hx-swap="innerHTML"
 										data-confirm={ fmt.Sprintf("Start %s %d (%s)?", g.GuestType, g.VMID, g.Name) }
-										class="rounded border border-good/40 bg-good/10 px-2 py-0.5 text-[11px] text-good hover:bg-good/20 cursor-pointer"
-									>Start</button>
+									>
+										<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
+										<input type="hidden" name="op" value="vm_start"/>
+										<button type="submit" class="rounded border border-good/40 bg-good/10 px-2 py-0.5 text-[11px] text-good hover:bg-good/20 cursor-pointer">Start</button>
+									</form>
 								} else {
-									<button
-										type="button"
-										hx-post={ fmt.Sprintf("/actions/devices/%d/vm?node=%s&type=%s&vmid=%d&op=vm_reboot", data.Device.ID, g.NodeName, g.GuestType, g.VMID) }
+									<form
+										hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) }
 										hx-target="#inspector-panel"
+										hx-swap="innerHTML"
 										data-confirm={ fmt.Sprintf("Reboot %s %d (%s)?", g.GuestType, g.VMID, g.Name) }
-										class="rounded border border-line-strong bg-raised px-2 py-0.5 text-[11px] text-ink hover:border-warn cursor-pointer"
-									>Reboot</button>
-									<button
-										type="button"
-										hx-post={ fmt.Sprintf("/actions/devices/%d/vm?node=%s&type=%s&vmid=%d&op=vm_shutdown", data.Device.ID, g.NodeName, g.GuestType, g.VMID) }
+									>
+										<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
+										<input type="hidden" name="op" value="vm_reboot"/>
+										<button type="submit" class="rounded border border-line-strong bg-raised px-1.5 py-0.5 text-[10px] text-ink hover:border-warn cursor-pointer">Reboot</button>
+									</form>
+									<form
+										hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) }
 										hx-target="#inspector-panel"
-										data-confirm={ fmt.Sprintf("Shut down %s %d (%s)?", g.GuestType, g.VMID, g.Name) }
-										class="rounded border border-bad/40 bg-bad/10 px-2 py-0.5 text-[11px] text-bad hover:bg-bad/20 cursor-pointer"
-									>Stop</button>
+										hx-swap="innerHTML"
+										data-confirm={ fmt.Sprintf("Gracefully shut down %s %d (%s)?", g.GuestType, g.VMID, g.Name) }
+									>
+										<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
+										<input type="hidden" name="op" value="vm_shutdown"/>
+										<button type="submit" class="rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-warn/20 cursor-pointer">Shutdown</button>
+									</form>
+									<form
+										hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) }
+										hx-target="#inspector-panel"
+										hx-swap="innerHTML"
+										data-confirm={ fmt.Sprintf("FORCE STOP (immediate power off) %s %d (%s)? Unsaved data in memory will be lost.", g.GuestType, g.VMID, g.Name) }
+									>
+										<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
+										<input type="hidden" name="op" value="vm_stop"/>
+										<button type="submit" class="rounded border border-bad/40 bg-bad/10 px-1.5 py-0.5 text-[10px] text-bad hover:bg-bad/20 cursor-pointer" title="Hard power off">Force</button>
+									</form>
 								}
 							</div>
 						</div>
@@ -911,6 +1076,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 		<details class="border-t border-line pt-3">
 			<summary class="cursor-pointer text-xs font-medium text-ink hover:text-accent">Configure device &amp; live source</summary>
 			<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/update", data.Rack.ID, data.Device.ID)) } class="space-y-2.5 mt-3 text-xs">
+				<input type="hidden" name="view_face" value={ defaultMountFace(data.Device.Face) }/>
 				<div class="grid grid-cols-2 gap-2">
 					<div>
 						<label class="block text-[11px] text-mute mb-0.5">Name</label>
@@ -973,6 +1139,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 				<button type="submit" class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Save changes</button>
 			</form>
 			<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/delete", data.Rack.ID, data.Device.ID)) } data-confirm={ fmt.Sprintf("Unmount %s and remove its patch cables?", data.Device.Name) } class="mt-3 pt-3 border-t border-line">
+				<input type="hidden" name="view_face" value={ defaultMountFace(data.Device.Face) }/>
 				<button type="submit" class="text-xs text-bad hover:underline cursor-pointer">Remove from rack</button>
 			</form>
 		</details>
@@ -1013,10 +1180,20 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 					<div class="flex items-center justify-between">
 						<span class="text-mute">Power over Ethernet</span>
 						if data.LivePort.PoEActive {
-							<span class="font-mono font-medium text-warn">{ fmt.Sprintf("%.1f W (%s)", data.LivePort.PoEPowerW, data.LivePort.PoEStandard) }</span>
+							if data.LivePort.PoEWattsKnown {
+								<span class="font-mono font-medium text-warn">{ fmt.Sprintf("%.1f W (%s)", data.LivePort.PoEPowerW, data.LivePort.PoEStandard) }</span>
+							} else {
+								<span class="font-mono font-medium text-warn">Active (watts n/a)</span>
+							}
 						} else {
 							<span class="font-mono text-mute">Ready (idle)</span>
 						}
+					</div>
+				}
+				if data.LivePort.VLAN != "" {
+					<div class="flex items-center justify-between">
+						<span class="text-mute">VLAN</span>
+						<span class="font-mono text-ink">{ data.LivePort.VLAN }</span>
 					</div>
 				}
 				if data.LivePort.TxBps > 0 || data.LivePort.RxBps > 0 {
@@ -1025,7 +1202,17 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 						<span><span class="text-fast">{ FormatBps(data.LivePort.RxBps) }</span> / <span class="text-good">{ FormatBps(data.LivePort.TxBps) }</span></span>
 					</div>
 				}
-				if data.LivePort.ConnectedClientName != "" {
+				if len(data.LivePort.ConnectedClients) > 1 {
+					<div class="border-t border-line pt-2.5 space-y-1.5">
+						<div class="text-[11px] text-mute">Connected clients ({ strconv.Itoa(len(data.LivePort.ConnectedClients)) })</div>
+						for _, c := range data.LivePort.ConnectedClients {
+							<div class="text-xs">
+								<span class="font-medium text-ink">{ c.Name }</span>
+								<span class="font-mono text-[11px] text-mute ml-2">{ c.IP }</span>
+							</div>
+						}
+					</div>
+				} else if data.LivePort.ConnectedClientName != "" {
 					<div class="border-t border-line pt-2.5">
 						<div class="text-[11px] text-mute mb-0.5">Connected client</div>
 						<div class="font-medium text-ink">{ data.LivePort.ConnectedClientName }</div>
@@ -1053,7 +1240,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 				}
 			</div>
 		} else {
-			<p class="text-xs text-mute leading-relaxed">No live UniFi data is bound to this port yet. Bind this device to a UniFi integration to view live link speed, PoE wattage, and connected clients.</p>
+			<p class="text-xs text-mute leading-relaxed">No live UniFi data is bound to this port yet. Bind this device to a UniFi integration to view live link speed, PoE status, and connected clients.</p>
 		}
 		if data.Cable != nil {
 			<div class="rounded border border-line bg-well/70 p-3 text-xs">
@@ -1066,6 +1253,14 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 			</div>
 		}
 	</div>
+}
+
+func formatStateTitle(state string) string {
+	s := strings.TrimSpace(state)
+	if s == "" {
+		return "Unknown"
+	}
+	return DeviceStateInitial(s) + s[1:]
 }
 
 func rowHeightPx(uSpan int, compact bool) int {

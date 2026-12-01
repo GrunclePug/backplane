@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// ListSites returns all configured sites ordered by name.
+// ListSites returns all configured sites ordered by ID.
 func (s *Store) ListSites(ctx context.Context) ([]Site, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, slug, description, created_at FROM sites ORDER BY id`)
 	if err != nil {
@@ -134,26 +134,62 @@ func (s *Store) CreateRack(ctx context.Context, r Rack) (Rack, error) {
 	return s.GetRack(ctx, id)
 }
 
-// UpdateRack updates rack metadata.
+// UpdateRack updates rack metadata after verifying u_height does not orphan mounted devices.
 func (s *Store) UpdateRack(ctx context.Context, r Rack) error {
+	r.Name = strings.TrimSpace(r.Name)
+	if r.Name == "" {
+		return errors.New("rack name is required")
+	}
 	if r.UHeight < 1 || r.UHeight > 60 {
 		return errors.New("rack height must be between 1U and 60U")
+	}
+	if r.WidthMM <= 0 {
+		r.WidthMM = 600
+	}
+	if r.DepthMM <= 0 {
+		r.DepthMM = 1000
+	}
+	if r.PowerBudgetW <= 0 {
+		r.PowerBudgetW = 1800
+	}
+	if r.WeightLimitKG <= 0 {
+		r.WeightLimitKG = 400
 	}
 	if r.Numbering != "top_down" {
 		r.Numbering = "bottom_up"
 	}
-	_, err := s.db.ExecContext(ctx,
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin update rack tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var maxTop sql.NullInt64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT MAX(u_position + u_height - 1) FROM devices WHERE rack_id = ?`, r.ID,
+	).Scan(&maxTop); err != nil {
+		return fmt.Errorf("check mounted bounds: %w", err)
+	}
+	if maxTop.Valid && int(maxTop.Int64) > r.UHeight {
+		return fmt.Errorf("%w: mounted hardware occupies up to U%d; cannot shrink rack to %dU", ErrUCollision, maxTop.Int64, r.UHeight)
+	}
+
+	res, err := tx.ExecContext(ctx,
 		`UPDATE racks
 		 SET name = ?, location = ?, u_height = ?, width_mm = ?, depth_mm = ?,
 		     power_budget_w = ?, weight_limit_kg = ?, numbering = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ?`,
-		strings.TrimSpace(r.Name), r.Location, r.UHeight, r.WidthMM, r.DepthMM,
+		r.Name, r.Location, r.UHeight, r.WidthMM, r.DepthMM,
 		r.PowerBudgetW, r.WeightLimitKG, r.Numbering, r.Notes, r.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("update rack %d: %w", r.ID, err)
 	}
-	return nil
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
 }
 
 // DeleteRack deletes a rack and its mounted devices/cables via cascade.
@@ -223,20 +259,23 @@ func (s *Store) CreateDeviceTemplate(ctx context.Context, t DeviceTemplate) (Dev
 	if strings.TrimSpace(t.Model) == "" {
 		return DeviceTemplate{}, errors.New("template model is required")
 	}
-	if t.UHeight < 1 {
+	if strings.TrimSpace(t.Manufacturer) == "" {
+		t.Manufacturer = "Custom"
+	}
+	if t.UHeight < 1 || t.UHeight > 24 {
 		t.UHeight = 1
 	}
 	if t.FaceStyle == "" {
 		t.FaceStyle = "server_dark"
 	}
+	if t.Category == "" {
+		t.Category = "other"
+	}
 	b, err := json.Marshal(t.Ports)
 	if err != nil {
 		return DeviceTemplate{}, fmt.Errorf("marshal template ports: %w", err)
 	}
-	builtin := 0
-	if t.IsBuiltin {
-		builtin = 1
-	}
+	builtin := boolToInt(t.IsBuiltin)
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO device_templates (manufacturer, model, category, u_height, depth_mm, weight_kg, wattage_w, face_style, ports_json, is_builtin)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -248,6 +287,47 @@ func (s *Store) CreateDeviceTemplate(ctx context.Context, t DeviceTemplate) (Dev
 	}
 	id, _ := res.LastInsertId()
 	return s.GetDeviceTemplate(ctx, id)
+}
+
+// UpdateDeviceTemplate updates a hardware template's attributes and port layout.
+func (s *Store) UpdateDeviceTemplate(ctx context.Context, t DeviceTemplate) error {
+	if strings.TrimSpace(t.Model) == "" {
+		return errors.New("template model is required")
+	}
+	if t.UHeight < 1 || t.UHeight > 24 {
+		return errors.New("template U height must be between 1 and 24")
+	}
+	b, err := json.Marshal(t.Ports)
+	if err != nil {
+		return fmt.Errorf("marshal template ports: %w", err)
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE device_templates
+		 SET manufacturer = ?, model = ?, category = ?, u_height = ?, depth_mm = ?,
+		     weight_kg = ?, wattage_w = ?, face_style = ?, ports_json = ?
+		 WHERE id = ?`,
+		strings.TrimSpace(t.Manufacturer), strings.TrimSpace(t.Model), t.Category,
+		t.UHeight, t.DepthMM, t.WeightKG, t.WattageW, t.FaceStyle, string(b), t.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("update template %d: %w", t.ID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteDeviceTemplate deletes a custom (non-builtin) device template.
+func (s *Store) DeleteDeviceTemplate(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM device_templates WHERE id = ? AND is_builtin = 0`, id)
+	if err != nil {
+		return fmt.Errorf("delete template %d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("template not found or built-in templates cannot be deleted")
+	}
+	return nil
 }
 
 // ListRackDevices returns all devices mounted in rackID, sorted top-down by u_position.
@@ -429,13 +509,9 @@ func (s *Store) CreateDevice(ctx context.Context, d Device, ports []TemplatePort
 	devID, _ := res.LastInsertId()
 
 	for _, p := range ports {
-		poe := 0
-		if p.PoE {
-			poe = 1
-		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO device_ports (device_id, port_idx, name, kind, poe_capable) VALUES (?, ?, ?, ?, ?)`,
-			devID, p.Idx, p.Name, p.Kind, poe,
+			devID, p.Idx, p.Name, p.Kind, boolToInt(p.PoE),
 		); err != nil {
 			return Device{}, fmt.Errorf("insert device port %d: %w", p.Idx, err)
 		}
@@ -447,8 +523,14 @@ func (s *Store) CreateDevice(ctx context.Context, d Device, ports []TemplatePort
 	return s.GetDevice(ctx, devID)
 }
 
-// MoveDevice moves a device to a new U position and/or face with collision checking.
+// MoveDevice moves a device to a new U position (and optional face).
+// Full-depth devices retain face="full" unless explicitly changed via UpdateDevice.
 func (s *Store) MoveDevice(ctx context.Context, deviceID int64, uPos int, face string) error {
+	return s.MoveDeviceInRack(ctx, 0, deviceID, uPos, face)
+}
+
+// MoveDeviceInRack moves deviceID inside rackID (when rackID > 0, enforces ownership).
+func (s *Store) MoveDeviceInRack(ctx context.Context, expectedRackID, deviceID int64, uPos int, face string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -465,11 +547,14 @@ func (s *Store) MoveDevice(ctx context.Context, deviceID int64, uPos int, face s
 		}
 		return fmt.Errorf("load device: %w", err)
 	}
-	if face == "" {
-		face = curFace
+	if expectedRackID > 0 && rackID != expectedRackID {
+		return ErrNotFound
 	}
-	if face != "front" && face != "rear" && face != "full" {
-		face = "front"
+	// Preserve "full" depth mounting when dragging in Front, Rear, or Split views.
+	if curFace == "full" || face == "" {
+		face = curFace
+	} else if face != "front" && face != "rear" && face != "full" {
+		face = curFace
 	}
 	if err := s.checkCollisionTx(ctx, tx, rackID, deviceID, uPos, uHeight, face); err != nil {
 		return err
@@ -503,11 +588,11 @@ func (s *Store) UpdateDevice(ctx context.Context, d Device) error {
 		     face = ?, depth_mm = ?, weight_kg = ?, wattage_w = ?, face_style = ?,
 		     mgmt_ip = ?, mgmt_url = ?, mac = ?, serial = ?, notes = ?,
 		     integration_id = ?, external_id = ?, updated_at = CURRENT_TIMESTAMP
-		 WHERE id = ?`,
+		 WHERE id = ? AND rack_id = ?`,
 		strings.TrimSpace(d.Name), d.Manufacturer, d.Model, d.Category, d.UPosition, d.UHeight,
 		d.Face, d.DepthMM, d.WeightKG, d.WattageW, d.FaceStyle,
 		d.MgmtIP, d.MgmtURL, strings.ToLower(d.MAC), d.Serial, d.Notes,
-		d.IntegrationID, d.ExternalID, d.ID,
+		d.IntegrationID, d.ExternalID, d.ID, d.RackID,
 	)
 	if err != nil {
 		return fmt.Errorf("update device %d: %w", d.ID, err)
@@ -520,6 +605,18 @@ func (s *Store) DeleteDevice(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete device %d: %w", id, err)
+	}
+	return nil
+}
+
+// DeleteDeviceInRack removes deviceID only when it belongs to rackID.
+func (s *Store) DeleteDeviceInRack(ctx context.Context, rackID, deviceID int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND rack_id = ?`, deviceID, rackID)
+	if err != nil {
+		return fmt.Errorf("delete device %d: %w", deviceID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
 	}
 	return nil
 }
@@ -614,7 +711,7 @@ func (s *Store) ListRackCables(ctx context.Context, rackID int64) ([]Cable, erro
 	return out, rows.Err()
 }
 
-// CreateCable links two distinct device ports in a rack.
+// CreateCable links two distinct unoccupied device ports belonging to c.RackID.
 func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 	if c.PortAID == 0 || c.PortBID == 0 {
 		return 0, errors.New("both cable endpoints are required")
@@ -625,13 +722,46 @@ func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 	if c.CableType == "" {
 		c.CableType = "cat6"
 	}
-	if c.Color == "" {
-		c.Color = "#3b82f6"
-	}
+	c.Color = sanitizeHexColor(c.Color)
 	if c.LengthM <= 0 {
 		c.LengthM = 0.5
 	}
-	res, err := s.db.ExecContext(ctx,
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin cable tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Verify both ports exist and belong to c.RackID.
+	var rackA, rackB int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT d.rack_id FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortAID,
+	).Scan(&rackA); err != nil {
+		return 0, errors.New("source port not found")
+	}
+	if err := tx.QueryRowContext(ctx,
+		`SELECT d.rack_id FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortBID,
+	).Scan(&rackB); err != nil {
+		return 0, errors.New("destination port not found")
+	}
+	if rackA != c.RackID || rackB != c.RackID {
+		return 0, errors.New("both ports must belong to the target rack")
+	}
+
+	// Enforce 1-cable-per-port occupancy.
+	var occupied int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM cables WHERE port_a_id IN (?, ?) OR port_b_id IN (?, ?)`,
+		c.PortAID, c.PortBID, c.PortAID, c.PortBID,
+	).Scan(&occupied); err != nil {
+		return 0, fmt.Errorf("check port occupancy: %w", err)
+	}
+	if occupied > 0 {
+		return 0, ErrPortOccupied
+	}
+
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO cables (rack_id, port_a_id, port_b_id, cable_type, color, length_m, label, notes)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.RackID, c.PortAID, c.PortBID, c.CableType, c.Color, c.LengthM, c.Label, c.Notes,
@@ -640,6 +770,9 @@ func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 		return 0, fmt.Errorf("insert cable: %w", err)
 	}
 	id, _ := res.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit cable: %w", err)
+	}
 	return id, nil
 }
 
@@ -648,6 +781,18 @@ func (s *Store) DeleteCable(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM cables WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete cable %d: %w", id, err)
+	}
+	return nil
+}
+
+// DeleteCableInRack removes cableID only if it belongs to rackID.
+func (s *Store) DeleteCableInRack(ctx context.Context, rackID, cableID int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM cables WHERE id = ? AND rack_id = ?`, cableID, rackID)
+	if err != nil {
+		return fmt.Errorf("delete cable %d: %w", cableID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
 	}
 	return nil
 }
@@ -680,7 +825,7 @@ func (s *Store) FindFreeSlot(ctx context.Context, rackID int64, uHeight int, fac
 	return 0, fmt.Errorf("%w: no free %dU slot available in %s", ErrUCollision, uHeight, rack.Name)
 }
 
-// SummarizeRack computes capacity, power, weight, and live status counts for a rack.
+// SummarizeRack computes capacity, chassis power, live PoE, weight, and live status counts.
 func SummarizeRack(rack Rack, devices []Device, cables []Cable, liveByDev map[int64]LiveDevice) RackSummary {
 	usedSet := make(map[int]bool)
 	var sum RackSummary
@@ -694,7 +839,13 @@ func SummarizeRack(rack Rack, devices []Device, cables []Cable, liveByDev map[in
 		sum.RatedWatts += d.WattageW
 		sum.TotalWeight += d.WeightKG
 		if ld, ok := liveByDev[d.ID]; ok {
-			sum.LivePoEWatts += ld.PoETotalW
+			if ld.PoEWattsKnown {
+				sum.PoEWattsKnown = true
+				sum.LivePoEWatts += ld.PoETotalW
+			}
+			if ld.Stale {
+				sum.StaleCount++
+			}
 			switch ld.State {
 			case "online":
 				sum.OnlineCount++
@@ -706,6 +857,23 @@ func SummarizeRack(rack Rack, devices []Device, cables []Cable, liveByDev map[in
 	sum.UsedU = len(usedSet)
 	sum.FreeU = max(0, rack.UHeight-sum.UsedU)
 	return sum
+}
+
+func sanitizeHexColor(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) == 7 && raw[0] == '#' {
+		valid := true
+		for _, c := range raw[1:] {
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return raw
+		}
+	}
+	return "#2f7cf6"
 }
 
 // Slugify converts a display name to a lowercase URL-safe slug.

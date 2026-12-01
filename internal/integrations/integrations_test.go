@@ -1,43 +1,132 @@
 package integrations
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/grunclepug/backplane/internal/events"
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-func TestUniFiProviderPollAndActions(t *testing.T) {
+func TestUniFiV1PaginationSFPPlusPartialErrorsAndClassicEnrichment(t *testing.T) {
 	var poeCycled, restarted bool
+	var sawDevicePage2 bool
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Simulate a self-hosted UniFi Network server: /proxy/network/integration/v1 returns 404,
+		// while /integration/v1 serves official v1 API.
+		if strings.HasPrefix(r.URL.Path, "/proxy/network/integration/v1") {
+			http.NotFound(w, r)
+			return
+		}
+
+		// Classic local controller login + enrichment endpoints.
+		if r.Method == http.MethodPost && r.URL.Path == "/api/auth/login" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/login" {
+			http.SetCookie(w, &http.Cookie{Name: "unifises", Value: "test-session"})
+			w.Header().Set("X-Csrf-Token", "csrf-123")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"meta":{"rc":"ok"}}`))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/s/default/stat/device" {
+			c, err := r.Cookie("unifises")
+			if err != nil || c.Value != "test-session" {
+				http.Error(w, "missing cookie", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"mac":"02:00:5e:00:00:01","port_table":[{"port_idx":1,"name":"AP Office U7","poe_power":"13.6","tx_bytes-r":125000,"rx_bytes-r":250000}]}]}`))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/s/default/stat/sta" {
+			_, _ = w.Write([]byte(`{"data":[{"mac":"02:00:5e:00:00:21","hostname":"ap-office","name":"AP Office","ip":"192.0.2.21","sw_mac":"02:00:5e:00:00:01","sw_port":1,"vlan":10,"is_wired":true},{"mac":"02:00:5e:00:00:22","hostname":"phone-1","name":"Phone","ip":"192.0.2.22","sw_mac":"02:00:5e:00:00:01","sw_port":1,"vlan":10,"is_wired":true}]}`))
+			return
+		}
+
+		// Official UniFi v1 API checks.
 		if r.Header.Get("X-API-Key") != "test-key" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		if limStr := r.URL.Query().Get("limit"); limStr != "" {
+			if lim, err := strconv.Atoi(limStr); err == nil && lim > 200 {
+				http.Error(w, "limit exceeds 200", http.StatusBadRequest)
+				return
+			}
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/proxy/network/integration/v1/sites":
-			_, _ = w.Write([]byte(`{"data":[{"id":"site-1","name":"Default"}]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/proxy/network/integration/v1/sites/site-1/devices":
-			_, _ = w.Write([]byte(`{"data":[{"id":"dev-1","name":"sw-main","model":"USW-Pro-Max-24-PoE","macAddress":"02:00:5e:00:00:01","ipAddress":"192.0.2.2","state":"ONLINE","firmwareVersion":"7.1.26"}]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/proxy/network/integration/v1/sites/site-1/devices/dev-1":
-			_, _ = w.Write([]byte(`{"id":"dev-1","interfaces":{"ports":[{"idx":1,"state":"UP","connector":"RJ45","speedMbps":2500,"maxSpeedMbps":2500,"poe":{"standard":"802.3at","enabled":true,"state":"UP","powerWatts":12.4}}]}}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/proxy/network/integration/v1/sites/site-1/devices/dev-1/statistics/latest":
+		case r.Method == http.MethodGet && r.URL.Path == "/integration/v1/sites":
+			_, _ = w.Write([]byte(`{"offset":0,"limit":200,"count":1,"totalCount":1,"data":[{"id":"11111111-2222-3333-4444-555555555555","internalReference":"default","name":"Default"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/integration/v1/sites/11111111-2222-3333-4444-555555555555/devices":
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			if offset == 0 {
+				// Return a full page of 200 items when testing pagination? Simulate with totalCount=2 and check offset=0 + 1 if <200 stops,
+				// OR test exact 200-item page 1 + 1-item page 2!
+				items := make([]unifiDeviceSummary, 0, 200)
+				items = append(items, unifiDeviceSummary{
+					ID: "dev-1", Name: "sw-main", Model: "USW Pro Max 24 PoE",
+					MACAddress: "02:00:5e:00:00:01", IPAddress: "192.0.2.2", State: "ONLINE", FirmwareVersion: "7.1.26",
+				})
+				for i := 2; i <= 200; i++ {
+					items = append(items, unifiDeviceSummary{
+						ID: fmt.Sprintf("dev-%d", i), Name: fmt.Sprintf("ap-%03d", i), Model: "U7 Pro",
+						MACAddress: fmt.Sprintf("02:00:5e:01:%02x:%02x", i/256, i%256), IPAddress: "192.0.2.99", State: "ONLINE",
+					})
+				}
+				_ = json.NewEncoder(w).Encode(unifiPageResp[unifiDeviceSummary]{
+					Offset: 0, Limit: 200, Count: 200, TotalCount: 201, Data: items,
+				})
+				return
+			}
+			sawDevicePage2 = true
+			_ = json.NewEncoder(w).Encode(unifiPageResp[unifiDeviceSummary]{
+				Offset: 200, Limit: 200, Count: 1, TotalCount: 201,
+				Data: []unifiDeviceSummary{{
+					ID: "dev-fail", Name: "sw-flaky", Model: "USW Lite", MACAddress: "02:00:5e:00:00:99", IPAddress: "192.0.2.9", State: "ONLINE",
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/integration/v1/sites/11111111-2222-3333-4444-555555555555/devices/dev-1":
+			// Real v1 response: SFPPLUS connector enum, NO powerWatts field!
+			_, _ = w.Write([]byte(`{"id":"dev-1","interfaces":{"ports":[
+				{"idx":1,"state":"UP","connector":"RJ45","speedMbps":2500,"maxSpeedMbps":2500,"poe":{"standard":"802.3at","enabled":true,"state":"UP"}},
+				{"idx":25,"state":"UP","connector":"SFPPLUS","speedMbps":10000,"maxSpeedMbps":10000}
+			]}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/integration/v1/sites/11111111-2222-3333-4444-555555555555/devices/dev-fail":
+			http.Error(w, "device busy", http.StatusServiceUnavailable)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/statistics/latest"):
 			_, _ = w.Write([]byte(`{"uptimeSec":86400,"cpuUtilizationPct":18.5,"memoryUtilizationPct":42.1,"uplink":{"txRateBps":5000000,"rxRateBps":12000000}}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/proxy/network/integration/v1/sites/site-1/clients":
-			_, _ = w.Write([]byte(`{"data":[{"id":"cli-1","name":"ap-office","type":"WIRED","macAddress":"02:00:5e:00:00:21","ipAddress":"192.0.2.21","uplinkDeviceId":"dev-1","uplinkPortIdx":1}]}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/proxy/network/integration/v1/sites/site-1/devices/dev-1/interfaces/ports/1/actions":
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/integration/v1/sites/11111111-2222-3333-4444-555555555555/devices/dev-"):
+			_, _ = w.Write([]byte(`{"id":"other","interfaces":{"ports":[]}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/integration/v1/sites/11111111-2222-3333-4444-555555555555/clients":
+			_, _ = w.Write([]byte(`{"offset":0,"limit":200,"count":1,"totalCount":1,"data":[{"id":"cli-1","name":"ap-office","type":"WIRED","macAddress":"02:00:5e:00:00:21","ipAddress":"192.0.2.21"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/integration/v1/sites/11111111-2222-3333-4444-555555555555/devices/dev-1/interfaces/ports/1/actions":
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if body["action"] == "POWER_CYCLE" {
 				poeCycled = true
 			}
 			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodPost && r.URL.Path == "/proxy/network/integration/v1/sites/site-1/devices/dev-1/actions":
+		case r.Method == http.MethodPost && r.URL.Path == "/integration/v1/sites/11111111-2222-3333-4444-555555555555/devices/dev-1/actions":
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if body["action"] == "RESTART" {
@@ -50,48 +139,140 @@ func TestUniFiProviderPollAndActions(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := store.Integration{ID: 1, Kind: "unifi", BaseURL: srv.URL, APIKey: "test-key"}
 	prov := &UniFiProvider{}
+	client := newHTTPClient(true, 10*time.Second)
 
-	snap, err := prov.Poll(context.Background(), cfg)
+	// 1. V1-only poll (using SiteRef="default" internalReference resolution, NO local classic creds):
+	prev := &IntegrationSnapshot{
+		PortsByDev: map[string]map[int]store.LivePort{
+			"dev-fail": {1: {DeviceExternalID: "dev-fail", PortIdx: 1, Name: "Cached Port 1", State: "UP"}},
+		},
+	}
+	cfgV1 := store.Integration{ID: 1, SiteID: 1, Kind: "unifi", BaseURL: srv.URL, SiteRef: "default", APIKey: "test-key"}
+	snap, err := prov.Poll(context.Background(), client, cfgV1, prev)
 	if err != nil {
-		t.Fatalf("unifi poll: %v", err)
+		t.Fatalf("unifi v1 poll: %v", err)
 	}
-	if len(snap.Devices) != 1 || snap.Devices[0].State != "online" || snap.Devices[0].PoETotalW != 12.4 {
-		t.Fatalf("unexpected devices: %+v", snap.Devices)
+	if !sawDevicePage2 || len(snap.Devices) != 201 {
+		t.Fatalf("expected 201 paginated devices (sawPage2=%v), got %d", sawDevicePage2, len(snap.Devices))
 	}
-	if len(snap.Ports) != 1 || snap.Ports[0].ConnectedClientName != "ap-office" || snap.Ports[0].SpeedMbps != 2500 {
-		t.Fatalf("unexpected ports: %+v", snap.Ports)
+	if len(snap.PartialErrors) == 0 {
+		t.Fatal("expected partial error recorded for dev-fail 503")
 	}
 
-	if _, err := prov.ExecuteAction(context.Background(), cfg, ActionRequest{Action: "power_cycle_port", ExternalID: "dev-1", PortIdx: 1}); err != nil {
-		t.Fatalf("power cycle: %v", err)
+	// Verify SFPPLUS normalized to SFP+, PoEWattsKnown=false when v1 omits powerWatts, and cached port retained for dev-fail!
+	var p1, p25, pCached *store.LivePort
+	for i := range snap.Ports {
+		p := &snap.Ports[i]
+		if p.DeviceExternalID == "dev-1" && p.PortIdx == 1 {
+			p1 = p
+		}
+		if p.DeviceExternalID == "dev-1" && p.PortIdx == 25 {
+			p25 = p
+		}
+		if p.DeviceExternalID == "dev-fail" && p.PortIdx == 1 {
+			pCached = p
+		}
 	}
-	if _, err := prov.ExecuteAction(context.Background(), cfg, ActionRequest{Action: "restart_device", ExternalID: "dev-1"}); err != nil {
-		t.Fatalf("restart: %v", err)
+	if p1 == nil || !p1.PoEActive || p1.PoEWattsKnown {
+		t.Fatalf("expected v1 port 1 PoEActive=true, PoEWattsKnown=false, got %+v", p1)
+	}
+	if p25 == nil || p25.Connector != "SFP+" {
+		t.Fatalf("expected SFPPLUS normalized to SFP+, got %+v", p25)
+	}
+	if pCached == nil || pCached.Name != "Cached Port 1" {
+		t.Fatalf("expected retained previous port on partial detail failure, got %+v", pCached)
+	}
+
+	// 2. Classic local enrichment when LocalUsername + LocalPassword are explicitly configured:
+	cfgClassic := cfgV1
+	cfgClassic.LocalUsername = "admin"
+	cfgClassic.LocalPassword = "local-pass"
+	snapEnriched, err := prov.Poll(context.Background(), client, cfgClassic, nil)
+	if err != nil {
+		t.Fatalf("unifi enriched poll: %v", err)
+	}
+	var ep1 *store.LivePort
+	for i := range snapEnriched.Ports {
+		if snapEnriched.Ports[i].DeviceExternalID == "dev-1" && snapEnriched.Ports[i].PortIdx == 1 {
+			ep1 = &snapEnriched.Ports[i]
+			break
+		}
+	}
+	if ep1 == nil || !ep1.PoEWattsKnown || ep1.PoEPowerW != 13.6 || len(ep1.ConnectedClients) != 2 || ep1.Name != "AP Office U7" {
+		t.Fatalf("expected classic enrichment to populate PoE watts, custom name, and 2 wired clients, got %+v", ep1)
+	}
+
+	// 3. Actions work against self-hosted base URL too.
+	if res, err := prov.ExecuteAction(context.Background(), client, cfgV1, ActionRequest{Action: "power_cycle_port", ExternalID: "dev-1", PortIdx: 1}); err != nil || res.Status != "ok" {
+		t.Fatalf("power cycle: res=%+v err=%v", res, err)
+	}
+	if res, err := prov.ExecuteAction(context.Background(), client, cfgV1, ActionRequest{Action: "restart_device", ExternalID: "dev-1"}); err != nil || res.Status != "ok" {
+		t.Fatalf("restart: res=%+v err=%v", res, err)
 	}
 	if !poeCycled || !restarted {
 		t.Fatalf("expected poeCycled=true and restarted=true, got %v/%v", poeCycled, restarted)
 	}
 }
 
-func TestProxmoxAndTrueNASProviders(t *testing.T) {
-	var rebooted bool
+func TestCrossHostRedirectBlocksCredentialLeak(t *testing.T) {
+	var leaked atomic.Bool
+	otherHost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-Key") != "" || r.Header.Get("Authorization") != "" {
+			leaked.Store(true)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer otherHost.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, otherHost.URL+"/stolen", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	client := newHTTPClient(true, 5*time.Second)
+	prov := &UniFiProvider{}
+	_, err := prov.Poll(context.Background(), client, store.Integration{ID: 1, Kind: "unifi", BaseURL: redirector.URL, APIKey: "secret-key"}, nil)
+	if err == nil {
+		t.Fatal("expected error refusing cross-host redirect")
+	}
+	if leaked.Load() {
+		t.Fatal("X-API-Key leaked to cross-host redirect destination!")
+	}
+}
+
+func TestProxmoxClusterResourcesFlexVMIDGuestIPsAndUPIDPolling(t *testing.T) {
+	var taskPolls atomic.Int32
 	pveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "PVEAPIToken=root@pam!bp=secret") {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes":
-			_, _ = w.Write([]byte(`{"data":[{"node":"pve1","status":"online","cpu":0.25,"mem":8000,"maxmem":16000,"uptime":5000}]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/pve1/qemu":
-			_, _ = w.Write([]byte(`{"data":[{"vmid":101,"name":"apps","status":"running","cpu":0.12,"mem":2000,"maxmem":4000,"uptime":3000}]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/pve1/lxc":
-			_, _ = w.Write([]byte(`{"data":[]}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api2/json/nodes/pve1/qemu/101/status/reboot":
-			rebooted = true
-			_, _ = w.Write([]byte(`{"data":"UPID:ok"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/cluster/resources":
+			// Real Proxmox VE 9 shape: includes template=1 (must skip) and string vmid "102" for LXC!
+			_, _ = w.Write([]byte(`{"data":[
+				{"type":"node","node":"proxima","status":"online","cpu":0.25,"mem":8000,"maxmem":16000,"uptime":5000},
+				{"type":"qemu","node":"proxima","vmid":101,"name":"apps","status":"running","template":0,"cpu":0.12,"mem":2000,"maxmem":4000,"uptime":3000},
+				{"type":"lxc","node":"proxima","vmid":"102","name":"dns","status":"running","template":0,"cpu":0.03,"mem":500,"maxmem":1024,"uptime":2000},
+				{"type":"qemu","node":"proxima","vmid":9000,"name":"ubuntu-template","status":"stopped","template":1}
+			]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/proxima/lxc/102/interfaces":
+			_, _ = w.Write([]byte(`{"data":[{"name":"lo","inet":"127.0.0.1/8"},{"name":"eth0","inet":"192.0.2.53/24"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/proxima/qemu/101/agent/network-get-interfaces":
+			_, _ = w.Write([]byte(`{"data":{"result":[{"name":"eth0","ip-addresses":[{"ip-address-type":"ipv4","ip-address":"192.0.2.30"}]}]}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api2/json/nodes/proxima/qemu/101/status/reboot":
+			_, _ = w.Write([]byte(`{"data":"UPID:proxima:001:reboot"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/proxima/tasks/UPID:proxima:001:reboot/status":
+			if taskPolls.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"data":{"status":"running"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"status":"stopped","exitstatus":"OK"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api2/json/nodes/proxima/qemu/101/status/stop":
+			_, _ = w.Write([]byte(`{"data":"UPID:proxima:002:fail"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/proxima/tasks/UPID:proxima:002:fail/status":
+			_, _ = w.Write([]byte(`{"data":{"status":"stopped","exitstatus":"lock timeout"}}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -99,68 +280,278 @@ func TestProxmoxAndTrueNASProviders(t *testing.T) {
 	defer pveSrv.Close()
 
 	pve := &ProxmoxProvider{}
-	pveCfg := store.Integration{ID: 2, Kind: "proxmox", BaseURL: pveSrv.URL, Username: "root@pam!bp", APIKey: "secret"}
-	snap, err := pve.Poll(context.Background(), pveCfg)
+	client := newHTTPClient(true, 10*time.Second)
+	pveCfg := store.Integration{ID: 2, SiteID: 1, Kind: "proxmox", BaseURL: pveSrv.URL, Username: "root@pam!bp", APIKey: "secret"}
+
+	snap, err := pve.Poll(context.Background(), client, pveCfg, nil)
 	if err != nil {
 		t.Fatalf("proxmox poll: %v", err)
 	}
-	if len(snap.Devices) != 1 || len(snap.Guests) != 1 || snap.Guests[0].VMID != 101 {
-		t.Fatalf("unexpected proxmox snap: %+v", snap)
+	if len(snap.Devices) != 1 || snap.Devices[0].ExternalID != "proxima" {
+		t.Fatalf("unexpected proxmox nodes: %+v", snap.Devices)
 	}
-	if _, err := pve.ExecuteAction(context.Background(), pveCfg, ActionRequest{Action: "vm_reboot", ExternalID: "pve1", GuestType: "qemu", VMID: 101}); err != nil {
-		t.Fatalf("proxmox reboot: %v", err)
+	if len(snap.Guests) != 2 {
+		t.Fatalf("expected 2 non-template guests, got %+v", snap.Guests)
 	}
-	if !rebooted {
-		t.Fatal("expected proxmox reboot endpoint to be called")
+	ipByVMID := map[int]string{}
+	for _, g := range snap.Guests {
+		ipByVMID[g.VMID] = g.IP
+	}
+	if ipByVMID[101] != "192.0.2.30" || ipByVMID[102] != "192.0.2.53" {
+		t.Fatalf("expected guest IPs discovered for both QEMU and LXC, got %+v", ipByVMID)
 	}
 
-	tnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer tn-key" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+	// UPID polling succeeds after running -> stopped/OK transition.
+	res, err := pve.ExecuteAction(context.Background(), client, pveCfg, ActionRequest{
+		Action: "vm_reboot", ExternalID: "proxima", GuestType: "qemu", VMID: 101,
+	})
+	if err != nil || res.Status != "ok" || res.TaskID != "UPID:proxima:001:reboot" {
+		t.Fatalf("expected UPID poll ok, got res=%+v err=%v", res, err)
+	}
+
+	// UPID polling surfaces non-OK exitstatus as an error!
+	resFail, err := pve.ExecuteAction(context.Background(), client, pveCfg, ActionRequest{
+		Action: "vm_stop", ExternalID: "proxima", GuestType: "qemu", VMID: 101,
+	})
+	if err == nil || resFail.Status != "error" {
+		t.Fatalf("expected UPID failure error, got res=%+v err=%v", resFail, err)
+	}
+}
+
+func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
+	tn := &TrueNASProvider{}
+
+	// 1. Plain http:// or ws:// MUST be refused before sending API keys!
+	for _, badURL := range []string{"http://192.0.2.10", "ws://192.0.2.10/api/current"} {
+		if _, err := tn.Poll(context.Background(), nil, store.Integration{
+			ID: 3, Kind: "truenas", BaseURL: badURL, APIKey: "tn-key",
+		}, nil); err == nil || !strings.Contains(err.Error(), "https:// or wss://") {
+			t.Fatalf("expected plaintext URL %q rejected, got %v", badURL, err)
+		}
+	}
+
+	// 2. Real TLS RFC 6455 WebSocket JSON-RPC 2.0 server testing:
+	//    - masked client frame verification
+	//    - server Ping -> client Pong reply
+	//    - fragmented 2-frame (FIN=0 + continuation) response reassembly
+	//    - auth.login_ex (API_KEY_PLAIN) when Username set, auth.login_with_api_key when Username blank
+	var sawPong atomic.Bool
+	var authMethod atomic.Value
+	tnSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/current" {
+			http.NotFound(w, r)
 			return
 		}
-		switch r.URL.Path {
-		case "/api/v2.0/system/info":
-			_, _ = w.Write([]byte(`{"hostname":"nas-01","version":"TrueNAS-25.04","uptime_seconds":10000,"physmem":68719476736}`))
-		case "/api/v2.0/pool":
-			_, _ = w.Write([]byte(`[{"name":"tank","status":"ONLINE","healthy":true,"allocated":1000,"size":4000}]`))
-		case "/api/v2.0/alert/list":
-			_, _ = w.Write([]byte(`[]`))
+		key := r.Header.Get("Sec-WebSocket-Key")
+		if key == "" {
+			http.Error(w, "missing ws key", http.StatusBadRequest)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		sum := sha1.Sum([]byte(key + wsGUID))
+		accept := base64.StdEncoding.EncodeToString(sum[:])
+		_, _ = fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept)
+		_ = rw.Flush()
+
+		for {
+			op, data, err := readServerWSFrame(rw.Reader)
+			if err != nil {
+				return
+			}
+			if op == wsOpClose {
+				return
+			}
+			if op == wsOpPong {
+				sawPong.Store(true)
+				continue
+			}
+			var req struct {
+				ID     int             `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				return
+			}
+			var respJSON string
+			switch req.Method {
+			case "auth.login_ex":
+				authMethod.Store("auth.login_ex")
+				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"response_type":"SUCCESS"}}`, req.ID)
+			case "auth.login_with_api_key":
+				authMethod.Store("auth.login_with_api_key")
+				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":true}`, req.ID)
+			case "system.info":
+				// Send a Ping frame right before a fragmented response to test interleaved control frames + reassembly!
+				_ = writeServerWSFrame(rw.Writer, true, wsOpPing, []byte("hb"))
+				_ = rw.Flush()
+				full := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"hostname":"nas-01","version":"TrueNAS-25.10.7","uptime_seconds":10000,"physmem":68719476736,"cores":8,"loadavg":[1.6,1.2,1.0]}}`, req.ID)
+				mid := len(full) / 2
+				_ = writeServerWSFrame(rw.Writer, false, wsOpText, []byte(full[:mid]))
+				_ = writeServerWSFrame(rw.Writer, true, wsOpContinuation, []byte(full[mid:]))
+				_ = rw.Flush()
+				continue
+			case "pool.query":
+				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[{"name":"tank","status":"ONLINE","healthy":true,"allocated":1000,"size":4000}]}`, req.ID)
+			case "alert.list":
+				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[{"level":"WARNING","dismissed":false}]}`, req.ID)
+			default:
+				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32601,"message":"Method not found"}}`, req.ID)
+			}
+			_ = writeServerWSFrame(rw.Writer, true, wsOpText, []byte(respJSON))
+			_ = rw.Flush()
 		}
 	}))
 	defer tnSrv.Close()
 
-	tn := &TrueNASProvider{}
-	tnSnap, err := tn.Poll(context.Background(), store.Integration{ID: 3, Kind: "truenas", BaseURL: tnSrv.URL, APIKey: "tn-key"})
-	if err != nil || len(tnSnap.Pools) != 1 || tnSnap.Pools[0].PoolName != "tank" {
-		t.Fatalf("truenas poll unexpected: snap=%+v err=%v", tnSnap, err)
+	// Test with Username -> uses auth.login_ex (API_KEY_PLAIN).
+	snap, err := tn.Poll(context.Background(), nil, store.Integration{
+		ID: 3, SiteID: 1, Kind: "truenas", BaseURL: tnSrv.URL, Username: "admin", APIKey: "1-secret", InsecureTLS: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("truenas wss poll with username: %v", err)
+	}
+	if authMethod.Load() != "auth.login_ex" {
+		t.Fatalf("expected auth.login_ex, got %v", authMethod.Load())
+	}
+	if !sawPong.Load() {
+		t.Fatal("expected client to respond to server Ping with Pong")
+	}
+	if len(snap.Devices) != 1 || snap.Devices[0].ExternalID != "nas-01" || snap.Devices[0].CPUPct != 20.0 {
+		t.Fatalf("unexpected truenas device: %+v", snap.Devices)
+	}
+	if len(snap.Pools) != 1 || snap.Pools[0].PoolName != "tank" || snap.Pools[0].AlertsCount != 1 {
+		t.Fatalf("unexpected truenas pools: %+v", snap.Pools)
+	}
+
+	// Test without Username -> uses auth.login_with_api_key.
+	if _, err := tn.Poll(context.Background(), nil, store.Integration{
+		ID: 3, SiteID: 1, Kind: "truenas", BaseURL: tnSrv.URL, APIKey: "1-secret", InsecureTLS: true,
+	}, nil); err != nil {
+		t.Fatalf("truenas wss poll api_key fallback: %v", err)
+	}
+	if authMethod.Load() != "auth.login_with_api_key" {
+		t.Fatalf("expected auth.login_with_api_key, got %v", authMethod.Load())
 	}
 }
 
-func TestDemoProviderStateChanges(t *testing.T) {
-	d := NewDemoProvider()
-	cfg := store.Integration{ID: 9, Kind: "demo"}
-
-	if _, err := d.ExecuteAction(context.Background(), cfg, ActionRequest{Action: "power_cycle_port", ExternalID: "demo-sw-24", PortIdx: 1}); err != nil {
-		t.Fatalf("demo poe cycle: %v", err)
+func readServerWSFrame(r *bufio.Reader) (byte, []byte, error) {
+	var hdr [2]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
 	}
-	if _, err := d.ExecuteAction(context.Background(), cfg, ActionRequest{Action: "vm_shutdown", VMID: 101}); err != nil {
-		t.Fatalf("demo vm stop: %v", err)
+	op := hdr[0] & 0x0f
+	masked := hdr[1]&0x80 != 0
+	if !masked {
+		return 0, nil, fmt.Errorf("client frame was not masked (RFC 6455 violation)")
 	}
+	n := uint64(hdr[1] & 0x7f)
+	if n == 126 {
+		var ext [2]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		n = uint64(binary.BigEndian.Uint16(ext[:]))
+	} else if n == 127 {
+		var ext [8]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		n = binary.BigEndian.Uint64(ext[:])
+	}
+	var mask [4]byte
+	if _, err := io.ReadFull(r, mask[:]); err != nil {
+		return 0, nil, err
+	}
+	payload := make([]byte, int(n))
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return 0, nil, err
+	}
+	for i := range payload {
+		payload[i] ^= mask[i%4]
+	}
+	return op, payload, nil
+}
 
-	snap, err := d.Poll(context.Background(), cfg)
+func writeServerWSFrame(w *bufio.Writer, fin bool, op byte, payload []byte) error {
+	b0 := op & 0x0f
+	if fin {
+		b0 |= 0x80
+	}
+	_ = w.WriteByte(b0)
+	n := len(payload)
+	switch {
+	case n < 126:
+		_ = w.WriteByte(byte(n))
+	case n <= 65535:
+		_ = w.WriteByte(126)
+		var ext [2]byte
+		binary.BigEndian.PutUint16(ext[:], uint16(n))
+		_, _ = w.Write(ext[:])
+	default:
+		_ = w.WriteByte(127)
+		var ext [8]byte
+		binary.BigEndian.PutUint64(ext[:], uint64(n))
+		_, _ = w.Write(ext[:])
+	}
+	_, err := w.Write(payload)
+	return err
+}
+
+func TestManagerLiveStoreAuditIntentAndDemoActions(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "mgr.db"))
 	if err != nil {
-		t.Fatalf("demo poll: %v", err)
+		t.Fatalf("open store: %v", err)
 	}
-	for _, p := range snap.Ports {
-		if p.DeviceExternalID == "demo-sw-24" && p.PortIdx == 1 && p.State != "DOWN" {
-			t.Fatalf("expected cycled port 1 to be DOWN, got %s", p.State)
-		}
+	defer func() { _ = st.Close() }()
+	_ = st.SeedBuiltins(ctx)
+	sites, _ := st.ListSites(ctx)
+	it, err := st.CreateIntegration(ctx, store.Integration{
+		SiteID: sites[0].ID, Name: "Demo", Kind: "demo", BaseURL: "sim://local", Enabled: true, PollIntervalSec: 15,
+	})
+	if err != nil {
+		t.Fatalf("create demo int: %v", err)
 	}
-	for _, g := range snap.Guests {
-		if g.VMID == 101 && g.Status != "stopped" {
-			t.Fatalf("expected VM 101 to be stopped, got %s", g.Status)
-		}
+
+	live := NewLiveStore()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := NewManager(st, live, events.NewBroker(), logger, 15*time.Second)
+
+	if err := mgr.SyncOne(ctx, it); err != nil {
+		t.Fatalf("sync demo: %v", err)
+	}
+	if len(live.ListDevices(it.ID)) != 5 {
+		t.Fatalf("expected 5 demo devices in LiveStore, got %d", len(live.ListDevices(it.ID)))
+	}
+
+	// MarkFailure retains devices marked Stale=true instead of blanking them out.
+	live.MarkFailure(it.ID, sites[0].ID, fmt.Errorf("simulated timeout"))
+	devs := live.ListDevices(it.ID)
+	if len(devs) != 5 || !devs[0].Stale {
+		t.Fatalf("expected 5 stale devices retained on MarkFailure, got %+v", devs)
+	}
+
+	// ExecuteAction writes audit intent and updates to ok.
+	res, err := mgr.ExecuteAction(ctx, "admin", it.ID, "pve-01/101", ActionRequest{
+		Action: "vm_shutdown", ExternalID: "pve-01", GuestType: "qemu", VMID: 101,
+	})
+	if err != nil || res.Status != "ok" {
+		t.Fatalf("demo vm_shutdown failed: res=%+v err=%v", res, err)
+	}
+	entries, _ := st.ListAudit(ctx, 10)
+	if len(entries) == 0 || entries[0].Action != "vm_shutdown" || entries[0].Status != "ok" {
+		t.Fatalf("expected updated ok audit entry, got %+v", entries)
 	}
 }
 

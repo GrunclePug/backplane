@@ -14,7 +14,7 @@ import (
 // PageMeta holds shared shell metadata for authenticated pages.
 type PageMeta struct {
 	Title     string
-	Active    string // racks, dashboards, integrations, ipam, probes, audit
+	Active    string // racks, dashboards, integrations, ipam, probes, audit, account
 	Username  string
 	Version   string
 	SSEURL    string
@@ -25,12 +25,13 @@ type PageMeta struct {
 
 // RackRow represents either a mounted device span or an empty 1U slot in render order.
 type RackRow struct {
-	UStart   int
-	UEnd     int
-	Span     int
-	Device   *store.Device
-	IsEmpty  bool
-	LabelTop int
+	UStart      int
+	UEnd        int
+	Span        int
+	Device      *store.Device
+	IsEmpty     bool
+	LabelTop    int
+	LabelBottom int
 }
 
 // BuildRackRows constructs the ordered slice of vertical slots for a rack face.
@@ -57,11 +58,12 @@ func BuildRackRows(rack store.Rack, devices []store.Device, face string) []RackR
 	for u := rack.UHeight; u >= 1; u-- {
 		if d, ok := devAt[u]; ok {
 			rows = append(rows, RackRow{
-				UStart:   d.UPosition,
-				UEnd:     u,
-				Span:     d.UHeight,
-				Device:   d,
-				LabelTop: displayU(rack, u),
+				UStart:      d.UPosition,
+				UEnd:        u,
+				Span:        d.UHeight,
+				Device:      d,
+				LabelTop:    displayU(rack, u),
+				LabelBottom: displayU(rack, d.UPosition),
 			})
 			u -= d.UHeight - 1
 			continue
@@ -69,12 +71,14 @@ func BuildRackRows(rack store.Rack, devices []store.Device, face string) []RackR
 		if covered[u] {
 			continue
 		}
+		lbl := displayU(rack, u)
 		rows = append(rows, RackRow{
-			UStart:   u,
-			UEnd:     u,
-			Span:     1,
-			IsEmpty:  true,
-			LabelTop: displayU(rack, u),
+			UStart:      u,
+			UEnd:        u,
+			Span:        1,
+			IsEmpty:     true,
+			LabelTop:    lbl,
+			LabelBottom: lbl,
 		})
 	}
 	return rows
@@ -101,8 +105,19 @@ type RackViewData struct {
 	Templates    []store.DeviceTemplate
 	Integrations []store.Integration
 	LiveDevices  []store.LiveDevice
+	WarmingUp    bool
 	ReadOnly     bool
 	Compact      bool
+}
+
+// IntegrationStatusView summarizes live runtime health for one integration card.
+type IntegrationStatusView struct {
+	WarmedUp      bool
+	LastSuccessAt *time.Time
+	LastError     string
+	PartialErrors []string
+	Capabilities  []string
+	DeviceCount   int
 }
 
 // SlotPickerData backs the quick-mount inspector opened when clicking an empty U slot.
@@ -122,9 +137,11 @@ type DeviceInspectorData struct {
 	LivePorts    map[int]store.LivePort
 	Guests       []store.LiveGuest
 	Pools        []store.LivePool
+	Probes       []store.Probe
 	Integrations []store.Integration
 	LiveDevices  []store.LiveDevice
 	Integration  *store.Integration
+	WarmingUp    bool
 	ActionResult string
 	ActionError  string
 }
@@ -179,35 +196,45 @@ func CablesJSON(cables []store.Cable) string {
 
 // PortHoverMeta is serialized into data-port-meta for instant hover telemetry cards.
 type PortHoverMeta struct {
-	Device     string  `json:"device"`
-	Port       string  `json:"port"`
-	Kind       string  `json:"kind"`
-	Up         bool    `json:"up"`
-	Speed      int     `json:"speed"`
-	PoEEnabled bool    `json:"poe_enabled"`
-	PoEW       float64 `json:"poe_w"`
-	PoEStd     string  `json:"poe_std,omitempty"`
-	Rx         string  `json:"rx,omitempty"`
-	Tx         string  `json:"tx,omitempty"`
-	Client     string  `json:"client,omitempty"`
-	ClientIP   string  `json:"client_ip,omitempty"`
-	ClientMAC  string  `json:"client_mac,omitempty"`
+	Device        string   `json:"device"`
+	Port          string   `json:"port"`
+	Kind          string   `json:"kind"`
+	Up            bool     `json:"up"`
+	Speed         int      `json:"speed"`
+	PoEEnabled    bool     `json:"poe_enabled"`
+	PoEActive     bool     `json:"poe_active"`
+	PoEW          float64  `json:"poe_w"`
+	PoEWattsKnown bool     `json:"poe_w_known"`
+	PoEStd        string   `json:"poe_std,omitempty"`
+	VLAN          string   `json:"vlan,omitempty"`
+	Rx            string   `json:"rx,omitempty"`
+	Tx            string   `json:"tx,omitempty"`
+	Client        string   `json:"client,omitempty"`
+	ClientIP      string   `json:"client_ip,omitempty"`
+	ClientMAC     string   `json:"client_mac,omitempty"`
+	Clients       []string `json:"clients,omitempty"`
 }
 
-// PortMetaJSON produces compact JSON for the floating port hover card.
-func PortMetaJSON(devName string, p store.DevicePort, lp *store.LivePort) string {
+// BuildPortHoverMeta constructs the normalized hover metadata object for a port.
+func BuildPortHoverMeta(devName string, p store.DevicePort, lp *store.LivePort) PortHoverMeta {
 	m := PortHoverMeta{
 		Device:     devName,
 		Port:       p.Name,
 		Kind:       strings.ToUpper(strings.ReplaceAll(p.Kind, "_", "+")),
 		PoEEnabled: p.PoECapable,
+		VLAN:       p.VLANTag,
 	}
 	if lp != nil {
 		m.Up = strings.EqualFold(lp.State, "UP")
 		m.Speed = lp.SpeedMbps
 		m.PoEEnabled = lp.PoEEnabled || lp.PoEActive
+		m.PoEActive = lp.PoEActive
 		m.PoEW = lp.PoEPowerW
+		m.PoEWattsKnown = lp.PoEWattsKnown
 		m.PoEStd = lp.PoEStandard
+		if lp.VLAN != "" {
+			m.VLAN = lp.VLAN
+		}
 		if lp.RxBps > 0 {
 			m.Rx = FormatBps(lp.RxBps)
 		}
@@ -217,8 +244,22 @@ func PortMetaJSON(devName string, p store.DevicePort, lp *store.LivePort) string
 		m.Client = lp.ConnectedClientName
 		m.ClientIP = lp.ConnectedClientIP
 		m.ClientMAC = lp.ConnectedClientMAC
+		if len(lp.ConnectedClients) > 1 {
+			for _, c := range lp.ConnectedClients {
+				entry := c.Name
+				if c.IP != "" {
+					entry += " (" + c.IP + ")"
+				}
+				m.Clients = append(m.Clients, entry)
+			}
+		}
 	}
-	b, err := json.Marshal(m)
+	return m
+}
+
+// PortMetaJSON produces compact JSON for the floating port hover card.
+func PortMetaJSON(devName string, p store.DevicePort, lp *store.LivePort) string {
+	b, err := json.Marshal(BuildPortHoverMeta(devName, p, lp))
 	if err != nil {
 		return "{}"
 	}
@@ -281,6 +322,19 @@ type QuickLink struct {
 	Desc  string `json:"desc"`
 }
 
+// FormatQuickLinksLines formats QuickLinks as editable "Label | URL | Description" lines.
+func FormatQuickLinksLines(links []QuickLink) string {
+	var lines []string
+	for _, l := range links {
+		if l.Desc != "" {
+			lines = append(lines, fmt.Sprintf("%s | %s | %s", l.Label, l.URL, l.Desc))
+		} else {
+			lines = append(lines, fmt.Sprintf("%s | %s", l.Label, l.URL))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // MetricTileData holds an evaluated KPI tile with threshold coloring.
 type MetricTileData struct {
 	Value    string
@@ -288,9 +342,22 @@ type MetricTileData struct {
 	Status   string // good, warn, danger, neutral
 }
 
+// WidgetEditValues exposes parsed config fields for inline editing of dashboard widgets.
+type WidgetEditValues struct {
+	RackID    int64
+	DeviceID  int64
+	Metric    string
+	Unit      string
+	Warn      float64
+	Danger    float64
+	Group     string
+	LinksText string
+}
+
 // WidgetRenderData is a pre-resolved widget ready for templ rendering in both editor and kiosk modes.
 type WidgetRenderData struct {
 	Widget     store.DashboardWidget
+	Edit       WidgetEditValues
 	RackData   *RackViewData
 	PortDevice *store.Device
 	PortList   []store.DevicePort
@@ -311,6 +378,43 @@ type DashboardViewData struct {
 	Devices   []store.Device
 	KioskMode bool
 	PublicURL string
+}
+
+// DeviceStateInitial returns the uppercase first letter of a live state, safely guarding empty strings.
+func DeviceStateInitial(state string) string {
+	s := strings.TrimSpace(state)
+	if s == "" {
+		return "?"
+	}
+	return strings.ToUpper(s[:1])
+}
+
+// ProbeRollupStatus returns the worst health status among linked probes ("down", "degraded", "up", or "").
+func ProbeRollupStatus(probes []store.Probe) string {
+	if len(probes) == 0 {
+		return ""
+	}
+	worst := ""
+	for _, p := range probes {
+		if !p.Enabled {
+			continue
+		}
+		switch p.LastStatus {
+		case "down":
+			return "down"
+		case "degraded":
+			worst = "degraded"
+		case "up":
+			if worst == "" {
+				worst = "up"
+			}
+		default:
+			if worst == "" {
+				worst = "unknown"
+			}
+		}
+	}
+	return worst
 }
 
 // FormatBps formats bits per second concisely (Kbps / Mbps / Gbps).
@@ -419,10 +523,13 @@ func PortKindClass(kind string) string {
 	}
 }
 
-// SafeHref returns a sanitized URL for links (http, https, or relative /path only).
+// SafeHref returns a sanitized URL for links (http, https, or single-slash relative /path only).
 func SafeHref(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "/") {
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+		return raw
+	}
+	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
 		return raw
 	}
 	return "#"

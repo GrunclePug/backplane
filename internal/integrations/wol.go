@@ -1,22 +1,22 @@
 package integrations
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"strings"
 )
 
 // SendWOL sends a standard Wake-on-LAN UDP magic packet (6x 0xFF followed by 16x MAC)
-// to broadcastAddr (defaults to 255.255.255.255:9).
-func SendWOL(macStr, broadcastAddr string) error {
-	hw, err := net.ParseMAC(macStr)
+// to any directed broadcast addresses (e.g. "192.0.2.255:9") as well as 255.255.255.255:9.
+// Succeeds if at least one destination transmits without error.
+func SendWOL(macStr string, broadcastAddrs ...string) error {
+	hw, err := net.ParseMAC(strings.TrimSpace(macStr))
 	if err != nil {
 		return fmt.Errorf("invalid MAC %q: %w", macStr, err)
 	}
 	if len(hw) != 6 {
 		return fmt.Errorf("MAC %q must be 6 bytes", macStr)
-	}
-	if broadcastAddr == "" {
-		broadcastAddr = "255.255.255.255:9"
 	}
 
 	var packet [102]byte
@@ -27,18 +27,49 @@ func SendWOL(macStr, broadcastAddr string) error {
 		copy(packet[6+i*6:], hw)
 	}
 
-	raddr, err := net.ResolveUDPAddr("udp4", broadcastAddr)
-	if err != nil {
-		return fmt.Errorf("resolve broadcast addr: %w", err)
+	seen := make(map[string]struct{})
+	var targets []string
+	addTarget := func(addr string) {
+		addr = strings.TrimSpace(addr)
+		if addr == "" {
+			return
+		}
+		if _, _, err := net.SplitHostPort(addr); err != nil {
+			addr = net.JoinHostPort(addr, "9")
+		}
+		if _, dup := seen[addr]; !dup {
+			seen[addr] = struct{}{}
+			targets = append(targets, addr)
+		}
 	}
-	conn, err := net.DialUDP("udp4", nil, raddr)
-	if err != nil {
-		return fmt.Errorf("dial udp: %w", err)
+	for _, a := range broadcastAddrs {
+		addTarget(a)
 	}
-	defer func() { _ = conn.Close() }()
+	addTarget("255.255.255.255:9")
 
-	if _, err := conn.Write(packet[:]); err != nil {
-		return fmt.Errorf("send wol packet: %w", err)
+	var errs []error
+	sent := 0
+	for _, target := range targets {
+		raddr, err := net.ResolveUDPAddr("udp4", target)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("resolve %s: %w", target, err))
+			continue
+		}
+		conn, err := net.DialUDP("udp4", nil, raddr)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("dial %s: %w", target, err))
+			continue
+		}
+		_, werr := conn.Write(packet[:])
+		_ = conn.Close()
+		if werr != nil {
+			errs = append(errs, fmt.Errorf("send to %s: %w", target, werr))
+			continue
+		}
+		sent++
+	}
+	if sent == 0 {
+		return errors.Join(errs...)
 	}
 	return nil
 }

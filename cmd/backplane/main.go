@@ -28,11 +28,13 @@ func main() {
 	var (
 		envFile     string
 		showVersion bool
+		demoFlag    bool
 		addrFlag    string
 		dbFlag      string
 	)
 	flag.StringVar(&envFile, "env", ".env", "path to optional .env file")
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
+	flag.BoolVar(&demoFlag, "demo", false, "seed sample demo rack, simulator, and IPAM data on an empty database")
 	flag.StringVar(&addrFlag, "addr", "", "override listen address (e.g. :8080)")
 	flag.StringVar(&dbFlag, "db", "", "override SQLite database path")
 	flag.Parse()
@@ -46,6 +48,9 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "backplane: config error: %v\n", err)
 		os.Exit(1)
+	}
+	if demoFlag {
+		cfg.DemoSeed = true
 	}
 	if addrFlag != "" {
 		cfg.Addr = addrFlag
@@ -82,19 +87,19 @@ func main() {
 
 	// Optional first-run admin bootstrap from env variables.
 	if cfg.AdminUser != "" && cfg.AdminPassword != "" {
-		count, err := st.UserCount(ctx)
-		if err == nil && count == 0 {
-			if _, err := st.CreateUser(ctx, cfg.AdminUser, cfg.AdminPassword); err != nil {
-				logger.Error("bootstrap admin user", "err", err)
-				os.Exit(1)
-			}
+		if _, err := st.CreateInitialUser(ctx, cfg.AdminUser, cfg.AdminPassword); err == nil {
 			logger.Info("bootstrapped initial admin user", "user", cfg.AdminUser)
+		} else if !errors.Is(err, store.ErrSetupComplete) {
+			logger.Error("bootstrap admin user", "err", err)
+			os.Exit(1)
 		}
 	}
 
 	broker := events.NewBroker()
-	intMgr := integrations.NewManager(st, broker, logger, cfg.PollInterval)
-	probeRunner := monitor.NewRunner(st, broker, logger, cfg.HistoryRetention)
+	live := integrations.NewLiveStore()
+	intMgr := integrations.NewManager(st, live, broker, logger, cfg.PollInterval)
+	probeRunner := monitor.NewRunner(st, broker, logger, cfg.ProbeInterval, cfg.HistoryRetention)
+	intMgr.SetStateChangeHandler(probeRunner.HandleIntegrationStateChange)
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -119,7 +124,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("backplane listening", "addr", cfg.Addr, "version", Version, "db", cfg.DBPath)
+		logger.Info("backplane listening", "addr", cfg.Addr, "version", Version, "db", cfg.DBPath, "demo", cfg.DemoSeed)
 		errCh <- httpSrv.ListenAndServe()
 	}()
 
@@ -133,11 +138,14 @@ func main() {
 		}
 	}
 
+	// Close SSE broker BEFORE httpSrv.Shutdown so open SSE streams exit immediately instead of stalling 10s.
+	broker.Close()
+	stop()
+
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http shutdown", "err", err)
 	}
-	stop()
 	wg.Wait()
 }

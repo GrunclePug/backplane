@@ -1,8 +1,10 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/grunclepug/backplane/internal/store"
@@ -61,7 +63,7 @@ func (s *Server) handleCreateNetwork(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/ipam", "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "create_network", "ipam", netw.Name, netw.CIDR, "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_network", "ipam", netw.Name, netw.CIDR, "ok")
 	http.Redirect(w, r, fmt.Sprintf("/ipam?network=%d", netw.ID), http.StatusSeeOther)
 }
 
@@ -71,8 +73,26 @@ func (s *Server) handleDeleteNetwork(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_ = s.store.DeleteNetwork(r.Context(), id)
+	if err := s.store.DeleteNetwork(r.Context(), id); err != nil {
+		redirectWithMsg(w, r, "/ipam", "err", err.Error())
+		return
+	}
 	redirectWithMsg(w, r, "/ipam", "ok", "Subnet deleted")
+}
+
+func (s *Server) handleNextFreeIP(w http.ResponseWriter, r *http.Request) {
+	netID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	ip, err := s.store.NextFreeIP(r.Context(), netID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"ip": ip})
 }
 
 func (s *Server) handleUpsertAllocation(w http.ResponseWriter, r *http.Request) {
@@ -107,26 +127,90 @@ func (s *Server) handleUpsertAllocation(w http.ResponseWriter, r *http.Request) 
 	http.Redirect(w, r, fmt.Sprintf("/ipam?network=%d", netID), http.StatusSeeOther)
 }
 
+func (s *Server) handleUpdateAllocation(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	existing, err := s.store.GetIPAllocation(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	var devID *int64
+	if rawDev := r.FormValue("device_id"); rawDev != "" {
+		if did, err := strconv.ParseInt(rawDev, 10, 64); err == nil && did > 0 {
+			devID = &did
+		}
+	}
+	err = s.store.UpdateIPAllocation(r.Context(), store.IPAllocation{
+		ID:       id,
+		Hostname: r.FormValue("hostname"),
+		MAC:      r.FormValue("mac"),
+		Status:   r.FormValue("status"),
+		DeviceID: devID,
+		Notes:    r.FormValue("notes"),
+	})
+	target := fmt.Sprintf("/ipam?network=%d", existing.NetworkID)
+	if err != nil {
+		redirectWithMsg(w, r, target, "err", err.Error())
+		return
+	}
+	redirectWithMsg(w, r, target, "ok", "Updated "+existing.IP)
+}
+
+func (s *Server) handleClearIPConflict(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	existing, err := s.store.GetIPAllocation(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	target := fmt.Sprintf("/ipam?network=%d", existing.NetworkID)
+	if err := s.store.ClearIPConflict(r.Context(), id); err != nil {
+		redirectWithMsg(w, r, target, "err", err.Error())
+		return
+	}
+	redirectWithMsg(w, r, target, "ok", "Cleared conflict warning on "+existing.IP)
+}
+
 func (s *Server) handleDeleteAllocation(w http.ResponseWriter, r *http.Request) {
 	id, err := parseID(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	_ = s.store.DeleteIPAllocation(r.Context(), id)
 	target := "/ipam"
-	if netQ := r.URL.Query().Get("network"); netQ != "" {
-		target = "/ipam?network=" + netQ
+	if netID, err := parseID(r.URL.Query().Get("network")); err == nil && netID > 0 {
+		target = "/ipam?network=" + url.QueryEscape(strconv.FormatInt(netID, 10))
+	}
+	if err := s.store.DeleteIPAllocation(r.Context(), id); err != nil {
+		redirectWithMsg(w, r, target, "err", err.Error())
+		return
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 func (s *Server) handleReconcileIPAM(w http.ResponseWriter, r *http.Request) {
-	n, err := s.store.ReconcileIPAM(r.Context())
+	n, err := s.store.ReconcileIPAM(
+		r.Context(),
+		s.ints.Live().ListDevices(0),
+		s.ints.Live().ListClients(),
+		s.ints.Live().ListGuests(0, ""),
+	)
 	if err != nil {
 		redirectWithMsg(w, r, "/ipam", "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "reconcile_ipam", "ipam", "all", fmt.Sprintf("%d addresses reconciled", n), "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "reconcile_ipam", "ipam", "all", fmt.Sprintf("%d addresses reconciled", n), "ok")
 	redirectWithMsg(w, r, "/ipam", "ok", fmt.Sprintf("Reconciled %d IP entries from live inventory", n))
 }

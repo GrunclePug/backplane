@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,7 +21,7 @@ import (
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-func newTestServer(t *testing.T) (*Server, *store.Store) {
+func newTestServer(t *testing.T) (*Server, *store.Store, *events.Broker) {
 	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "srv.db"))
@@ -46,44 +47,28 @@ func newTestServer(t *testing.T) (*Server, *store.Store) {
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	broker := events.NewBroker()
-	intMgr := integrations.NewManager(st, broker, logger, cfg.PollInterval)
-	intMgr.SyncAll(ctx, true)
-	mon := monitor.NewRunner(st, broker, logger, cfg.HistoryRetention)
-	return New(cfg, st, intMgr, mon, broker, logger, "test"), st
+	live := integrations.NewLiveStore()
+	intMgr := integrations.NewManager(st, live, broker, logger, cfg.PollInterval)
+	ints, _ := st.ListIntegrations(ctx)
+	for _, it := range ints {
+		if err := intMgr.SyncOne(ctx, it); err != nil {
+			t.Fatalf("sync demo integration: %v", err)
+		}
+	}
+	mon := monitor.NewRunner(st, broker, logger, cfg.ProbeInterval, cfg.HistoryRetention)
+	return New(cfg, st, intMgr, mon, broker, logger, "0.3.0-test"), st, broker
 }
 
-func TestAuthAndPublicKioskIsolation(t *testing.T) {
-	srv, st := newTestServer(t)
-
-	// 1. Before any user exists, /racks redirects to /setup.
-	req := httptest.NewRequest(http.MethodGet, "/racks", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/setup" {
-		t.Fatalf("expected redirect to /setup, got %d %s", rec.Code, rec.Header().Get("Location"))
-	}
-
-	// 2. Public kiosk dashboard works WITHOUT credentials even before login!
-	req = httptest.NewRequest(http.MethodGet, "/d/rack-monitor", nil)
-	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for public kiosk /d/rack-monitor, got %d", rec.Code)
-	}
-	body := rec.Body.String()
-	if !strings.Contains(body, "Read-only display") || strings.Contains(body, "Power Cycle PoE") {
-		t.Fatalf("kiosk response should be read-only without action buttons")
-	}
-
-	// 3. Complete initial setup.
+func setupAdminCookie(t *testing.T, srv *Server) *http.Cookie {
+	t.Helper()
 	form := url.Values{
 		"username":         {"admin"},
 		"password":         {"secret1234"},
 		"confirm_password": {"secret1234"},
 	}
-	req = httptest.NewRequest(http.MethodPost, "/setup", strings.NewReader(form.Encode()))
+	req := httptest.NewRequest(http.MethodPost, "/setup", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/racks" {
 		t.Fatalf("setup failed: %d %s", rec.Code, rec.Body.String())
@@ -92,146 +77,294 @@ func TestAuthAndPublicKioskIsolation(t *testing.T) {
 	if len(cookies) == 0 || cookies[0].Name != sessionCookieName || !cookies[0].HttpOnly {
 		t.Fatalf("expected HttpOnly session cookie, got %+v", cookies)
 	}
-	sessCookie := cookies[0]
+	return cookies[0]
+}
 
-	// 4. Authenticated /racks returns 200.
-	req = httptest.NewRequest(http.MethodGet, "/racks", nil)
-	req.AddCookie(sessCookie)
-	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Core Rack 01") {
-		t.Fatalf("expected Core Rack 01 on /racks, got %d", rec.Code)
-	}
+func TestSecurityHeadersKioskFramingAndRateLimiting(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	ctx := context.Background()
 
-	// 5. Private dashboard is hidden from public /d/{slug}; token-gated dashboard enforces ?token=.
-	priv, err := st.CreateDashboard(context.Background(), store.Dashboard{Name: "Priv", Slug: "priv", IsPublic: false})
-	if err != nil {
-		t.Fatalf("create priv dash: %v", err)
-	}
-	req = httptest.NewRequest(http.MethodGet, "/d/"+priv.Slug, nil)
-	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("private dashboard should return 404 on /d/, got %d", rec.Code)
+	// Make seeded dashboard explicitly public for trusted-LAN kiosk test.
+	dashes, _ := st.ListDashboards(ctx)
+	dashes[0].IsPublic = true
+	if err := st.UpdateDashboard(ctx, dashes[0]); err != nil {
+		t.Fatalf("publish kiosk: %v", err)
 	}
 
-	tokDash, err := st.CreateDashboard(context.Background(), store.Dashboard{
-		Name: "Wall", Slug: "wall", IsPublic: true, AccessToken: "kiosk-secret",
-	})
-	if err != nil {
-		t.Fatalf("create tok dash: %v", err)
-	}
-	req = httptest.NewRequest(http.MethodGet, "/d/"+tokDash.Slug, nil)
-	rec = httptest.NewRecorder()
+	// 1. Authenticated pages set X-Frame-Options: SAMEORIGIN and strict CSP (no unsafe-inline scripts).
+	req := httptest.NewRequest(http.MethodGet, "/setup", nil)
+	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("token dashboard without token should return 404, got %d", rec.Code)
+	if rec.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Fatalf("expected X-Frame-Options: SAMEORIGIN on /setup, got %q", rec.Header().Get("X-Frame-Options"))
 	}
-	req = httptest.NewRequest(http.MethodGet, "/d/"+tokDash.Slug+"?token=kiosk-secret", nil)
+	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'self'") {
+		t.Fatalf("expected strict CSP script-src 'self', got %q", rec.Header().Get("Content-Security-Policy"))
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatal("expected X-Content-Type-Options: nosniff")
+	}
+
+	// 2. Public LAN kiosk /d/<slug> omits X-Frame-Options (iframe-embeddable) and preserves full telemetry.
+	req = httptest.NewRequest(http.MethodGet, "/d/rack-monitor", nil)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("token dashboard with valid token should return 200, got %d", rec.Code)
+		t.Fatalf("expected 200 on public kiosk, got %d", rec.Code)
+	}
+	if rec.Header().Get("X-Frame-Options") != "" {
+		t.Fatalf("expected no X-Frame-Options on /d/ kiosk, got %q", rec.Header().Get("X-Frame-Options"))
+	}
+	if !strings.Contains(rec.Body.String(), "192.0.2.1") || !strings.Contains(rec.Body.String(), "data-refresh-sec=") {
+		t.Fatal("expected full LAN telemetry and data-refresh-sec on public kiosk")
 	}
 
-	// 6. Cross-origin POST is rejected by CrossOriginProtection.
-	req = httptest.NewRequest(http.MethodPost, "/logout", nil)
-	req.AddCookie(sessCookie)
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 on cross-site POST, got %d", rec.Code)
-	}
-
-	// 7. Audited live control action works and records to audit_log.
-	devs, _ := st.ListAllDevices(context.Background())
-	var swID int64
-	for _, d := range devs {
-		if d.ExternalID == "demo-sw-24" {
-			swID = d.ID
-			break
+	// 3. Setup admin, then verify login rate limiter triggers 429 on 11th bad attempt.
+	_ = setupAdminCookie(t, srv)
+	for i := range 10 {
+		bad := url.Values{"username": {"admin"}, "password": {"wrong-password"}}
+		req = httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(bad.Encode()))
+		req.RemoteAddr = "198.51.100.42:54321"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401, got %d", i+1, rec.Code)
 		}
 	}
-	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(swID, 10)+"/ports/1/power-cycle", nil)
+	bad := url.Values{"username": {"admin"}, "password": {"wrong-password"}}
+	req = httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(bad.Encode()))
+	req.RemoteAddr = "198.51.100.42:54322"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 Too Many Requests on 11th attempt, got %d", rec.Code)
+	}
+}
+
+func TestTypedActionsValidationAndTelemetryJSON(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	ctx := context.Background()
+	sessCookie := setupAdminCookie(t, srv)
+
+	devs, _ := st.ListAllDevices(ctx)
+	var swDev, pveDev, unboundDev store.Device
+	for _, d := range devs {
+		switch d.ExternalID {
+		case "demo-sw-24":
+			swDev = d
+		case "demo-pve-01":
+			pveDev = d
+		}
+		if d.IntegrationID == nil && d.MAC != "" {
+			unboundDev = d
+		}
+	}
+
+	// 1. Proxmox VM action rejects unknown op, unknown vmid, and ignores spoofed node/type query params!
+	badOp := url.Values{"vmid": {"101"}, "op": {"reboot_host"}}
+	req := httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(pveDev.ID, 10)+"/vm", strings.NewReader(badOp.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on bad VM op, got %d", rec.Code)
+	}
+
+	// Non-existent VMID on bound node is rejected with 400.
+	badVM := url.Values{"vmid": {"9999"}, "op": {"vm_shutdown"}}
+	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(pveDev.ID, 10)+"/vm?node=other-node", strings.NewReader(badVM.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on unbound/missing vmid 9999, got %d", rec.Code)
+	}
+
+	// Valid bound VM shutdown + force stop succeed and audit to ok.
+	okVM := url.Values{"vmid": {"101"}, "op": {"vm_stop"}}
+	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(pveDev.ID, 10)+"/vm", strings.NewReader(okVM.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Simulated VM 101 stopped") {
+		t.Fatalf("expected valid vm_stop ok, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Non-PoE SFP+ port (port 25) is rejected on power-cycle; PoE port 1 succeeds!
+	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(swDev.ID, 10)+"/ports/25/power-cycle", nil)
+	req.AddCookie(sessCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for PoE power-cycle on non-PoE SFP+ port 25, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(swDev.ID, 10)+"/ports/1/power-cycle", nil)
 	req.AddCookie(sessCookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Simulated PoE power cycle") {
-		t.Fatalf("expected PoE power cycle confirmation, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected PoE port 1 cycle ok, got %d", rec.Code)
 	}
 
-	entries, _ := st.ListAudit(context.Background(), 20)
-	foundAudit := false
-	for _, e := range entries {
-		if e.Action == "power_cycle_port" && e.Actor == "admin" && e.Status == "ok" {
-			foundAudit = true
-		}
+	// 3. Unbound device with MAC shows Wake-on-LAN in inspector and can trigger WoL.
+	if unboundDev.ID == 0 {
+		t.Fatal("expected at least one unbound demo device with MAC")
 	}
-	if !foundAudit {
-		t.Fatalf("expected power_cycle_port audit entry, got %+v", entries)
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+strconv.FormatInt(unboundDev.RackID, 10)+"/devices/"+strconv.FormatInt(unboundDev.ID, 10)+"/inspector", nil)
+	req.AddCookie(sessCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Wake on LAN") {
+		t.Fatalf("expected Wake on LAN button on unbound device inspector, got %d", rec.Code)
 	}
 
-	// 8. Split Front+Rear view, click-to-mount slot picker, widget reorder, and embedded font asset.
-	racks, _ := st.ListRacks(context.Background())
+	// 4. Lightweight /racks/{id}/telemetry.json returns live ports and summary without HTML swap!
+	racks, _ := st.ListRacks(ctx)
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+strconv.FormatInt(racks[0].ID, 10)+"/telemetry.json", nil)
+	req.AddCookie(sessCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("telemetry.json failed: %d", rec.Code)
+	}
+	var tele rackTelemetryPayload
+	if err := json.Unmarshal(rec.Body.Bytes(), &tele); err != nil {
+		t.Fatalf("decode telemetry.json: %v", err)
+	}
+	if tele.OnlineCount < 4 || !tele.PoEWattsKnown || len(tele.Ports) < 20 {
+		t.Fatalf("unexpected telemetry payload: online=%d poeKnown=%v ports=%d", tele.OnlineCount, tele.PoEWattsKnown, len(tele.Ports))
+	}
+}
+
+func TestV03CRUDRoutesAndNoInlineHandlers(t *testing.T) {
+	srv, st, broker := newTestServer(t)
+	ctx := context.Background()
+	sessCookie := setupAdminCookie(t, srv)
+
+	// 1. Rack edit route updates name & numbering; Rack page has NO inline onclick/onchange!
+	racks, _ := st.ListRacks(ctx)
 	rkID := strconv.FormatInt(racks[0].ID, 10)
-	req = httptest.NewRequest(http.MethodGet, "/racks/"+rkID+"?face=split", nil)
+	rkForm := url.Values{
+		"name": {"Primary Rack"}, "u_height": {"24"}, "depth_mm": {"900"},
+		"power_budget_w": {"2000"}, "weight_limit_kg": {"400"}, "numbering": {"top_down"}, "face": {"front"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/racks/"+rkID+"/update", strings.NewReader(rkForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("update rack failed: %d", rec.Code)
+	}
+
+	// Render rack page in top_down mode and verify NO inline onclick and NO negative U labels!
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+rkID, nil)
 	req.AddCookie(sessCookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Front elevation") || !strings.Contains(rec.Body.String(), "Rear elevation") {
-		t.Fatalf("expected both front and rear elevations in split view, got %d", rec.Code)
+	body := rec.Body.String()
+	if strings.Contains(body, "onclick=") || strings.Contains(body, "onchange=") {
+		t.Fatal("rack HTML contains inline onclick/onchange handler (violates CSP)")
 	}
-	if !strings.Contains(rec.Body.String(), "port_a_id") || strings.Contains(rec.Body.String(), "@templ.Raw") {
-		t.Fatalf("expected serialized cable JSON in data-cables attribute")
-	}
-
-	req = httptest.NewRequest(http.MethodGet, "/racks/"+rkID+"/slot/18?face=front", nil)
-	req.AddCookie(sessCookie)
-	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Mount at U18") {
-		t.Fatalf("expected slot picker for U18, got %d", rec.Code)
+	if strings.Contains(body, ">-0") || strings.Contains(body, ">-1") {
+		t.Fatal("top_down rack rail rendered negative U number")
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/assets/fonts/ibm-plex-sans-400.woff2", nil)
-	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Body.Len() < 1000 {
-		t.Fatalf("expected embedded IBM Plex font, got %d len=%d", rec.Code, rec.Body.Len())
+	// 2. Custom template creation & deletion.
+	tForm := url.Values{
+		"manufacturer": {"MikroTik"}, "model": {"CRS326"}, "category": {"switch"},
+		"u_height": {"1"}, "wattage_w": {"24"}, "face_style": {"server_dark"},
+		"rj45_count": {"24"}, "sfp_count": {"2"}, "sfp_kind": {"sfp_plus"},
 	}
-
-	dashes, _ := st.ListDashboards(context.Background())
-	widgetsBefore, _ := st.ListDashboardWidgets(context.Background(), dashes[0].ID)
-	if len(widgetsBefore) >= 2 {
-		moveForm := url.Values{"dir": {"up"}}
-		req = httptest.NewRequest(http.MethodPost, "/dashboards/"+strconv.FormatInt(dashes[0].ID, 10)+"/widgets/"+strconv.FormatInt(widgetsBefore[1].ID, 10)+"/move", strings.NewReader(moveForm.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.AddCookie(sessCookie)
-		rec = httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, req)
-		if rec.Code != http.StatusSeeOther {
-			t.Fatalf("widget move failed: %d", rec.Code)
-		}
-		widgetsAfter, _ := st.ListDashboardWidgets(context.Background(), dashes[0].ID)
-		if widgetsAfter[0].ID != widgetsBefore[1].ID {
-			t.Fatalf("expected widget %d moved to first slot, got %d", widgetsBefore[1].ID, widgetsAfter[0].ID)
-		}
-	}
-
-	// 9. Logout invalidates the session immediately.
-	req = httptest.NewRequest(http.MethodPost, "/logout", nil)
+	req = httptest.NewRequest(http.MethodPost, "/templates", strings.NewReader(tForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(sessCookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("expected redirect on logout, got %d", rec.Code)
+		t.Fatalf("create custom template failed: %d", rec.Code)
 	}
-	req = httptest.NewRequest(http.MethodGet, "/racks", nil)
+
+	// 3. IPAM Next Free IP endpoint.
+	nets, _ := st.ListNetworks(ctx)
+	req = httptest.NewRequest(http.MethodGet, "/ipam/networks/"+strconv.FormatInt(nets[0].ID, 10)+"/next-ip", nil)
 	req.AddCookie(sessCookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
-		t.Fatalf("expected revoked session to redirect to /login, got %d", rec.Code)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ip":"192.0.2.`) {
+		t.Fatalf("expected next free IP JSON, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Widget resize preserves row_span & sort_order, and widget update edits title!
+	dashes, _ := st.ListDashboards(ctx)
+	dashID := strconv.FormatInt(dashes[0].ID, 10)
+	widgets, _ := st.ListDashboardWidgets(ctx, dashes[0].ID)
+	w0 := widgets[0]
+	rForm := url.Values{"col_span": {"8"}}
+	req = httptest.NewRequest(http.MethodPost, "/dashboards/"+dashID+"/widgets/"+strconv.FormatInt(w0.ID, 10)+"/resize", strings.NewReader(rForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("resize widget failed: %d", rec.Code)
+	}
+	after, _ := st.GetDashboardWidget(ctx, dashes[0].ID, w0.ID)
+	if after.ColSpan != 8 || after.RowSpan != w0.RowSpan || after.SortOrder != w0.SortOrder {
+		t.Fatalf("resize corrupted widget: before=%+v after=%+v", w0, after)
+	}
+
+	// 5. Integration update preserves existing API key when blank.
+	ints, _ := st.ListIntegrations(ctx)
+	intID := strconv.FormatInt(ints[0].ID, 10)
+	iForm := url.Values{
+		"name": {"Updated Demo"}, "base_url": {"sim://local"}, "poll_interval_sec": {"20"}, "enabled": {"1"},
+	}
+	req = httptest.NewRequest(http.MethodPost, "/integrations/"+intID+"/update", strings.NewReader(iForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("update integration failed: %d", rec.Code)
+	}
+
+	// 6. Password change route rotates session cleanly.
+	pwForm := url.Values{
+		"current_password": {"secret1234"},
+		"new_password":     {"newsecret5678"},
+		"confirm_password": {"newsecret5678"},
+	}
+	req = httptest.NewRequest(http.MethodPost, "/account/password", strings.NewReader(pwForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=Password") {
+		t.Fatalf("change password failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// 7. Broker.Close() unblocks active SSE handler immediately (no 10s shutdown hang!).
+	newCookie := rec.Result().Cookies()[0]
+	sseReq := httptest.NewRequest(http.MethodGet, "/events", nil)
+	sseReq.AddCookie(newCookie)
+	sseRec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		srv.Handler().ServeHTTP(sseRec, sseReq)
+		close(done)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	broker.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("SSE handler did not exit promptly after broker.Close()")
 	}
 }

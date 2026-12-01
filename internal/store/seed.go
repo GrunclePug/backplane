@@ -78,21 +78,23 @@ func makeServerPorts(nics int, sfp int, ipmi bool) []TemplatePort {
 }
 
 // SeedBuiltins populates the built-in device template catalog and default site if empty.
+// Switch WattageW values represent chassis base draw (excluding PoE output budget) so rack
+// rollups do not double-count downstream PoE load.
 func (s *Store) SeedBuiltins(ctx context.Context) error {
 	templates := []DeviceTemplate{
 		{
 			Manufacturer: "Ubiquiti", Model: "UDM Pro / SE", Category: "gateway",
-			UHeight: 1, DepthMM: 286, WeightKG: 4.95, WattageW: 50, FaceStyle: "unifi_silver",
+			UHeight: 1, DepthMM: 286, WeightKG: 4.95, WattageW: 35, FaceStyle: "unifi_silver",
 			Ports: makeUDMPorts(), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USW Pro Max 24 PoE", Category: "switch",
-			UHeight: 1, DepthMM: 325, WeightKG: 5.1, WattageW: 450, FaceStyle: "unifi_silver",
+			UHeight: 1, DepthMM: 325, WeightKG: 5.1, WattageW: 50, FaceStyle: "unifi_silver",
 			Ports: makeSwitchPorts(24, true, 2, "sfp_plus"), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USW Pro Max 48 PoE", Category: "switch",
-			UHeight: 1, DepthMM: 400, WeightKG: 6.2, WattageW: 720, FaceStyle: "unifi_silver",
+			UHeight: 1, DepthMM: 400, WeightKG: 6.2, WattageW: 70, FaceStyle: "unifi_silver",
 			Ports: makeSwitchPorts(48, true, 4, "sfp_plus"), IsBuiltin: true,
 		},
 		{
@@ -179,8 +181,9 @@ func (s *Store) SeedBuiltins(ctx context.Context) error {
 }
 
 // SeedDemoData populates a sample rack, simulated live UniFi/Proxmox/TrueNAS feed,
-// patch cables, IPAM subnets, health probes, and a public kiosk rack monitor dashboard
-// if the database has no racks yet. Uses RFC 5737 documentation IP space (192.0.2.0/24).
+// patch cables, IPAM subnets, disabled example probes, and a sample Rack Monitor dashboard
+// (only called when explicitly opted into via -demo or BACKPLANE_DEMO_SEED=true).
+// Uses RFC 5737 documentation IP space (192.0.2.0/24).
 func (s *Store) SeedDemoData(ctx context.Context) error {
 	racks, err := s.ListRacks(ctx)
 	if err != nil {
@@ -196,7 +199,6 @@ func (s *Store) SeedDemoData(ctx context.Context) error {
 	}
 	siteID := sites[0].ID
 
-	// Create built-in live simulator integration so the user immediately sees live LEDs & controls.
 	demoInt, err := s.CreateIntegration(ctx, Integration{
 		SiteID:          siteID,
 		Name:            "Homelab Simulator (Demo)",
@@ -310,7 +312,6 @@ func (s *Store) SeedDemoData(ctx context.Context) error {
 		return err
 	}
 
-	// Patch cables between devices.
 	portID := func(devID int64, idx int) int64 {
 		ports, _ := s.ListDevicePorts(ctx, devID)
 		for _, p := range ports {
@@ -336,7 +337,6 @@ func (s *Store) SeedDemoData(ctx context.Context) error {
 		}
 	}
 
-	// Seed example RFC 5737 IPAM subnets.
 	mgmtNet, err := s.CreateNetwork(ctx, Network{
 		SiteID: siteID, Name: "Core LAN", CIDR: "192.0.2.0/24", VLANID: 1,
 		Gateway: "192.0.2.1", DNS: "192.0.2.53", Description: "Example RFC 5737 management & server LAN",
@@ -358,22 +358,24 @@ func (s *Store) SeedDemoData(ctx context.Context) error {
 		Gateway: "198.51.100.1", DNS: "192.0.2.53", Description: "Isolated PoE cameras and IoT devices",
 	})
 
-	// Seed a couple of safe local/public probes (disabled or localhost healthcheck so demo doesn't spam unreachable RFC5737 IPs).
+	// Seed disabled example probes so demo mode never sends unsolicited external traffic.
 	_, _ = s.CreateProbe(ctx, Probe{
 		Name: "Backplane Self", GroupName: "core", Kind: "http",
-		Target: "http://127.0.0.1:8080/healthz", IntervalSec: 30, TimeoutMS: 3000, ExpectedStatus: 200, Enabled: false,
+		Target: "http://127.0.0.1:8080/healthz", IntervalSec: 30, TimeoutMS: 3000, ExpectedStatus: 200,
+		FailThreshold: 2, Enabled: false,
 	})
 	_, _ = s.CreateProbe(ctx, Probe{
-		Name: "Cloudflare DNS", GroupName: "wan", Kind: "tcp",
-		Target: "1.1.1.1:53", IntervalSec: 30, TimeoutMS: 3000, Enabled: true,
+		Name: "Example Gateway Check", GroupName: "core", Kind: "tcp",
+		Target: "192.0.2.1:443", IntervalSec: 30, TimeoutMS: 3000,
+		FailThreshold: 2, DeviceID: &udm.ID, Enabled: false,
 	})
 
-	// Seed a public kiosk Rack Monitor dashboard ready for a wall display.
+	// Seed a private Rack Monitor dashboard (operators can toggle Public Kiosk when ready).
 	dash, err := s.CreateDashboard(ctx, Dashboard{
 		Name:        "Rack Monitor",
 		Slug:        "rack-monitor",
-		Description: "Public read-only wall display for Core Rack 01, switch ports, power, and probes.",
-		IsPublic:    true,
+		Description: "Sample wall display for Core Rack 01, switch ports, power, and probes. Toggle Public Kiosk in settings to expose on your LAN.",
+		IsPublic:    false,
 		RefreshSec:  10,
 		Columns:     12,
 	})

@@ -173,16 +173,42 @@ func (s *Store) ListDashboardWidgets(ctx context.Context, dashboardID int64) ([]
 	return out, rows.Err()
 }
 
-// CreateDashboardWidget adds a tile to a dashboard.
+// GetDashboardWidget returns one widget scoped to dashboardID.
+func (s *Store) GetDashboardWidget(ctx context.Context, dashboardID, widgetID int64) (DashboardWidget, error) {
+	var w DashboardWidget
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, dashboard_id, title, kind, col_start, col_span, row_start, row_span, config_json, sort_order, created_at
+		 FROM dashboard_widgets WHERE id = ? AND dashboard_id = ?`,
+		widgetID, dashboardID,
+	).Scan(
+		&w.ID, &w.DashboardID, &w.Title, &w.Kind, &w.ColStart, &w.ColSpan,
+		&w.RowStart, &w.RowSpan, &w.ConfigJSON, &w.SortOrder, &w.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DashboardWidget{}, ErrNotFound
+	}
+	if err != nil {
+		return DashboardWidget{}, fmt.Errorf("get widget %d: %w", widgetID, err)
+	}
+	return w, nil
+}
+
+// CreateDashboardWidget adds a tile to a dashboard, appending after the highest sort_order when SortOrder <= 0.
 func (s *Store) CreateDashboardWidget(ctx context.Context, w DashboardWidget) (int64, error) {
 	if strings.TrimSpace(w.Title) == "" {
 		w.Title = w.Kind
 	}
-	if w.ColSpan < 1 {
+	if w.ColSpan < 2 {
 		w.ColSpan = 4
+	}
+	if w.ColSpan > 12 {
+		w.ColSpan = 12
 	}
 	if w.RowSpan < 1 {
 		w.RowSpan = 2
+	}
+	if w.RowSpan > 8 {
+		w.RowSpan = 8
 	}
 	if w.ColStart < 1 {
 		w.ColStart = 1
@@ -192,6 +218,17 @@ func (s *Store) CreateDashboardWidget(ctx context.Context, w DashboardWidget) (i
 	}
 	if strings.TrimSpace(w.ConfigJSON) == "" {
 		w.ConfigJSON = "{}"
+	}
+	if w.SortOrder <= 0 {
+		var nextOrder int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM dashboard_widgets WHERE dashboard_id = ?`,
+			w.DashboardID,
+		).Scan(&nextOrder); err == nil {
+			w.SortOrder = nextOrder
+		} else {
+			w.SortOrder = 1
+		}
 	}
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO dashboard_widgets (dashboard_id, title, kind, col_start, col_span, row_start, row_span, config_json, sort_order)
@@ -203,6 +240,63 @@ func (s *Store) CreateDashboardWidget(ctx context.Context, w DashboardWidget) (i
 	}
 	id, _ := res.LastInsertId()
 	return id, nil
+}
+
+// ResizeDashboardWidget updates only col_span for a widget belonging to dashboardID, preserving row_span and sort_order.
+func (s *Store) ResizeDashboardWidget(ctx context.Context, dashboardID, widgetID int64, colSpan int) error {
+	if colSpan < 2 {
+		colSpan = 2
+	}
+	if colSpan > 12 {
+		colSpan = 12
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE dashboard_widgets SET col_span = ? WHERE id = ? AND dashboard_id = ?`,
+		colSpan, widgetID, dashboardID,
+	)
+	if err != nil {
+		return fmt.Errorf("resize widget %d: %w", widgetID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateDashboardWidget updates a widget's title, size, and JSON configuration scoped to dashboardID.
+func (s *Store) UpdateDashboardWidget(ctx context.Context, w DashboardWidget) error {
+	title := strings.TrimSpace(w.Title)
+	if title == "" {
+		return errors.New("widget title is required")
+	}
+	if w.ColSpan < 2 {
+		w.ColSpan = 2
+	}
+	if w.ColSpan > 12 {
+		w.ColSpan = 12
+	}
+	if w.RowSpan < 1 {
+		w.RowSpan = 1
+	}
+	if w.RowSpan > 8 {
+		w.RowSpan = 8
+	}
+	if strings.TrimSpace(w.ConfigJSON) == "" {
+		w.ConfigJSON = "{}"
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE dashboard_widgets
+		 SET title = ?, col_span = ?, row_span = ?, config_json = ?
+		 WHERE id = ? AND dashboard_id = ?`,
+		title, w.ColSpan, w.RowSpan, w.ConfigJSON, w.ID, w.DashboardID,
+	)
+	if err != nil {
+		return fmt.Errorf("update widget %d: %w", w.ID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // UpdateWidgetLayout updates grid position and span for a widget.
@@ -265,6 +359,18 @@ func (s *Store) ReorderDashboardWidget(ctx context.Context, dashboardID, widgetI
 		}
 	}
 	return tx.Commit()
+}
+
+// DeleteDashboardWidgetInDashboard removes a widget only if it belongs to dashboardID.
+func (s *Store) DeleteDashboardWidgetInDashboard(ctx context.Context, dashboardID, widgetID int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM dashboard_widgets WHERE id = ? AND dashboard_id = ?`, widgetID, dashboardID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // DeleteDashboardWidget removes a widget from its dashboard.

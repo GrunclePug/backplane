@@ -41,13 +41,17 @@ func Load(envFile string) (Config, error) {
 	cfg := Config{
 		Addr:          envOr("BACKPLANE_ADDR", ":8080"),
 		DBPath:        envOr("BACKPLANE_DB_PATH", "data/backplane.db"),
-		SecureCookies: envBool("BACKPLANE_SECURE_COOKIES", false),
 		AdminUser:     strings.TrimSpace(os.Getenv("BACKPLANE_ADMIN_USER")),
 		AdminPassword: os.Getenv("BACKPLANE_ADMIN_PASSWORD"),
-		DemoSeed:      envBool("BACKPLANE_DEMO_SEED", true),
 	}
 
 	var err error
+	if cfg.SecureCookies, err = envBool("BACKPLANE_SECURE_COOKIES", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.DemoSeed, err = envBool("BACKPLANE_DEMO_SEED", false); err != nil {
+		return Config{}, err
+	}
 	if cfg.LogLevel, err = parseLogLevel(envOr("BACKPLANE_LOG_LEVEL", "info")); err != nil {
 		return Config{}, err
 	}
@@ -112,16 +116,16 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func envBool(key string, fallback bool) bool {
+func envBool(key string, fallback bool) (bool, error) {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
-		return fallback
+		return fallback, nil
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return fallback
+		return false, fmt.Errorf("invalid %s=%q: %w", key, v, err)
 	}
-	return b
+	return b, nil
 }
 
 func envDuration(key string, fallback time.Duration) (time.Duration, error) {

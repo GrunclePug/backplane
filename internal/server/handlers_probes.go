@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -54,6 +55,7 @@ func (s *Server) handleCreateProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	intervalSec, _ := strconv.Atoi(r.FormValue("interval_sec"))
 	expectedStatus, _ := strconv.Atoi(r.FormValue("expected_status"))
+	failThreshold, _ := strconv.Atoi(r.FormValue("fail_threshold"))
 	var devID *int64
 	if raw := r.FormValue("device_id"); raw != "" {
 		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
@@ -68,6 +70,8 @@ func (s *Server) handleCreateProbe(w http.ResponseWriter, r *http.Request) {
 		IntervalSec:    intervalSec,
 		TimeoutMS:      int(s.cfg.ProbeTimeout.Milliseconds()),
 		ExpectedStatus: expectedStatus,
+		InsecureTLS:    r.FormValue("insecure_tls") == "1",
+		FailThreshold:  failThreshold,
 		DeviceID:       devID,
 		Enabled:        true,
 	})
@@ -75,9 +79,59 @@ func (s *Server) handleCreateProbe(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/probes", "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "create_probe", "probe", p.Name, p.Target, "ok")
-	go s.mon.CheckOne(context.Background(), p)
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_probe", "probe", p.Name, p.Target, "ok")
+	s.mon.TriggerCheck(p.ID)
 	redirectWithMsg(w, r, "/probes", "ok", "Probe created: "+p.Name)
+}
+
+func (s *Server) handleUpdateProbe(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	existing, err := s.store.GetProbe(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	intervalSec, _ := strconv.Atoi(r.FormValue("interval_sec"))
+	expectedStatus, _ := strconv.Atoi(r.FormValue("expected_status"))
+	failThreshold, _ := strconv.Atoi(r.FormValue("fail_threshold"))
+	var devID *int64
+	if raw := r.FormValue("device_id"); raw != "" {
+		if did, err := strconv.ParseInt(raw, 10, 64); err == nil && did > 0 {
+			devID = &did
+		}
+	}
+	enabled := r.FormValue("enabled") == "1"
+	err = s.store.UpdateProbe(r.Context(), store.Probe{
+		ID:             id,
+		Name:           r.FormValue("name"),
+		GroupName:      r.FormValue("group_name"),
+		Kind:           r.FormValue("kind"),
+		Target:         r.FormValue("target"),
+		IntervalSec:    intervalSec,
+		TimeoutMS:      existing.TimeoutMS,
+		ExpectedStatus: expectedStatus,
+		InsecureTLS:    r.FormValue("insecure_tls") == "1",
+		FailThreshold:  failThreshold,
+		DeviceID:       devID,
+		Enabled:        enabled,
+	})
+	if err != nil {
+		redirectWithMsg(w, r, "/probes", "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_probe", "probe", r.FormValue("name"), r.FormValue("target"), "ok")
+	if enabled {
+		s.mon.TriggerCheck(id)
+	}
+	redirectWithMsg(w, r, "/probes", "ok", "Updated probe "+r.FormValue("name"))
 }
 
 func (s *Server) handleRunAllProbes(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +150,13 @@ func (s *Server) handleToggleProbe(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_ = s.store.ToggleProbe(r.Context(), id, !p.Enabled)
+	if err := s.store.ToggleProbe(r.Context(), id, !p.Enabled); err != nil {
+		redirectWithMsg(w, r, "/probes", "err", err.Error())
+		return
+	}
+	if !p.Enabled {
+		s.mon.TriggerCheck(id)
+	}
 	http.Redirect(w, r, "/probes", http.StatusSeeOther)
 }
 
@@ -106,7 +166,10 @@ func (s *Server) handleDeleteProbe(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_ = s.store.DeleteProbe(r.Context(), id)
+	if err := s.store.DeleteProbe(r.Context(), id); err != nil {
+		redirectWithMsg(w, r, "/probes", "err", err.Error())
+		return
+	}
 	http.Redirect(w, r, "/probes", http.StatusSeeOther)
 }
 
@@ -119,8 +182,26 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/probes", "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "create_webhook", "alert", r.FormValue("name"), r.FormValue("kind"), "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_webhook", "alert", r.FormValue("name"), r.FormValue("kind"), "ok")
 	redirectWithMsg(w, r, "/probes", "ok", "Alert webhook added")
+}
+
+func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	hook, err := s.store.GetAlertWebhook(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := s.mon.TestWebhook(r.Context(), hook); err != nil {
+		redirectWithMsg(w, r, "/probes", "err", fmt.Sprintf("Webhook %s test failed: %v", hook.Name, err))
+		return
+	}
+	redirectWithMsg(w, r, "/probes", "ok", "Test alert delivered to "+hook.Name)
 }
 
 func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +210,10 @@ func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_ = s.store.DeleteAlertWebhook(r.Context(), id)
+	if err := s.store.DeleteAlertWebhook(r.Context(), id); err != nil {
+		redirectWithMsg(w, r, "/probes", "err", err.Error())
+		return
+	}
 	http.Redirect(w, r, "/probes", http.StatusSeeOther)
 }
 
@@ -139,6 +223,9 @@ func (s *Server) handleAckAlert(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_ = s.store.AcknowledgeAlert(r.Context(), id)
+	if err := s.store.AcknowledgeAlert(r.Context(), id); err != nil {
+		redirectWithMsg(w, r, "/probes", "err", err.Error())
+		return
+	}
 	http.Redirect(w, r, "/probes", http.StatusSeeOther)
 }

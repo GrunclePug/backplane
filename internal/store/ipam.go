@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,7 +19,7 @@ func (s *Store) ListNetworks(ctx context.Context) ([]Network, error) {
 		        (SELECT COUNT(*) FROM ip_allocations a WHERE a.network_id = n.id)
 		 FROM networks n
 		 JOIN sites s ON s.id = n.site_id
-		 ORDER BY n.vlan_id, n.name`,
+		 ORDER BY n.site_id, n.vlan_id, n.name`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list networks: %w", err)
@@ -95,15 +97,14 @@ func (s *Store) DeleteNetwork(ctx context.Context, id int64) error {
 	return err
 }
 
-// ListIPAllocations returns all allocations in networkID ordered by IP.
+// ListIPAllocations returns all allocations in networkID ordered numerically by IP address.
 func (s *Store) ListIPAllocations(ctx context.Context, networkID int64) ([]IPAllocation, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT a.id, a.network_id, a.ip, a.hostname, a.mac, a.status, a.device_id,
-		        COALESCE(d.name, ''), a.notes, a.last_seen_at, a.created_at
+		        COALESCE(d.name, ''), a.notes, a.conflict_mac, a.conflict_hostname, a.last_seen_at, a.created_at
 		 FROM ip_allocations a
 		 LEFT JOIN devices d ON d.id = a.device_id
-		 WHERE a.network_id = ?
-		 ORDER BY LENGTH(a.ip), a.ip`,
+		 WHERE a.network_id = ?`,
 		networkID,
 	)
 	if err != nil {
@@ -118,7 +119,7 @@ func (s *Store) ListIPAllocations(ctx context.Context, networkID int64) ([]IPAll
 		var lastSeen sql.NullTime
 		if err := rows.Scan(
 			&a.ID, &a.NetworkID, &a.IP, &a.Hostname, &a.MAC, &a.Status,
-			&devID, &a.DeviceName, &a.Notes, &lastSeen, &a.CreatedAt,
+			&devID, &a.DeviceName, &a.Notes, &a.ConflictMAC, &a.ConflictHostname, &lastSeen, &a.CreatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan allocation: %w", err)
 		}
@@ -132,7 +133,51 @@ func (s *Store) ListIPAllocations(ctx context.Context, networkID int64) ([]IPAll
 		}
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(out, func(a, b IPAllocation) int {
+		aa, errA := netip.ParseAddr(a.IP)
+		ab, errB := netip.ParseAddr(b.IP)
+		if errA == nil && errB == nil {
+			return aa.Compare(ab)
+		}
+		return strings.Compare(a.IP, b.IP)
+	})
+	return out, nil
+}
+
+// GetIPAllocation returns one IP allocation by ID.
+func (s *Store) GetIPAllocation(ctx context.Context, id int64) (IPAllocation, error) {
+	var a IPAllocation
+	var devID sql.NullInt64
+	var lastSeen sql.NullTime
+	err := s.db.QueryRowContext(ctx,
+		`SELECT a.id, a.network_id, a.ip, a.hostname, a.mac, a.status, a.device_id,
+		        COALESCE(d.name, ''), a.notes, a.conflict_mac, a.conflict_hostname, a.last_seen_at, a.created_at
+		 FROM ip_allocations a
+		 LEFT JOIN devices d ON d.id = a.device_id
+		 WHERE a.id = ?`,
+		id,
+	).Scan(
+		&a.ID, &a.NetworkID, &a.IP, &a.Hostname, &a.MAC, &a.Status,
+		&devID, &a.DeviceName, &a.Notes, &a.ConflictMAC, &a.ConflictHostname, &lastSeen, &a.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IPAllocation{}, ErrNotFound
+	}
+	if err != nil {
+		return IPAllocation{}, fmt.Errorf("get ip allocation %d: %w", id, err)
+	}
+	if devID.Valid {
+		v := devID.Int64
+		a.DeviceID = &v
+	}
+	if lastSeen.Valid {
+		t := lastSeen.Time
+		a.LastSeenAt = &t
+	}
+	return a, nil
 }
 
 // UpsertIPAllocation creates or updates an IP entry inside a network after validating IP containment.
@@ -155,20 +200,62 @@ func (s *Store) UpsertIPAllocation(ctx context.Context, a IPAllocation) error {
 		a.Status = "static"
 	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO ip_allocations (network_id, ip, hostname, mac, status, device_id, notes, last_seen_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO ip_allocations (network_id, ip, hostname, mac, status, device_id, notes, conflict_mac, conflict_hostname, last_seen_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?)
 		 ON CONFLICT(network_id, ip) DO UPDATE SET
-			hostname = CASE WHEN excluded.hostname != '' THEN excluded.hostname ELSE ip_allocations.hostname END,
-			mac = CASE WHEN excluded.mac != '' THEN excluded.mac ELSE ip_allocations.mac END,
+			hostname = excluded.hostname,
+			mac = excluded.mac,
 			status = excluded.status,
-			device_id = COALESCE(excluded.device_id, ip_allocations.device_id),
-			notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE ip_allocations.notes END,
+			device_id = excluded.device_id,
+			notes = excluded.notes,
+			conflict_mac = '',
+			conflict_hostname = '',
 			last_seen_at = COALESCE(excluded.last_seen_at, ip_allocations.last_seen_at)`,
 		a.NetworkID, addr.String(), strings.TrimSpace(a.Hostname), strings.ToLower(strings.TrimSpace(a.MAC)),
-		a.Status, a.DeviceID, a.Notes, a.LastSeenAt,
+		a.Status, a.DeviceID, strings.TrimSpace(a.Notes), a.LastSeenAt,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert ip allocation: %w", err)
+	}
+	return nil
+}
+
+// UpdateIPAllocation updates an existing IP allocation by ID, allowing fields to be explicitly cleared
+// and resetting any conflict banner.
+func (s *Store) UpdateIPAllocation(ctx context.Context, a IPAllocation) error {
+	switch a.Status {
+	case "static", "dhcp", "reserved", "discovered":
+	default:
+		a.Status = "static"
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE ip_allocations
+		 SET hostname = ?, mac = ?, status = ?, device_id = ?, notes = ?,
+		     conflict_mac = '', conflict_hostname = ''
+		 WHERE id = ?`,
+		strings.TrimSpace(a.Hostname), strings.ToLower(strings.TrimSpace(a.MAC)),
+		a.Status, a.DeviceID, strings.TrimSpace(a.Notes), a.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("update ip allocation %d: %w", a.ID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ClearIPConflict clears the live conflict warning on an IP allocation.
+func (s *Store) ClearIPConflict(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE ip_allocations SET conflict_mac = '', conflict_hostname = '' WHERE id = ?`,
+		id,
+	)
+	if err != nil {
+		return fmt.Errorf("clear ip conflict %d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
 	}
 	return nil
 }
@@ -179,35 +266,129 @@ func (s *Store) DeleteIPAllocation(ctx context.Context, id int64) error {
 	return err
 }
 
-// ReconcileIPAM imports discovered IPs from live UniFi devices, clients, Proxmox guests,
-// and mounted rack devices into matching IPAM subnets. Returns count of records touched.
-func (s *Store) ReconcileIPAM(ctx context.Context) (int, error) {
+// NextFreeIP returns the lowest unallocated usable IP address in networkID (supports IPv4 and IPv6).
+func (s *Store) NextFreeIP(ctx context.Context, networkID int64) (string, error) {
+	netw, err := s.GetNetwork(ctx, networkID)
+	if err != nil {
+		return "", err
+	}
+	prefix, err := netip.ParsePrefix(netw.CIDR)
+	if err != nil {
+		return "", fmt.Errorf("invalid network CIDR %q: %w", netw.CIDR, err)
+	}
+	prefix = prefix.Masked()
+	allocs, err := s.ListIPAllocations(ctx, networkID)
+	if err != nil {
+		return "", err
+	}
+	used := make(map[netip.Addr]struct{}, len(allocs)+2)
+	for _, a := range allocs {
+		if ip, err := netip.ParseAddr(a.IP); err == nil {
+			used[ip] = struct{}{}
+		}
+	}
+	if gw, err := netip.ParseAddr(strings.TrimSpace(netw.Gateway)); err == nil {
+		used[gw] = struct{}{}
+	}
+
+	var bcast netip.Addr
+	hasBcast := false
+	if prefix.Addr().Is4() && prefix.Bits() < 31 {
+		bcast = ipv4Broadcast(prefix)
+		hasBcast = true
+	}
+
+	cur := prefix.Addr()
+	// Skip network address on standard subnets (IPv4 < /31 or IPv6 < /127).
+	if (cur.Is4() && prefix.Bits() < 31) || (cur.Is6() && prefix.Bits() < 127) {
+		cur = cur.Next()
+	}
+
+	const maxScan = 65536
+	for steps := 0; steps < maxScan && cur.IsValid() && prefix.Contains(cur); steps++ {
+		if hasBcast && cur == bcast {
+			break
+		}
+		if _, taken := used[cur]; !taken {
+			return cur.String(), nil
+		}
+		cur = cur.Next()
+	}
+	return "", fmt.Errorf("no free IP address found in %s", netw.CIDR)
+}
+
+// FindSubnetBroadcast finds the most-specific IPv4 IPAM subnet containing ipStr and returns its
+// directed broadcast address (for Wake-on-LAN across routed subnets).
+func (s *Store) FindSubnetBroadcast(ctx context.Context, ipStr string) (string, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil || !addr.Is4() {
+		return "", false
+	}
+	networks, err := s.ListNetworks(ctx)
+	if err != nil {
+		return "", false
+	}
+	var best netip.Prefix
+	bestBits := -1
+	for _, n := range networks {
+		p, err := netip.ParsePrefix(n.CIDR)
+		if err != nil || !p.Addr().Is4() || p.Bits() >= 31 {
+			continue
+		}
+		if p.Contains(addr) && p.Bits() > bestBits {
+			bestBits = p.Bits()
+			best = p.Masked()
+		}
+	}
+	if bestBits < 0 {
+		return "", false
+	}
+	return ipv4Broadcast(best).String(), true
+}
+
+func ipv4Broadcast(prefix netip.Prefix) netip.Addr {
+	b := prefix.Addr().As4()
+	ipU32 := binary.BigEndian.Uint32(b[:])
+	hostMask := uint32(0xffffffff) >> uint(prefix.Bits())
+	bcastU32 := ipU32 | hostMask
+	var out [4]byte
+	binary.BigEndian.PutUint32(out[:], bcastU32)
+	return netip.AddrFrom4(out)
+}
+
+// ReconcileIPAM imports discovered IPs from mounted rack devices and live in-memory telemetry
+// snapshots into matching IPAM subnets scoped strictly by site_id. Manual static/reserved
+// allocations are never overwritten when a conflicting MAC appears; instead a conflict warning
+// is recorded for operator review.
+func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveClients []LiveClient, liveGuests []LiveGuest) (int, error) {
 	networks, err := s.ListNetworks(ctx)
 	if err != nil {
 		return 0, err
 	}
 	type netPrefix struct {
 		id     int64
+		siteID int64
 		prefix netip.Prefix
 	}
-	var prefixes []netPrefix
+	bySite := make(map[int64][]netPrefix)
 	for _, n := range networks {
 		if p, err := netip.ParsePrefix(n.CIDR); err == nil {
-			prefixes = append(prefixes, netPrefix{id: n.ID, prefix: p})
+			bySite[n.SiteID] = append(bySite[n.SiteID], netPrefix{id: n.ID, siteID: n.SiteID, prefix: p})
 		}
 	}
-	if len(prefixes) == 0 {
+	if len(bySite) == 0 {
 		return 0, nil
 	}
 
-	matchNetwork := func(rawIP string) (int64, string, bool) {
+	matchNetwork := func(siteID int64, rawIP string) (int64, string, bool) {
 		addr, err := netip.ParseAddr(strings.TrimSpace(rawIP))
 		if err != nil {
 			return 0, "", false
 		}
+		candidates := bySite[siteID]
 		var bestID int64
 		bestBits := -1
-		for _, np := range prefixes {
+		for _, np := range candidates {
 			if np.prefix.Contains(addr) && np.prefix.Bits() > bestBits {
 				bestBits = np.prefix.Bits()
 				bestID = np.id
@@ -219,69 +400,143 @@ func (s *Store) ReconcileIPAM(ctx context.Context) (int, error) {
 		return bestID, addr.String(), true
 	}
 
-	now := time.Now().UTC()
 	touched := 0
+	upsertObserved := func(netID int64, ip, hostname, mac, status string, devID *int64, seenAt time.Time) error {
+		if seenAt.IsZero() {
+			seenAt = time.Now().UTC()
+		}
+		hostname = strings.TrimSpace(hostname)
+		mac = strings.ToLower(strings.TrimSpace(mac))
 
-	upsertDiscovered := func(netID int64, ip, hostname, mac, status string, devID *int64) error {
-		_, err := s.db.ExecContext(ctx,
-			`INSERT INTO ip_allocations (network_id, ip, hostname, mac, status, device_id, last_seen_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(network_id, ip) DO UPDATE SET
-				hostname = CASE WHEN ip_allocations.hostname = '' THEN excluded.hostname ELSE ip_allocations.hostname END,
-				mac = CASE WHEN excluded.mac != '' THEN excluded.mac ELSE ip_allocations.mac END,
-				device_id = COALESCE(ip_allocations.device_id, excluded.device_id),
-				last_seen_at = excluded.last_seen_at`,
-			netID, ip, hostname, strings.ToLower(mac), status, devID, now,
+		var existingID int64
+		var existingStatus, existingHost, existingMAC string
+		err := s.db.QueryRowContext(ctx,
+			`SELECT id, status, hostname, mac FROM ip_allocations WHERE network_id = ? AND ip = ?`,
+			netID, ip,
+		).Scan(&existingID, &existingStatus, &existingHost, &existingMAC)
+		if errors.Is(err, sql.ErrNoRows) {
+			_, err = s.db.ExecContext(ctx,
+				`INSERT INTO ip_allocations (network_id, ip, hostname, mac, status, device_id, last_seen_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				netID, ip, hostname, mac, status, devID, seenAt,
+			)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+
+		// Protect manual static/reserved entries from being clobbered by conflicting live leases.
+		if existingStatus == "static" || existingStatus == "reserved" {
+			if existingMAC != "" && mac != "" && !strings.EqualFold(existingMAC, mac) {
+				_, err = s.db.ExecContext(ctx,
+					`UPDATE ip_allocations
+					 SET conflict_mac = ?, conflict_hostname = ?, last_seen_at = ?
+					 WHERE id = ?`,
+					mac, hostname, seenAt, existingID,
+				)
+				return err
+			}
+			_, err = s.db.ExecContext(ctx,
+				`UPDATE ip_allocations
+				 SET hostname = CASE WHEN hostname = '' THEN ? ELSE hostname END,
+				     mac = CASE WHEN mac = '' THEN ? ELSE mac END,
+				     device_id = COALESCE(device_id, ?),
+				     conflict_mac = '',
+				     conflict_hostname = '',
+				     last_seen_at = ?
+				 WHERE id = ?`,
+				hostname, mac, devID, seenAt, existingID,
+			)
+			return err
+		}
+
+		_, err = s.db.ExecContext(ctx,
+			`UPDATE ip_allocations
+			 SET hostname = CASE WHEN ? != '' THEN ? ELSE hostname END,
+			     mac = CASE WHEN ? != '' THEN ? ELSE mac END,
+			     device_id = COALESCE(device_id, ?),
+			     conflict_mac = '',
+			     conflict_hostname = '',
+			     last_seen_at = ?
+			 WHERE id = ?`,
+			hostname, hostname, mac, mac, devID, seenAt, existingID,
 		)
 		return err
 	}
 
-	// 1. Mounted rack devices with mgmt_ip.
-	if devs, err := s.ListAllDevices(ctx); err == nil {
-		for _, d := range devs {
-			if netID, ip, ok := matchNetwork(d.MgmtIP); ok {
-				id := d.ID
-				if err := upsertDiscovered(netID, ip, d.Name, d.MAC, "static", &id); err == nil {
-					touched++
-				}
+	// 1. Mounted rack devices with mgmt_ip (scoped by their rack's site_id).
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT d.id, r.site_id, d.name, d.mgmt_ip, d.mac, d.updated_at
+		 FROM devices d
+		 JOIN racks r ON r.id = d.rack_id
+		 WHERE d.mgmt_ip != ''`,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("query rack devices for ipam reconcile: %w", err)
+	}
+	type rackDevIP struct {
+		id        int64
+		siteID    int64
+		name      string
+		ip        string
+		mac       string
+		updatedAt time.Time
+	}
+	var rackDevs []rackDevIP
+	for rows.Next() {
+		var rd rackDevIP
+		if err := rows.Scan(&rd.id, &rd.siteID, &rd.name, &rd.ip, &rd.mac, &rd.updatedAt); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		rackDevs = append(rackDevs, rd)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, rd := range rackDevs {
+		if netID, ip, ok := matchNetwork(rd.siteID, rd.ip); ok {
+			id := rd.id
+			if err := upsertObserved(netID, ip, rd.name, rd.mac, "static", &id, rd.updatedAt); err != nil {
+				return touched, err
 			}
+			touched++
 		}
 	}
 
 	// 2. Live devices (UniFi / Proxmox / TrueNAS).
-	if liveDevs, err := s.ListLiveDevices(ctx, 0); err == nil {
-		for _, ld := range liveDevs {
-			if netID, ip, ok := matchNetwork(ld.IP); ok {
-				if err := upsertDiscovered(netID, ip, ld.Name, ld.MAC, "discovered", nil); err == nil {
-					touched++
-				}
+	for _, ld := range liveDevs {
+		if netID, ip, ok := matchNetwork(ld.SiteID, ld.IP); ok {
+			if err := upsertObserved(netID, ip, ld.Name, ld.MAC, "discovered", nil, ld.UpdatedAt); err != nil {
+				return touched, err
 			}
+			touched++
 		}
 	}
 
 	// 3. Live UniFi clients.
-	if clients, err := s.ListLiveClients(ctx); err == nil {
-		for _, c := range clients {
-			if netID, ip, ok := matchNetwork(c.IP); ok {
-				name := c.Hostname
-				if name == "" {
-					name = c.Name
-				}
-				if err := upsertDiscovered(netID, ip, name, c.MAC, "dhcp", nil); err == nil {
-					touched++
-				}
+	for _, c := range liveClients {
+		if netID, ip, ok := matchNetwork(c.SiteID, c.IP); ok {
+			name := c.Hostname
+			if name == "" {
+				name = c.Name
 			}
+			if err := upsertObserved(netID, ip, name, c.MAC, "dhcp", nil, c.UpdatedAt); err != nil {
+				return touched, err
+			}
+			touched++
 		}
 	}
 
 	// 4. Live Proxmox VMs/LXCs.
-	if guests, err := s.ListLiveGuests(ctx, 0, ""); err == nil {
-		for _, g := range guests {
-			if netID, ip, ok := matchNetwork(g.IP); ok {
-				if err := upsertDiscovered(netID, ip, g.Name, "", "discovered", nil); err == nil {
-					touched++
-				}
+	for _, g := range liveGuests {
+		if netID, ip, ok := matchNetwork(g.SiteID, g.IP); ok {
+			if err := upsertObserved(netID, ip, g.Name, "", "discovered", nil, g.UpdatedAt); err != nil {
+				return touched, err
 			}
+			touched++
 		}
 	}
 

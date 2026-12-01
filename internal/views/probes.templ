@@ -16,7 +16,7 @@ templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, 
 		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
 			<div>
 				<h1 class="text-xl font-semibold tracking-tight text-ink">Monitors</h1>
-				<p class="text-sm text-mute mt-1">Hybrid ICMP, TCP, and HTTP uptime checks with latency history and outage notifications.</p>
+				<p class="text-sm text-mute mt-1">Hybrid ICMP, TCP, and HTTP uptime checks with flap damping, incident tracking, and verified webhooks.</p>
 			</div>
 			<form method="POST" action="/probes/run-all">
 				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
@@ -48,16 +48,24 @@ templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, 
 						</select>
 					</div>
 					<input type="text" name="target" required placeholder="host:port or https://..." class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-					<div class="grid grid-cols-2 gap-2">
+					<div class="grid grid-cols-3 gap-2">
 						<div>
-							<label class="block text-[11px] text-mute mb-0.5">Interval (sec)</label>
-							<input type="number" name="interval_sec" value="30" min="5" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono tabular text-ink"/>
+							<label class="block text-[11px] text-mute mb-0.5">Interval (s)</label>
+							<input type="number" name="interval_sec" value="30" min="5" class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono tabular text-ink"/>
 						</div>
 						<div>
-							<label class="block text-[11px] text-mute mb-0.5">Expected HTTP status</label>
-							<input type="number" name="expected_status" value="200" min="100" max="599" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono tabular text-ink"/>
+							<label class="block text-[11px] text-mute mb-0.5">HTTP status</label>
+							<input type="number" name="expected_status" value="200" min="100" max="599" class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono tabular text-ink"/>
+						</div>
+						<div>
+							<label class="block text-[11px] text-mute mb-0.5">Alert after</label>
+							<input type="number" name="fail_threshold" value="2" min="1" max="20" title="Consecutive failures before opening incident" class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono tabular text-ink"/>
 						</div>
 					</div>
+					<label class="flex items-center gap-2 text-mute cursor-pointer">
+						<input type="checkbox" name="insecure_tls" value="1"/>
+						<span>Skip TLS verification (self-signed LAN certs)</span>
+					</label>
 					<select name="device_id" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
 						<option value="">Attach to rack device (optional)</option>
 						for _, d := range devices {
@@ -78,9 +86,14 @@ templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, 
 									<span class="font-medium text-ink">{ w.Name }</span>
 									<span class="font-mono text-[10px] text-mute ml-2">{ w.Kind }</span>
 								</div>
-								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/webhooks/%d/delete", w.ID)) }>
-									<button type="submit" class="text-faint hover:text-bad cursor-pointer">×</button>
-								</form>
+								<div class="flex items-center gap-1.5 shrink-0">
+									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/webhooks/%d/test", w.ID)) }>
+										<button type="submit" class="rounded border border-line bg-panel px-2 py-0.5 text-[10px] text-mute hover:text-ink cursor-pointer">Test</button>
+									</form>
+									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/webhooks/%d/delete", w.ID)) }>
+										<button type="submit" class="text-faint hover:text-bad cursor-pointer px-0.5">×</button>
+									</form>
+								</div>
 							</div>
 						}
 					</div>
@@ -99,7 +112,7 @@ templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, 
 			</div>
 			<!-- Recent Incidents -->
 			<div class="lg:col-span-4 p-4">
-				<h2 class="text-xs font-semibold text-ink mb-3">Recent alerts</h2>
+				<h2 class="text-xs font-semibold text-ink mb-3">Incidents &amp; alerts</h2>
 				if len(alerts) == 0 {
 					<p class="text-xs text-mute">No state changes or outages recorded.</p>
 				} else {
@@ -107,10 +120,17 @@ templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, 
 						for _, a := range alerts {
 							<div class="py-2">
 								<div class="flex items-center justify-between gap-2">
-									<span class={ alertSeverityClass(a.Severity) }>{ a.Title }</span>
+									<div class="flex items-center gap-1.5 min-w-0">
+										if a.ResolvedAt != nil {
+											<span class="rounded border border-good/35 bg-good/10 px-1.5 py-0.5 font-mono text-[9px] text-good shrink-0">RESOLVED</span>
+										} else {
+											<span class="rounded border border-bad/45 bg-bad/15 px-1.5 py-0.5 font-mono text-[9px] text-bad shrink-0">OPEN</span>
+										}
+										<span class={ alertSeverityClass(a.Severity) + " truncate" }>{ a.Title }</span>
+									</div>
 									if !a.Acknowledged {
 										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/%d/ack", a.ID)) }>
-											<button type="submit" class="text-[11px] text-accent hover:underline cursor-pointer">Acknowledge</button>
+											<button type="submit" class="text-[11px] text-accent hover:underline cursor-pointer shrink-0">Ack</button>
 										</form>
 									}
 								</div>
@@ -143,6 +163,9 @@ templ ProbesListFragment(probes []ProbeCardData) {
 								{ pc.Probe.Target }
 								<span class="ml-2 text-faint">{ pc.Probe.Kind }</span>
 								<span class="ml-2 text-faint">{ pc.Probe.GroupName }</span>
+								if pc.Probe.DeviceName != "" {
+									<span class="ml-2 text-accent">{ pc.Probe.DeviceName }</span>
+								}
 							</div>
 						</div>
 						<div class="flex items-center gap-1 shrink-0 text-[11px]">
@@ -160,6 +183,11 @@ templ ProbesListFragment(probes []ProbeCardData) {
 							</form>
 						</div>
 					</div>
+					if pc.Probe.LastError != "" && pc.Probe.LastStatus != "up" {
+						<div class="rounded border border-bad/40 bg-bad/10 px-2.5 py-1.5 font-mono text-[10.5px] text-red-200 truncate" title={ pc.Probe.LastError }>
+							{ pc.Probe.LastError }
+						</div>
+					}
 					if len(pc.Samples) > 1 {
 						<svg viewBox="0 0 240 34" class="w-full h-8 overflow-visible">
 							<polyline
@@ -180,6 +208,9 @@ templ ProbesListFragment(probes []ProbeCardData) {
 								<span class="text-mute ml-2">{ fmt.Sprintf("%.0f%% loss", pc.Probe.LastLossPct) }</span>
 							} else if pc.Probe.LastStatus == "down" {
 								<span class="text-bad font-medium">Down</span>
+								if pc.Probe.ConsecutiveFailures > 0 {
+									<span class="text-mute ml-1.5">({ fmt.Sprintf("%d/%d", pc.Probe.ConsecutiveFailures, max(1, pc.Probe.FailThreshold)) })</span>
+								}
 							} else {
 								<span class="text-mute">Pending</span>
 							}
@@ -192,6 +223,39 @@ templ ProbesListFragment(probes []ProbeCardData) {
 							}
 						</span>
 					</div>
+					<details class="border-t border-line/60 pt-2">
+						<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Edit monitor</summary>
+						<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/probes/%d/update", pc.Probe.ID)) } class="mt-2 space-y-2 text-xs">
+							<input type="text" name="name" value={ pc.Probe.Name } required class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
+							<div class="grid grid-cols-2 gap-1.5">
+								<input type="text" name="group_name" value={ pc.Probe.GroupName } class="rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+								<select name="kind" class="rounded border border-line bg-well px-2 py-1 text-ink">
+									<option value="tcp" selected?={ pc.Probe.Kind == "tcp" }>TCP</option>
+									<option value="http" selected?={ pc.Probe.Kind == "http" }>HTTP</option>
+									<option value="icmp" selected?={ pc.Probe.Kind == "icmp" }>ICMP</option>
+								</select>
+							</div>
+							<input type="text" name="target" value={ pc.Probe.Target } required class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+							<div class="grid grid-cols-3 gap-1.5 font-mono">
+								<input type="number" name="interval_sec" value={ strconv.Itoa(pc.Probe.IntervalSec) } min="5" title="Interval (sec)" class="rounded border border-line bg-well px-2 py-1 text-ink"/>
+								<input type="number" name="expected_status" value={ strconv.Itoa(pc.Probe.ExpectedStatus) } min="100" max="599" title="Expected HTTP status" class="rounded border border-line bg-well px-2 py-1 text-ink"/>
+								<input type="number" name="fail_threshold" value={ strconv.Itoa(max(1, pc.Probe.FailThreshold)) } min="1" max="20" title="Fail threshold" class="rounded border border-line bg-well px-2 py-1 text-ink"/>
+							</div>
+							<div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+								<div class="flex items-center gap-3 text-[11px]">
+									<label class="flex items-center gap-1 text-mute cursor-pointer">
+										<input type="checkbox" name="enabled" value="1" checked?={ pc.Probe.Enabled }/>
+										<span>Enabled</span>
+									</label>
+									<label class="flex items-center gap-1 text-mute cursor-pointer">
+										<input type="checkbox" name="insecure_tls" value="1" checked?={ pc.Probe.InsecureTLS }/>
+										<span>Skip TLS</span>
+									</label>
+								</div>
+								<button type="submit" class="rounded bg-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-accent-hover cursor-pointer">Save</button>
+							</div>
+						</form>
+					</details>
 				</div>
 			}
 		</div>

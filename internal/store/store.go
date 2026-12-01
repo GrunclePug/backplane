@@ -26,10 +26,11 @@ type Store struct {
 
 // Open opens (or creates) the SQLite database at path and applies pending migrations.
 func Open(ctx context.Context, path string) (*Store, error) {
-	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+	isFile := path != ":memory:" && !strings.HasPrefix(path, "file:")
+	if isFile {
 		dir := filepath.Dir(path)
 		if dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, fmt.Errorf("create db dir %s: %w", dir, err)
 			}
 		}
@@ -40,13 +41,16 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// Single writer keeps WAL contention low and matches SQLite semantics.
+	// Small connection pool: WAL allows concurrent readers while _txlock=immediate serializes writers.
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(2)
 
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
+	}
+	if isFile {
+		_ = os.Chmod(path, 0o600)
 	}
 
 	s := &Store{db: db}

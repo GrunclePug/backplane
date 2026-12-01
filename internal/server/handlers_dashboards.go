@@ -53,7 +53,7 @@ func (s *Server) handleCreateDashboard(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/dashboards", "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "create_dashboard", "dashboard", d.Name, "/d/"+d.Slug, "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_dashboard", "dashboard", d.Name, "/d/"+d.Slug, "ok")
 	http.Redirect(w, r, fmt.Sprintf("/dashboards/%d", d.ID), http.StatusSeeOther)
 }
 
@@ -114,6 +114,9 @@ func (s *Server) handleUpdateDashboard(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", id), "err", err.Error())
 		return
 	}
+	// Notify any open kiosk SSE streams to re-check is_public / access_token immediately.
+	s.broker.Publish(fmt.Sprintf("dashboard-auth:%d", id), "recheck")
+	s.broker.Publish(fmt.Sprintf("dashboard:%d", id), "updated")
 	redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", id), "ok", "Dashboard settings saved")
 }
 
@@ -123,8 +126,37 @@ func (s *Server) handleDeleteDashboard(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_ = s.store.DeleteDashboard(r.Context(), id)
+	if err := s.store.DeleteDashboard(r.Context(), id); err != nil {
+		redirectWithMsg(w, r, "/dashboards", "err", err.Error())
+		return
+	}
+	s.broker.Publish(fmt.Sprintf("dashboard-auth:%d", id), "deleted")
 	redirectWithMsg(w, r, "/dashboards", "ok", "Dashboard deleted")
+}
+
+func parseQuickLinksLines(raw string) []views.QuickLink {
+	var out []views.QuickLink
+	for line := range strings.SplitSeq(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "|")
+		label := strings.TrimSpace(parts[0])
+		href := "/"
+		desc := ""
+		if len(parts) >= 2 {
+			href = strings.TrimSpace(parts[1])
+		}
+		if len(parts) >= 3 {
+			desc = strings.TrimSpace(parts[2])
+		}
+		if label == "" {
+			continue
+		}
+		out = append(out, views.QuickLink{Label: label, URL: href, Desc: desc})
+	}
+	return out
 }
 
 func (s *Server) handleCreateWidget(w http.ResponseWriter, r *http.Request) {
@@ -138,9 +170,18 @@ func (s *Server) handleCreateWidget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	colSpan, _ := strconv.Atoi(r.FormValue("col_span"))
+	rowSpan, _ := strconv.Atoi(r.FormValue("row_span"))
 	rackID, _ := strconv.ParseInt(r.FormValue("rack_id"), 10, 64)
 	devID, _ := strconv.ParseInt(r.FormValue("device_id"), 10, 64)
 	kind := r.FormValue("kind")
+
+	if rowSpan < 1 {
+		if kind == "rack_elevation" {
+			rowSpan = 4
+		} else {
+			rowSpan = 2
+		}
+	}
 
 	cfg := widgetConfig{
 		RackID:   rackID,
@@ -150,10 +191,14 @@ func (s *Server) handleCreateWidget(w http.ResponseWriter, r *http.Request) {
 		Group:    strings.TrimSpace(r.FormValue("group")),
 	}
 	if kind == "quick_links" {
-		cfg.Links = []views.QuickLink{
-			{Label: "Racks", URL: "/racks", Desc: "Server rack elevation"},
-			{Label: "IPAM", URL: "/ipam", Desc: "Subnets & VLANs"},
-			{Label: "Probes", URL: "/probes", Desc: "Health monitors"},
+		if linksRaw := strings.TrimSpace(r.FormValue("links_text")); linksRaw != "" {
+			cfg.Links = parseQuickLinksLines(linksRaw)
+		} else {
+			cfg.Links = []views.QuickLink{
+				{Label: "Racks", URL: "/racks", Desc: "Server rack elevation"},
+				{Label: "IPAM", URL: "/ipam", Desc: "Subnets & VLANs"},
+				{Label: "Probes", URL: "/probes", Desc: "Health monitors"},
+			}
 		}
 	}
 	if kind == "metric_tile" {
@@ -171,6 +216,12 @@ func (s *Server) handleCreateWidget(w http.ResponseWriter, r *http.Request) {
 			cfg.Warn = 800
 			cfg.Danger = 950
 		}
+		if v, err := strconv.ParseFloat(r.FormValue("warn"), 64); err == nil && v > 0 {
+			cfg.Warn = v
+		}
+		if v, err := strconv.ParseFloat(r.FormValue("danger"), 64); err == nil && v > 0 {
+			cfg.Danger = v
+		}
 	}
 
 	rawCfg, _ := json.Marshal(cfg)
@@ -179,14 +230,98 @@ func (s *Server) handleCreateWidget(w http.ResponseWriter, r *http.Request) {
 		Title:       r.FormValue("title"),
 		Kind:        kind,
 		ColSpan:     colSpan,
-		RowSpan:     2,
+		RowSpan:     rowSpan,
 		ConfigJSON:  string(rawCfg),
 	})
 	if err != nil {
 		redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", dashID), "err", err.Error())
 		return
 	}
+	s.broker.Publish(fmt.Sprintf("dashboard:%d", dashID), "updated")
 	http.Redirect(w, r, fmt.Sprintf("/dashboards/%d", dashID), http.StatusSeeOther)
+}
+
+func (s *Server) handleUpdateWidget(w http.ResponseWriter, r *http.Request) {
+	dashID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	wid, err := parseID(r.PathValue("wid"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	existing, err := s.store.GetDashboardWidget(r.Context(), dashID, wid)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+
+	var cfg widgetConfig
+	_ = json.Unmarshal([]byte(existing.ConfigJSON), &cfg)
+
+	if v, err := strconv.ParseInt(r.FormValue("rack_id"), 10, 64); err == nil && v > 0 {
+		cfg.RackID = v
+	}
+	if v, err := strconv.ParseInt(r.FormValue("device_id"), 10, 64); err == nil && v > 0 {
+		cfg.DeviceID = v
+	}
+	if m := strings.TrimSpace(r.FormValue("metric")); m != "" {
+		cfg.Metric = m
+	}
+	if _, hasGroup := r.Form["group"]; hasGroup {
+		cfg.Group = strings.TrimSpace(r.FormValue("group"))
+	}
+	if rawWarn := strings.TrimSpace(r.FormValue("warn")); rawWarn != "" {
+		if v, err := strconv.ParseFloat(rawWarn, 64); err == nil {
+			cfg.Warn = v
+		}
+	}
+	if rawDanger := strings.TrimSpace(r.FormValue("danger")); rawDanger != "" {
+		if v, err := strconv.ParseFloat(rawDanger, 64); err == nil {
+			cfg.Danger = v
+		}
+	}
+	if existing.Kind == "quick_links" {
+		if _, hasLinks := r.Form["links_text"]; hasLinks {
+			cfg.Links = parseQuickLinksLines(r.FormValue("links_text"))
+		}
+	}
+
+	colSpan := existing.ColSpan
+	if v, err := strconv.Atoi(r.FormValue("col_span")); err == nil && v >= 2 {
+		colSpan = v
+	}
+	rowSpan := existing.RowSpan
+	if v, err := strconv.Atoi(r.FormValue("row_span")); err == nil && v >= 1 {
+		rowSpan = v
+	}
+	title := strings.TrimSpace(r.FormValue("title"))
+	if title == "" {
+		title = existing.Title
+	}
+	rawCfg, _ := json.Marshal(cfg)
+
+	err = s.store.UpdateDashboardWidget(r.Context(), store.DashboardWidget{
+		ID:          wid,
+		DashboardID: dashID,
+		Title:       title,
+		Kind:        existing.Kind,
+		ColSpan:     colSpan,
+		RowSpan:     rowSpan,
+		ConfigJSON:  string(rawCfg),
+	})
+	if err != nil {
+		redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", dashID), "err", err.Error())
+		return
+	}
+	s.broker.Publish(fmt.Sprintf("dashboard:%d", dashID), "updated")
+	redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", dashID), "ok", "Updated widget "+title)
 }
 
 func (s *Server) handleMoveWidget(w http.ResponseWriter, r *http.Request) {
@@ -201,7 +336,11 @@ func (s *Server) handleMoveWidget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = r.ParseForm()
-	_ = s.store.ReorderDashboardWidget(r.Context(), dashID, wid, r.FormValue("dir"))
+	if err := s.store.ReorderDashboardWidget(r.Context(), dashID, wid, r.FormValue("dir")); err != nil {
+		redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", dashID), "err", err.Error())
+		return
+	}
+	s.broker.Publish(fmt.Sprintf("dashboard:%d", dashID), "updated")
 	http.Redirect(w, r, fmt.Sprintf("/dashboards/%d", dashID), http.StatusSeeOther)
 }
 
@@ -218,7 +357,11 @@ func (s *Server) handleResizeWidget(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = r.ParseForm()
 	colSpan, _ := strconv.Atoi(r.FormValue("col_span"))
-	_ = s.store.UpdateWidgetLayout(r.Context(), wid, colSpan, 2, 0)
+	if err := s.store.ResizeDashboardWidget(r.Context(), dashID, wid, colSpan); err != nil {
+		redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", dashID), "err", err.Error())
+		return
+	}
+	s.broker.Publish(fmt.Sprintf("dashboard:%d", dashID), "updated")
 	http.Redirect(w, r, fmt.Sprintf("/dashboards/%d", dashID), http.StatusSeeOther)
 }
 
@@ -233,11 +376,15 @@ func (s *Server) handleDeleteWidget(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_ = s.store.DeleteDashboardWidget(r.Context(), wid)
+	if err := s.store.DeleteDashboardWidgetInDashboard(r.Context(), dashID, wid); err != nil {
+		redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", dashID), "err", err.Error())
+		return
+	}
+	s.broker.Publish(fmt.Sprintf("dashboard:%d", dashID), "updated")
 	http.Redirect(w, r, fmt.Sprintf("/dashboards/%d", dashID), http.StatusSeeOther)
 }
 
-// --- Credential-free Public Kiosk Dashboard Routes ---
+// --- Credential-free Public Kiosk Dashboard Routes (trusted LAN wall displays) ---
 
 func (s *Server) handlePublicDashboard(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
@@ -255,8 +402,9 @@ func (s *Server) handlePublicDashboard(w http.ResponseWriter, r *http.Request) {
 	if d.AccessToken != "" {
 		q = "?token=" + url.QueryEscape(d.AccessToken)
 	}
-	sseURL := fmt.Sprintf("/d/%s/events%s", d.Slug, q)
-	fragURL := fmt.Sprintf("/d/%s/fragment%s", d.Slug, q)
+	escSlug := url.PathEscape(d.Slug)
+	sseURL := fmt.Sprintf("/d/%s/events%s", escSlug, q)
+	fragURL := fmt.Sprintf("/d/%s/fragment%s", escSlug, q)
 	s.render(w, r, http.StatusOK, views.KioskDashboardPage(data, sseURL, fragURL))
 }
 
@@ -275,6 +423,33 @@ func (s *Server) handlePublicDashboardFragment(w http.ResponseWriter, r *http.Re
 	s.render(w, r, http.StatusOK, views.DashboardGridFragment(data))
 }
 
+func (s *Server) handlePublicDashboardTelemetryJSON(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	d, err := s.store.GetDashboardBySlug(r.Context(), slug)
+	if err != nil || !checkPublicDashboardAccess(d, r) {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := s.buildDashboardView(r.Context(), d.ID, true)
+	if err != nil {
+		http.Error(w, "could not load dashboard", http.StatusInternalServerError)
+		return
+	}
+	metrics := make(map[int64]*views.MetricTileData)
+	for _, wd := range data.Widgets {
+		if wd.Metric != nil {
+			metrics[wd.Widget.ID] = wd.Metric
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"dashboard_id": d.ID,
+		"slug":         d.Slug,
+		"metrics":      metrics,
+	})
+}
+
 func (s *Server) handlePublicDashboardEvents(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	d, err := s.store.GetDashboardBySlug(r.Context(), slug)
@@ -282,7 +457,22 @@ func (s *Server) handlePublicDashboardEvents(w http.ResponseWriter, r *http.Requ
 		http.NotFound(w, r)
 		return
 	}
-	s.streamSSE(w, r)
+	dashID := d.ID
+	topics := []string{
+		"live",
+		"probes",
+		"alerts",
+		fmt.Sprintf("dashboard:%d", dashID),
+		fmt.Sprintf("dashboard-auth:%d", dashID),
+	}
+	authCheck := func() bool {
+		latest, err := s.store.GetDashboard(r.Context(), dashID)
+		if err != nil {
+			return false
+		}
+		return checkPublicDashboardAccess(latest, r)
+	}
+	s.streamSSE(w, r, topics, authCheck)
 }
 
 func (s *Server) buildDashboardView(ctx context.Context, dashID int64, kiosk bool) (views.DashboardViewData, error) {
@@ -307,19 +497,38 @@ func (s *Server) buildDashboardView(ctx context.Context, dashID int64, kiosk boo
 		devices, _ = s.store.ListAllDevices(ctx)
 	}
 
+	pubURL := "/d/" + url.PathEscape(d.Slug)
+	if d.AccessToken != "" {
+		pubURL += "?token=" + url.QueryEscape(d.AccessToken)
+	}
+
 	return views.DashboardViewData{
 		Dashboard: d,
 		Widgets:   resolved,
 		Racks:     racks,
 		Devices:   devices,
 		KioskMode: kiosk,
+		PublicURL: pubURL,
 	}, nil
 }
 
 func (s *Server) resolveWidget(ctx context.Context, w store.DashboardWidget) views.WidgetRenderData {
-	out := views.WidgetRenderData{Widget: w}
 	var cfg widgetConfig
 	_ = json.Unmarshal([]byte(w.ConfigJSON), &cfg)
+
+	out := views.WidgetRenderData{
+		Widget: w,
+		Edit: views.WidgetEditValues{
+			RackID:    cfg.RackID,
+			DeviceID:  cfg.DeviceID,
+			Metric:    cfg.Metric,
+			Unit:      cfg.Unit,
+			Warn:      cfg.Warn,
+			Danger:    cfg.Danger,
+			Group:     cfg.Group,
+			LinksText: views.FormatQuickLinksLines(cfg.Links),
+		},
+	}
 
 	switch w.Kind {
 	case "rack_elevation":
@@ -351,7 +560,7 @@ func (s *Server) resolveWidget(ctx context.Context, w store.DashboardWidget) vie
 			return out
 		}
 		ports, _ := s.store.ListDevicePorts(ctx, dev.ID)
-		live, _ := s.store.LoadRackLiveState(ctx, []store.Device{dev})
+		live := s.ints.Live().LoadRackLiveState([]store.Device{dev}, nil)
 		out.PortDevice = &dev
 		out.PortList = ports
 		out.LivePorts = live.Ports[dev.ID]
@@ -399,10 +608,20 @@ func (s *Server) evaluateMetric(ctx context.Context, cfg widgetConfig) *views.Me
 			return &views.MetricTileData{Value: "—", Sublabel: "No rack selected", Status: "neutral"}
 		}
 		devs, _ := s.store.ListRackDevices(ctx, cfg.RackID)
-		live, _ := s.store.LoadRackLiveState(ctx, devs)
+		live := s.ints.Live().LoadRackLiveState(devs, nil)
 		var total float64
+		known := false
 		for _, ld := range live.Devices {
-			total += ld.PoETotalW
+			if ld.PoEWattsKnown {
+				known = true
+				total += ld.PoETotalW
+			}
+		}
+		if !known {
+			if s.isAnyIntegrationWarmingUp(ctx, devs) {
+				return &views.MetricTileData{Value: "SYNCING", Sublabel: "Waiting for first poll", Status: "neutral"}
+			}
+			return &views.MetricTileData{Value: "—", Sublabel: "PoE watts unavailable (v1 API)", Status: "neutral"}
 		}
 		return &views.MetricTileData{
 			Value:    fmt.Sprintf("%.1f W", total),
@@ -418,9 +637,12 @@ func (s *Server) evaluateMetric(ctx context.Context, cfg widgetConfig) *views.Me
 		if err != nil {
 			return &views.MetricTileData{Value: "N/A", Sublabel: "Device missing", Status: "danger"}
 		}
-		live, _ := s.store.LoadRackLiveState(ctx, []store.Device{dev})
+		live := s.ints.Live().LoadRackLiveState([]store.Device{dev}, nil)
 		ld, ok := live.Devices[dev.ID]
 		if !ok {
+			if s.isAnyIntegrationWarmingUp(ctx, []store.Device{dev}) {
+				return &views.MetricTileData{Value: "SYNCING", Sublabel: dev.Name + " (warming up)", Status: "neutral"}
+			}
 			return &views.MetricTileData{Value: "OFFLINE", Sublabel: dev.Name, Status: "danger"}
 		}
 		switch cfg.Metric {

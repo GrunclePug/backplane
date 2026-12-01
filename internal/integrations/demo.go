@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
 	"sync"
 	"time"
 
@@ -36,7 +37,7 @@ func NewDemoProvider() *DemoProvider {
 }
 
 // Poll returns realistic live snapshots for simulated UniFi, Proxmox, and TrueNAS devices.
-func (d *DemoProvider) Poll(_ context.Context, cfg store.Integration) (store.SnapshotPayload, error) {
+func (d *DemoProvider) Poll(_ context.Context, _ *http.Client, cfg store.Integration, _ *IntegrationSnapshot) (store.SnapshotPayload, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -47,23 +48,22 @@ func (d *DemoProvider) Poll(_ context.Context, cfg store.Integration) (store.Sna
 	baseUptime := int64(14*86400) + int64(elapsed)
 
 	var snap store.SnapshotPayload
+	snap.Capabilities = []string{"simulator"}
 
-	// 1. Simulated UniFi UDM SE
 	udmPorts := []store.LivePort{
-		{PortIdx: 1, Name: "Port 1", Connector: "RJ45", State: "UP", SpeedMbps: 1000, MaxSpeedMbps: 1000, PoEEnabled: true, PoEActive: true, PoEPowerW: 4.8, PoEStandard: "802.3af", ConnectedClientName: "doorbell-front", ConnectedClientIP: "198.51.100.14", ConnectedClientMAC: "02:00:5e:20:00:14"},
-		{PortIdx: 2, Name: "Port 2", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true},
-		{PortIdx: 3, Name: "Port 3", Connector: "RJ45", State: "UP", SpeedMbps: 1000, MaxSpeedMbps: 1000, PoEEnabled: true, ConnectedClientName: "lutron-bridge", ConnectedClientIP: "198.51.100.18", ConnectedClientMAC: "02:00:5e:20:00:18"},
-		{PortIdx: 4, Name: "Port 4", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true},
-		{PortIdx: 5, Name: "Port 5", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true},
-		{PortIdx: 6, Name: "Port 6", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true},
-		{PortIdx: 7, Name: "Port 7", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true},
-		{PortIdx: 8, Name: "Port 8", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true},
+		{PortIdx: 1, Name: "Port 1", Connector: "RJ45", State: "UP", SpeedMbps: 1000, MaxSpeedMbps: 1000, PoEEnabled: true, PoEActive: true, PoEPowerW: 4.8, PoEWattsKnown: true, PoEStandard: "802.3af", ConnectedClientName: "doorbell-front", ConnectedClientIP: "198.51.100.14", ConnectedClientMAC: "02:00:5e:20:00:14"},
+		{PortIdx: 2, Name: "Port 2", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true, PoEWattsKnown: true},
+		{PortIdx: 3, Name: "Port 3", Connector: "RJ45", State: "UP", SpeedMbps: 1000, MaxSpeedMbps: 1000, PoEEnabled: true, PoEWattsKnown: true, ConnectedClientName: "lutron-bridge", ConnectedClientIP: "198.51.100.18", ConnectedClientMAC: "02:00:5e:20:00:18"},
+		{PortIdx: 4, Name: "Port 4", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true, PoEWattsKnown: true},
+		{PortIdx: 5, Name: "Port 5", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true, PoEWattsKnown: true},
+		{PortIdx: 6, Name: "Port 6", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true, PoEWattsKnown: true},
+		{PortIdx: 7, Name: "Port 7", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true, PoEWattsKnown: true},
+		{PortIdx: 8, Name: "Port 8", Connector: "RJ45", State: "DOWN", MaxSpeedMbps: 1000, PoEEnabled: true, PoEWattsKnown: true},
 		{PortIdx: 9, Name: "WAN 1 (2.5G)", Connector: "RJ45", State: "UP", SpeedMbps: 2500, MaxSpeedMbps: 2500, TxBps: int64(42_000_000 + wave*18_000_000), RxBps: int64(210_000_000 + wave2*95_000_000), ConnectedClientName: "isp-ont"},
 		{PortIdx: 10, Name: "WAN 2 (SFP+)", Connector: "SFP+", State: "DOWN", MaxSpeedMbps: 10000},
 		{PortIdx: 11, Name: "LAN (SFP+)", Connector: "SFP+", State: "UP", SpeedMbps: 10000, MaxSpeedMbps: 10000, TxBps: int64(185_000_000 + wave*60_000_000), RxBps: int64(145_000_000 + wave2*50_000_000), ConnectedClientName: "sw-agg-10g", ConnectedClientIP: "192.0.2.3"},
 	}
 
-	// 2. Simulated USW Pro Max 24 PoE
 	type swDef struct {
 		idx    int
 		state  string
@@ -113,6 +113,7 @@ func (d *DemoProvider) Poll(_ context.Context, cfg store.Integration) (store.Sna
 			State:            "DOWN",
 			MaxSpeedMbps:     1000,
 			PoEEnabled:       i <= 24,
+			PoEWattsKnown:    i <= 24,
 		}
 		if i > 24 {
 			lp.Name = fmt.Sprintf("SFP+ %d", i-24)
@@ -128,6 +129,21 @@ func (d *DemoProvider) Poll(_ context.Context, cfg store.Integration) (store.Sna
 			lp.ConnectedClientName = def.client
 			lp.ConnectedClientIP = def.ip
 			lp.ConnectedClientMAC = def.mac
+			if def.client != "" {
+				lp.ConnectedClients = []store.LiveClient{{
+					IntegrationID:  cfg.ID,
+					SiteID:         cfg.SiteID,
+					ClientID:       fmt.Sprintf("demo-client-%d", i),
+					Name:           def.client,
+					Hostname:       def.client,
+					MAC:            def.mac,
+					IP:             def.ip,
+					ConnectionType: "wired",
+					UplinkDeviceID: "demo-sw-24",
+					UplinkPortIdx:  i,
+					VLAN:           def.vlan,
+				}}
+			}
 			if def.poeW > 0 {
 				lp.PoEActive = true
 				lp.PoEPowerW = math.Round(def.poeW*10) / 10
@@ -138,7 +154,6 @@ func (d *DemoProvider) Poll(_ context.Context, cfg store.Integration) (store.Sna
 				lp.RxBps = int64(4_100_000 + float64(i)*900_000 + wave2*1_600_000)
 			}
 		}
-		// Apply simulated PoE power-cycle outage window if active.
 		cycleKey := fmt.Sprintf("demo-sw-24:%d", i)
 		if end, cycling := d.portCycleEnd[cycleKey]; cycling && now.Before(end) {
 			lp.State = "DOWN"
@@ -152,7 +167,6 @@ func (d *DemoProvider) Poll(_ context.Context, cfg store.Integration) (store.Sna
 		swPorts = append(swPorts, lp)
 	}
 
-	// 3. Simulated USW Aggregation (8x SFP+)
 	aggPorts := []store.LivePort{
 		{IntegrationID: cfg.ID, DeviceExternalID: "demo-sw-agg", PortIdx: 1, Name: "SFP+ 1", Connector: "SFP+", State: "UP", SpeedMbps: 10000, MaxSpeedMbps: 10000, ConnectedClientName: "gw-core-01", ConnectedClientIP: "192.0.2.1"},
 		{IntegrationID: cfg.ID, DeviceExternalID: "demo-sw-agg", PortIdx: 2, Name: "SFP+ 2", Connector: "SFP+", State: "UP", SpeedMbps: 10000, MaxSpeedMbps: 10000, ConnectedClientName: "sw-core-24", ConnectedClientIP: "192.0.2.2"},
@@ -177,6 +191,7 @@ func (d *DemoProvider) Poll(_ context.Context, cfg store.Integration) (store.Sna
 		if p.ConnectedClientName != "" && p.ConnectedClientIP != "" {
 			snap.Clients = append(snap.Clients, store.LiveClient{
 				IntegrationID:  cfg.ID,
+				SiteID:         cfg.SiteID,
 				ClientID:       fmt.Sprintf("demo-client-%d", p.PortIdx),
 				Name:           p.ConnectedClientName,
 				Hostname:       p.ConnectedClientName,
@@ -194,34 +209,34 @@ func (d *DemoProvider) Poll(_ context.Context, cfg store.Integration) (store.Sna
 
 	snap.Devices = []store.LiveDevice{
 		{
-			IntegrationID: cfg.ID, ExternalID: "demo-udm-se", Name: "gw-core-01", Model: "UDM SE",
+			IntegrationID: cfg.ID, SiteID: cfg.SiteID, ExternalID: "demo-udm-se", Name: "gw-core-01", Model: "UDM SE",
 			Kind: "unifi_device", MAC: "02:00:5e:10:00:01", IP: "192.0.2.1", State: "online",
 			Firmware: "4.1.13", UptimeSec: baseUptime, CPUPct: 24.5 + wave*5.0, MemPct: 58.2,
-			TempC: 47.0, PoETotalW: 4.8, UplinkTxBps: int64(42_000_000 + wave*18_000_000),
-			UplinkRxBps: int64(210_000_000 + wave2*95_000_000),
+			TempC: 47.0, PoETotalW: 4.8, PoEWattsKnown: true,
+			UplinkTxBps: int64(42_000_000 + wave*18_000_000), UplinkRxBps: int64(210_000_000 + wave2*95_000_000),
 		},
 		{
-			IntegrationID: cfg.ID, ExternalID: "demo-sw-24", Name: "sw-core-24", Model: "USW Pro Max 24 PoE",
+			IntegrationID: cfg.ID, SiteID: cfg.SiteID, ExternalID: "demo-sw-24", Name: "sw-core-24", Model: "USW Pro Max 24 PoE",
 			Kind: "unifi_device", MAC: "02:00:5e:10:00:02", IP: "192.0.2.2", State: "online",
 			Firmware: "7.1.26", UptimeSec: baseUptime, CPUPct: 14.2 + wave2*3.0, MemPct: 41.0,
-			TempC: 43.5, PoETotalW: math.Round(swPoeTotal*10) / 10,
+			TempC: 43.5, PoETotalW: math.Round(swPoeTotal*10) / 10, PoEWattsKnown: true,
 			UplinkTxBps: int64(98_000_000 + wave*25_000_000), UplinkRxBps: int64(130_000_000 + wave2*32_000_000),
 		},
 		{
-			IntegrationID: cfg.ID, ExternalID: "demo-sw-agg", Name: "sw-agg-10g", Model: "USW Aggregation",
+			IntegrationID: cfg.ID, SiteID: cfg.SiteID, ExternalID: "demo-sw-agg", Name: "sw-agg-10g", Model: "USW Aggregation",
 			Kind: "unifi_device", MAC: "02:00:5e:10:00:03", IP: "192.0.2.3", State: "online",
 			Firmware: "7.1.26", UptimeSec: baseUptime, CPUPct: 11.0, MemPct: 33.4, TempC: 39.0,
 			UplinkTxBps: int64(380_000_000 + wave*110_000_000), UplinkRxBps: int64(420_000_000 + wave2*140_000_000),
 		},
 		{
-			IntegrationID: cfg.ID, ExternalID: "demo-pve-01", Name: "pve-01", Model: "Proxmox VE 9",
+			IntegrationID: cfg.ID, SiteID: cfg.SiteID, ExternalID: "demo-pve-01", Name: "pve-01", Model: "Proxmox VE 9",
 			Kind: "proxmox_node", MAC: "02:00:5e:10:00:11", IP: "192.0.2.11", State: "online",
 			Firmware: "9.0.2", UptimeSec: baseUptime + 3600, CPUPct: 34.0 + wave*11.5, MemPct: 62.4, TempC: 51.0,
 		},
 		{
-			IntegrationID: cfg.ID, ExternalID: "demo-nas-01", Name: "nas-01", Model: "TrueNAS SCALE",
+			IntegrationID: cfg.ID, SiteID: cfg.SiteID, ExternalID: "demo-nas-01", Name: "nas-01", Model: "TrueNAS SCALE",
 			Kind: "truenas_host", MAC: "02:00:5e:10:00:10", IP: "192.0.2.10", State: "online",
-			Firmware: "25.04", UptimeSec: baseUptime + 9000, CPUPct: 12.8 + wave2*4.0, MemPct: 74.0, TempC: 44.0,
+			Firmware: "25.10", UptimeSec: baseUptime + 9000, CPUPct: 12.8 + wave2*4.0, MemPct: 74.0, TempC: 44.0,
 		},
 	}
 
@@ -255,7 +270,7 @@ func (d *DemoProvider) Poll(_ context.Context, cfg store.Integration) (store.Sna
 			up = 0
 		}
 		snap.Guests = append(snap.Guests, store.LiveGuest{
-			IntegrationID: cfg.ID, NodeName: "pve-01", GuestType: g.gtype, VMID: g.vmid,
+			IntegrationID: cfg.ID, SiteID: cfg.SiteID, NodeName: "pve-01", GuestType: g.gtype, VMID: g.vmid,
 			Name: g.name, Status: st, CPUPct: cpu, MemUsedBytes: used, MemMaxBytes: g.max,
 			UptimeSec: up, IP: g.ip,
 		})
@@ -270,7 +285,7 @@ func (d *DemoProvider) Poll(_ context.Context, cfg store.Integration) (store.Sna
 }
 
 // ExecuteAction simulates PoE port bounce, device restart, or Proxmox VM power changes.
-func (d *DemoProvider) ExecuteAction(_ context.Context, _ store.Integration, req ActionRequest) (string, error) {
+func (d *DemoProvider) ExecuteAction(_ context.Context, _ *http.Client, _ store.Integration, req ActionRequest) (ActionResult, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -278,19 +293,34 @@ func (d *DemoProvider) ExecuteAction(_ context.Context, _ store.Integration, req
 	case "power_cycle_port":
 		key := fmt.Sprintf("%s:%d", req.ExternalID, req.PortIdx)
 		d.portCycleEnd[key] = time.Now().UTC().Add(8 * time.Second)
-		return fmt.Sprintf("Simulated PoE power cycle on %s port %d (down for 8s)", req.ExternalID, req.PortIdx), nil
+		return ActionResult{
+			Status:  "ok",
+			Message: fmt.Sprintf("Simulated PoE power cycle on %s port %d (down for 8s)", req.ExternalID, req.PortIdx),
+		}, nil
 	case "restart_device":
-		return fmt.Sprintf("Simulated restart triggered on %s", req.ExternalID), nil
+		return ActionResult{
+			Status:  "ok",
+			Message: fmt.Sprintf("Simulated restart triggered on %s", req.ExternalID),
+		}, nil
 	case "vm_start":
 		d.guestStates[req.VMID] = "running"
-		return fmt.Sprintf("Simulated VM %d started", req.VMID), nil
+		return ActionResult{
+			Status:  "ok",
+			Message: fmt.Sprintf("Simulated VM %d started", req.VMID),
+		}, nil
 	case "vm_stop", "vm_shutdown":
 		d.guestStates[req.VMID] = "stopped"
-		return fmt.Sprintf("Simulated VM %d stopped", req.VMID), nil
+		return ActionResult{
+			Status:  "ok",
+			Message: fmt.Sprintf("Simulated VM %d stopped", req.VMID),
+		}, nil
 	case "vm_reboot":
 		d.guestStates[req.VMID] = "running"
-		return fmt.Sprintf("Simulated VM %d rebooted", req.VMID), nil
+		return ActionResult{
+			Status:  "ok",
+			Message: fmt.Sprintf("Simulated VM %d rebooted", req.VMID),
+		}, nil
 	default:
-		return "", fmt.Errorf("unsupported demo action %q", req.Action)
+		return ActionResult{Status: "error"}, fmt.Errorf("unsupported demo action %q", req.Action)
 	}
 }

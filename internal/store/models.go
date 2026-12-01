@@ -148,15 +148,17 @@ type Cable struct {
 
 // RackSummary holds computed capacity and telemetry rollups for a rack.
 type RackSummary struct {
-	UsedU        int
-	FreeU        int
-	DeviceCount  int
-	CableCount   int
-	RatedWatts   int
-	LivePoEWatts float64
-	TotalWeight  float64
-	OnlineCount  int
-	OfflineCount int
+	UsedU         int
+	FreeU         int
+	DeviceCount   int
+	CableCount    int
+	RatedWatts    int
+	LivePoEWatts  float64
+	PoEWattsKnown bool
+	TotalWeight   float64
+	OnlineCount   int
+	OfflineCount  int
+	StaleCount    int
 }
 
 // Integration holds credentials and polling metadata for an external system.
@@ -170,6 +172,8 @@ type Integration struct {
 	SiteRef         string
 	APIKey          string
 	Username        string
+	LocalUsername   string
+	LocalPassword   string
 	InsecureTLS     bool
 	Enabled         bool
 	PollIntervalSec int
@@ -182,21 +186,25 @@ type Integration struct {
 // LiveDevice is a normalized live telemetry snapshot of an external device/host.
 type LiveDevice struct {
 	IntegrationID int64
+	SiteID        int64
 	ExternalID    string
 	Name          string
 	Model         string
 	Kind          string
 	MAC           string
 	IP            string
-	State         string // online, offline, adopting, degraded
+	State         string // online, offline, adopting, degraded, unknown
 	Firmware      string
 	UptimeSec     int64
 	CPUPct        float64
 	MemPct        float64
 	TempC         float64
 	PoETotalW     float64
+	PoEWattsKnown bool
 	UplinkTxBps   int64
 	UplinkRxBps   int64
+	Stale         bool
+	PartialError  string
 	UpdatedAt     time.Time
 }
 
@@ -213,6 +221,7 @@ type LivePort struct {
 	PoEEnabled          bool
 	PoEActive           bool
 	PoEPowerW           float64
+	PoEWattsKnown       bool
 	PoEStandard         string
 	TxBps               int64
 	RxBps               int64
@@ -220,12 +229,14 @@ type LivePort struct {
 	ConnectedClientName string
 	ConnectedClientIP   string
 	ConnectedClientMAC  string
+	ConnectedClients    []LiveClient
 	UpdatedAt           time.Time
 }
 
 // LiveClient is a discovered wired/wireless client from UniFi.
 type LiveClient struct {
 	IntegrationID  int64
+	SiteID         int64
 	ClientID       string
 	Name           string
 	Hostname       string
@@ -243,6 +254,7 @@ type LiveClient struct {
 // LiveGuest is a Proxmox VM or LXC container running on a host node.
 type LiveGuest struct {
 	IntegrationID int64
+	SiteID        int64
 	NodeName      string
 	GuestType     string // qemu, lxc
 	VMID          int
@@ -286,39 +298,44 @@ type Network struct {
 
 // IPAllocation maps a single IP address inside a Network.
 type IPAllocation struct {
-	ID         int64
-	NetworkID  int64
-	IP         string
-	Hostname   string
-	MAC        string
-	Status     string // static, dhcp, reserved, discovered
-	DeviceID   *int64
-	DeviceName string
-	Notes      string
-	LastSeenAt *time.Time
-	CreatedAt  time.Time
+	ID               int64
+	NetworkID        int64
+	IP               string
+	Hostname         string
+	MAC              string
+	Status           string // static, dhcp, reserved, discovered
+	DeviceID         *int64
+	DeviceName       string
+	Notes            string
+	ConflictMAC      string
+	ConflictHostname string
+	LastSeenAt       *time.Time
+	CreatedAt        time.Time
 }
 
 // Probe defines an ICMP, TCP, or HTTP health check.
 type Probe struct {
-	ID             int64
-	Name           string
-	GroupName      string
-	Kind           string // icmp, tcp, http
-	Target         string
-	IntervalSec    int
-	TimeoutMS      int
-	ExpectedStatus int
-	DeviceID       *int64
-	DeviceName     string
-	Enabled        bool
-	LastStatus     string // up, down, degraded, unknown
-	LastRTTMS      float64
-	LastLossPct    float64
-	LastError      string
-	LastCheckedAt  *time.Time
-	Uptime24hPct   float64
-	CreatedAt      time.Time
+	ID                  int64
+	Name                string
+	GroupName           string
+	Kind                string // icmp, tcp, http
+	Target              string
+	IntervalSec         int
+	TimeoutMS           int
+	ExpectedStatus      int
+	InsecureTLS         bool
+	FailThreshold       int
+	ConsecutiveFailures int
+	DeviceID            *int64
+	DeviceName          string
+	Enabled             bool
+	LastStatus          string // up, down, degraded, unknown
+	LastRTTMS           float64
+	LastLossPct         float64
+	LastError           string
+	LastCheckedAt       *time.Time
+	Uptime24hPct        float64
+	CreatedAt           time.Time
 }
 
 // ProbeResult is a historical check sample for sparklines and uptime calculation.
@@ -345,11 +362,13 @@ type AlertWebhook struct {
 // AlertEvent is an alert notification recorded by probes or integrations.
 type AlertEvent struct {
 	ID           int64
+	SourceKey    string
 	Severity     string // info, warning, critical
 	Source       string
 	Title        string
 	Message      string
 	Acknowledged bool
+	ResolvedAt   *time.Time
 	CreatedAt    time.Time
 }
 
@@ -380,4 +399,13 @@ type DashboardWidget struct {
 	ConfigJSON  string
 	SortOrder   int
 	CreatedAt   time.Time
+}
+
+// RackLiveState bundles all live telemetry mapped to rack device IDs.
+type RackLiveState struct {
+	Devices     map[int64]LiveDevice
+	Ports       map[int64]map[int]LivePort
+	Guests      map[int64][]LiveGuest
+	Pools       map[int64][]LivePool
+	ProbesByDev map[int64][]Probe
 }

@@ -3,10 +3,13 @@ package monitor
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -21,8 +24,31 @@ type Result struct {
 	Err     string
 }
 
+var (
+	strictHTTPClient   = newProbeHTTPClient(false)
+	insecureHTTPClient = newProbeHTTPClient(true)
+)
+
+func newProbeHTTPClient(insecureTLS bool) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 8
+	tr.IdleConnTimeout = 60 * time.Second
+	if insecureTLS {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			return nil
+		},
+	}
+}
+
 // RunProbe executes one check according to kind (icmp, tcp, or http).
-func RunProbe(ctx context.Context, kind, target string, timeout time.Duration, expectedStatus int) Result {
+func RunProbe(ctx context.Context, kind, target string, timeout time.Duration, expectedStatus int, insecureTLS bool) Result {
 	if timeout < 500*time.Millisecond {
 		timeout = 3 * time.Second
 	}
@@ -33,7 +59,7 @@ func RunProbe(ctx context.Context, kind, target string, timeout time.Duration, e
 
 	switch kind {
 	case "http":
-		return checkHTTP(ctx, target, timeout, expectedStatus)
+		return checkHTTP(ctx, target, timeout, expectedStatus, insecureTLS)
 	case "tcp":
 		return checkTCP(ctx, target, timeout)
 	case "icmp":
@@ -43,15 +69,21 @@ func RunProbe(ctx context.Context, kind, target string, timeout time.Duration, e
 	}
 }
 
-func checkHTTP(ctx context.Context, rawURL string, timeout time.Duration, expectedStatus int) Result {
+func checkHTTP(ctx context.Context, rawURL string, timeout time.Duration, expectedStatus int, insecureTLS bool) Result {
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		rawURL = "http://" + rawURL
 	}
 	if expectedStatus <= 0 {
 		expectedStatus = http.StatusOK
 	}
-	client := &http.Client{Timeout: timeout}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	client := strictHTTPClient
+	if insecureTLS {
+		client = insecureHTTPClient
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return Result{Status: "down", LossPct: 100, Err: err.Error()}
 	}
@@ -61,6 +93,7 @@ func checkHTTP(ctx context.Context, rawURL string, timeout time.Duration, expect
 	if err != nil {
 		return Result{Status: "down", RTTMS: rtt, LossPct: 100, Err: err.Error()}
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
 
 	if resp.StatusCode != expectedStatus {
@@ -142,15 +175,22 @@ func checkICMP(ctx context.Context, host string, timeout time.Duration) Result {
 	}
 	timeoutSecs := max(int(timeout.Seconds()), 1)
 
-	pingCtx, cancel := context.WithTimeout(ctx, timeout+time.Second)
+	// Allow enough headroom for 3 consecutive packet timeouts plus summary output.
+	pingBudget := time.Duration(3*timeoutSecs+2) * time.Second
+	pingCtx, cancel := context.WithTimeout(ctx, pingBudget)
 	defer cancel()
 
 	cmd := exec.CommandContext(pingCtx, "ping", "-c", "3", "-i", "0.2", "-W", strconv.Itoa(timeoutSecs), "--", host)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	raw, err := cmd.CombinedOutput()
 	loss, rttMS, parsed := parsePingOutput(string(raw))
 
 	if err != nil && !parsed {
-		return Result{Status: "down", LossPct: 100, Err: strings.TrimSpace(string(raw))}
+		msg := strings.TrimSpace(string(raw))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return Result{Status: "down", LossPct: 100, Err: msg}
 	}
 	if loss >= 100 {
 		return Result{Status: "down", LossPct: 100, Err: "100% packet loss"}

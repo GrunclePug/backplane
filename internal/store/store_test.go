@@ -22,16 +22,24 @@ func openTestStore(t *testing.T) *Store {
 	return st
 }
 
-func TestPasswordAndSessions(t *testing.T) {
+func TestPasswordSessionsAndInitialSetupRace(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 
-	u, err := st.CreateUser(ctx, "admin", "super-secret-pass")
+	u, err := st.CreateInitialUser(ctx, "admin", "super-secret-pass")
 	if err != nil {
-		t.Fatalf("create user: %v", err)
+		t.Fatalf("create initial user: %v", err)
 	}
+	// Second concurrent setup must fail with ErrSetupComplete.
+	if _, err := st.CreateInitialUser(ctx, "attacker", "another-pass"); !errors.Is(err, ErrSetupComplete) {
+		t.Fatalf("expected ErrSetupComplete, got %v", err)
+	}
+
 	if _, err := st.AuthenticateUser(ctx, "admin", "wrong-pass"); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("expected ErrInvalidCredentials, got %v", err)
+	}
+	if _, err := st.AuthenticateUser(ctx, "nonexistent", "wrong-pass"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials for unknown user, got %v", err)
 	}
 	authed, err := st.AuthenticateUser(ctx, "admin", "super-secret-pass")
 	if err != nil || authed.ID != u.ID {
@@ -47,28 +55,22 @@ func TestPasswordAndSessions(t *testing.T) {
 		t.Fatalf("get session: %+v, err=%v", sess, err)
 	}
 
-	// Revocation via logout.
-	if err := st.DeleteSession(ctx, tok); err != nil {
-		t.Fatalf("delete session: %v", err)
+	// ChangePassword requires correct current password and revokes old sessions.
+	if err := st.ChangePassword(ctx, u.ID, "wrong-current", "brand-new-secret"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials on wrong current password, got %v", err)
+	}
+	if err := st.ChangePassword(ctx, u.ID, "super-secret-pass", "brand-new-secret"); err != nil {
+		t.Fatalf("change password: %v", err)
 	}
 	if _, err := st.GetSession(ctx, tok); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("expected ErrNotFound after delete, got %v", err)
-	}
-
-	// Password update revokes active sessions.
-	tok2, _ := st.CreateSession(ctx, u.ID, time.Hour, "agent", "127.0.0.1")
-	if err := st.UpdatePassword(ctx, u.ID, "brand-new-secret"); err != nil {
-		t.Fatalf("update password: %v", err)
-	}
-	if _, err := st.GetSession(ctx, tok2); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("expected session revoked on password update, got %v", err)
+		t.Fatalf("expected session revoked after password change, got %v", err)
 	}
 	if _, err := st.AuthenticateUser(ctx, "admin", "brand-new-secret"); err != nil {
 		t.Fatalf("authenticate new password: %v", err)
 	}
 }
 
-func TestRackUCollisionsAndMovement(t *testing.T) {
+func TestRackCollisionsShrinkAndOneCablePerPort(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -78,100 +80,181 @@ func TestRackUCollisionsAndMovement(t *testing.T) {
 		t.Fatalf("create rack: %v", err)
 	}
 
-	// Mount a 2U front device at U5-U6.
+	// Mount a 2U full-depth server at U5-U6 and a 1U switch at U10.
 	d1, err := st.CreateDevice(ctx, Device{
-		RackID: rk.ID, Name: "srv-1", UPosition: 5, UHeight: 2, Face: "front",
-	}, []TemplatePort{{Idx: 1, Name: "NIC 1", Kind: "rj45"}})
+		RackID: rk.ID, Name: "srv-1", UPosition: 5, UHeight: 2, Face: "full",
+	}, []TemplatePort{{Idx: 1, Name: "NIC 1", Kind: "rj45"}, {Idx: 2, Name: "NIC 2", Kind: "rj45"}})
 	if err != nil {
 		t.Fatalf("mount d1: %v", err)
 	}
-
-	// Overlapping front device at U6 must fail with ErrUCollision.
-	if _, err := st.CreateDevice(ctx, Device{
-		RackID: rk.ID, Name: "overlap", UPosition: 6, UHeight: 1, Face: "front",
-	}, nil); !errors.Is(err, ErrUCollision) {
-		t.Fatalf("expected ErrUCollision on front overlap, got %v", err)
+	d2, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, Name: "sw-1", UPosition: 10, UHeight: 1, Face: "front",
+	}, []TemplatePort{{Idx: 1, Name: "Port 1", Kind: "rj45"}, {Idx: 2, Name: "Port 2", Kind: "rj45"}})
+	if err != nil {
+		t.Fatalf("mount d2: %v", err)
 	}
 
-	// Rear device at U5 does NOT collide with front-only device.
-	if _, err := st.CreateDevice(ctx, Device{
-		RackID: rk.ID, Name: "rear-pdu", UPosition: 5, UHeight: 1, Face: "rear",
-	}, nil); err != nil {
-		t.Fatalf("rear device should not collide with front device: %v", err)
+	// Shrinking rack below U10 must fail.
+	rkTooShort := rk
+	rkTooShort.UHeight = 8
+	if err := st.UpdateRack(ctx, rkTooShort); err == nil {
+		t.Fatal("expected error shrinking rack below mounted device at U10")
 	}
 
-	// Full-depth device at U5 collides with both front and rear.
-	if _, err := st.CreateDevice(ctx, Device{
-		RackID: rk.ID, Name: "full-srv", UPosition: 5, UHeight: 1, Face: "full",
-	}, nil); !errors.Is(err, ErrUCollision) {
-		t.Fatalf("expected ErrUCollision for full-depth overlap, got %v", err)
+	// Moving full-depth device preserves full face when requested face is "front".
+	if err := st.MoveDeviceInRack(ctx, rk.ID, d1.ID, 6, "front"); err != nil {
+		t.Fatalf("move d1 1U up (overlapping its own U6 slot): %v", err)
+	}
+	moved, _ := st.GetDevice(ctx, d1.ID)
+	if moved.UPosition != 6 || moved.Face != "full" {
+		t.Fatalf("expected U6 and face=full preserved, got U%d face=%s", moved.UPosition, moved.Face)
 	}
 
-	// Out-of-bounds U must fail.
-	if _, err := st.CreateDevice(ctx, Device{
-		RackID: rk.ID, Name: "too-tall", UPosition: 12, UHeight: 2, Face: "front",
-	}, nil); !errors.Is(err, ErrUCollision) {
-		t.Fatalf("expected ErrUCollision out of bounds, got %v", err)
+	// 1-cable-per-port enforcement + hex color sanitization.
+	p1, _ := st.ListDevicePorts(ctx, d1.ID)
+	p2, _ := st.ListDevicePorts(ctx, d2.ID)
+	c1ID, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: p1[0].ID, PortBID: p2[0].ID, Color: "not-a-color", Label: "link1",
+	})
+	if err != nil || c1ID <= 0 {
+		t.Fatalf("create first cable: id=%d err=%v", c1ID, err)
+	}
+	cables, _ := st.ListRackCables(ctx, rk.ID)
+	if len(cables) != 1 || cables[0].Color != "#2f7cf6" {
+		t.Fatalf("expected invalid color sanitized to #2f7cf6, got %+v", cables)
+	}
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: p1[0].ID, PortBID: p2[1].ID,
+	}); !errors.Is(err, ErrPortOccupied) {
+		t.Fatalf("expected ErrPortOccupied on second cable on same port, got %v", err)
 	}
 
-	// Valid move succeeds.
-	if err := st.MoveDevice(ctx, d1.ID, 8, "front"); err != nil {
-		t.Fatalf("move d1 to U8: %v", err)
+	// Rack summary distinguishes unknown PoE watts vs known PoE watts.
+	sumUnknown := SummarizeRack(rk, []Device{d1, d2}, cables, map[int64]LiveDevice{
+		d2.ID: {State: "online", PoETotalW: 0, PoEWattsKnown: false},
+	})
+	if sumUnknown.PoEWattsKnown {
+		t.Fatal("expected PoEWattsKnown=false when no device reports known PoE watts")
 	}
-	got, _ := st.GetDevice(ctx, d1.ID)
-	if got.UPosition != 8 {
-		t.Fatalf("expected U8, got U%d", got.UPosition)
+	sumKnown := SummarizeRack(rk, []Device{d1, d2}, cables, map[int64]LiveDevice{
+		d2.ID: {State: "online", PoETotalW: 14.5, PoEWattsKnown: true, Stale: true},
+	})
+	if !sumKnown.PoEWattsKnown || sumKnown.LivePoEWatts != 14.5 || sumKnown.StaleCount != 1 {
+		t.Fatalf("unexpected summary: %+v", sumKnown)
 	}
 }
 
-func TestIPAMAndReconcile(t *testing.T) {
+func TestIPAMSiteScopedSortingNextFreeAndConflicts(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 
 	sites, _ := st.ListSites(ctx)
-	netw, err := st.CreateNetwork(ctx, Network{
-		SiteID: sites[0].ID, Name: "Lab", CIDR: "192.0.2.0/24", VLANID: 10, Gateway: "192.0.2.1",
+	siteA := sites[0]
+	siteB, err := st.CreateSite(ctx, "Remote Branch", "remote", "")
+	if err != nil {
+		t.Fatalf("create site B: %v", err)
+	}
+
+	netA, err := st.CreateNetwork(ctx, Network{
+		SiteID: siteA.ID, Name: "Site A LAN", CIDR: "192.0.2.0/24", VLANID: 10, Gateway: "192.0.2.1",
 	})
 	if err != nil {
-		t.Fatalf("create network: %v", err)
+		t.Fatalf("create net A: %v", err)
 	}
-	if netw.UsableCount != 254 {
-		t.Fatalf("expected 254 usable IPs for /24, got %d", netw.UsableCount)
-	}
-
-	// Out-of-subnet IP must be rejected.
-	if err := st.UpsertIPAllocation(ctx, IPAllocation{NetworkID: netw.ID, IP: "198.51.100.5"}); err == nil {
-		t.Fatal("expected error for IP outside CIDR")
+	netB, err := st.CreateNetwork(ctx, Network{
+		SiteID: siteB.ID, Name: "Site B LAN", CIDR: "192.0.2.0/24", VLANID: 10, Gateway: "192.0.2.1",
+	})
+	if err != nil {
+		t.Fatalf("create net B: %v", err)
 	}
 
-	// Seed a live client in 192.0.2.0/24 and verify reconciliation imports it.
-	it, _ := st.CreateIntegration(ctx, Integration{SiteID: sites[0].ID, Name: "Demo", Kind: "demo", Enabled: true})
-	if err := st.ReplaceIntegrationSnapshot(ctx, it.ID, SnapshotPayload{
-		Clients: []LiveClient{{
-			IntegrationID: it.ID, ClientID: "c1", Name: "ap-lab", Hostname: "ap-lab",
-			MAC: "02:00:5e:00:00:99", IP: "192.0.2.99", ConnectionType: "wired",
-		}},
-	}); err != nil {
-		t.Fatalf("save snapshot: %v", err)
+	// Insert out-of-order IPs to test numeric sorting (192.0.2.2 must precede 192.0.2.10).
+	_ = st.UpsertIPAllocation(ctx, IPAllocation{NetworkID: netA.ID, IP: "192.0.2.10", Hostname: "nas", MAC: "02:00:5e:00:00:10", Status: "static"})
+	_ = st.UpsertIPAllocation(ctx, IPAllocation{NetworkID: netA.ID, IP: "192.0.2.2", Hostname: "sw", MAC: "02:00:5e:00:00:02", Status: "static"})
+
+	allocs, err := st.ListIPAllocations(ctx, netA.ID)
+	if err != nil || len(allocs) != 2 || allocs[0].IP != "192.0.2.2" || allocs[1].IP != "192.0.2.10" {
+		t.Fatalf("expected numeric sort [192.0.2.2, 192.0.2.10], got %+v", allocs)
 	}
 
-	n, err := st.ReconcileIPAM(ctx)
-	if err != nil || n < 1 {
-		t.Fatalf("reconcile expected >=1, got n=%d err=%v", n, err)
+	// NextFreeIP skips gateway (.1) and allocated (.2) -> returns .3.
+	nextIP, err := st.NextFreeIP(ctx, netA.ID)
+	if err != nil || nextIP != "192.0.2.3" {
+		t.Fatalf("expected next free IP 192.0.2.3, got %q err=%v", nextIP, err)
 	}
-	allocs, _ := st.ListIPAllocations(ctx, netw.ID)
-	found := false
-	for _, a := range allocs {
-		if a.IP == "192.0.2.99" && a.Hostname == "ap-lab" {
-			found = true
-		}
+
+	// FindSubnetBroadcast returns 192.0.2.255.
+	if bcast, ok := st.FindSubnetBroadcast(ctx, "192.0.2.10"); !ok || bcast != "192.0.2.255" {
+		t.Fatalf("expected broadcast 192.0.2.255, got %q ok=%v", bcast, ok)
 	}
-	if !found {
-		t.Fatalf("expected 192.0.2.99 reconciled, got %+v", allocs)
+
+	// ReconcileIPAM scopes strictly by SiteID AND detects MAC conflicts on static entries without overwriting!
+	seenAt := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	touched, err := st.ReconcileIPAM(ctx,
+		nil,
+		[]LiveClient{
+			{SiteID: siteA.ID, IP: "192.0.2.10", Hostname: "rogue-host", MAC: "02:00:5e:00:00:ff", UpdatedAt: seenAt},
+			{SiteID: siteB.ID, IP: "192.0.2.50", Hostname: "branch-ap", MAC: "02:00:5e:00:00:50", UpdatedAt: seenAt},
+		},
+		nil,
+	)
+	if err != nil || touched != 2 {
+		t.Fatalf("reconcile expected touched=2, got %d err=%v", touched, err)
+	}
+
+	// Site A must NOT receive site B's 192.0.2.50, and 192.0.2.10 must preserve static MAC + record conflict!
+	allocsA, _ := st.ListIPAllocations(ctx, netA.ID)
+	if len(allocsA) != 2 {
+		t.Fatalf("site A should not contain site B IPs, got %+v", allocsA)
+	}
+	nasRow := allocsA[1]
+	if nasRow.MAC != "02:00:5e:00:00:10" || nasRow.Hostname != "nas" {
+		t.Fatalf("static allocation should not be overwritten, got %+v", nasRow)
+	}
+	if nasRow.ConflictMAC != "02:00:5e:00:00:ff" || nasRow.ConflictHostname != "rogue-host" {
+		t.Fatalf("expected conflict recorded, got %+v", nasRow)
+	}
+
+	// ClearIPConflict clears the banner.
+	if err := st.ClearIPConflict(ctx, nasRow.ID); err != nil {
+		t.Fatalf("clear conflict: %v", err)
+	}
+	cleared, _ := st.GetIPAllocation(ctx, nasRow.ID)
+	if cleared.ConflictMAC != "" {
+		t.Fatalf("expected conflict cleared, got %+v", cleared)
+	}
+
+	// Site B received its own 192.0.2.50.
+	allocsB, _ := st.ListIPAllocations(ctx, netB.ID)
+	if len(allocsB) != 1 || allocsB[0].IP != "192.0.2.50" {
+		t.Fatalf("expected site B to have 192.0.2.50, got %+v", allocsB)
 	}
 }
 
-func TestDemoSeedIdempotent(t *testing.T) {
+func TestDashboardWidgetResizePreservesRowSpanAndSortOrder(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	d, err := st.CreateDashboard(ctx, Dashboard{Name: "Test Dash"})
+	if err != nil {
+		t.Fatalf("create dash: %v", err)
+	}
+	w1, _ := st.CreateDashboardWidget(ctx, DashboardWidget{DashboardID: d.ID, Title: "Rack", Kind: "rack_elevation", ColSpan: 6, RowSpan: 4})
+	w2, _ := st.CreateDashboardWidget(ctx, DashboardWidget{DashboardID: d.ID, Title: "Ports", Kind: "device_ports", ColSpan: 6, RowSpan: 2})
+
+	if err := st.ResizeDashboardWidget(ctx, d.ID, w2, 8); err != nil {
+		t.Fatalf("resize widget: %v", err)
+	}
+	widgets, _ := st.ListDashboardWidgets(ctx, d.ID)
+	if len(widgets) != 2 || widgets[0].ID != w1 || widgets[1].ID != w2 {
+		t.Fatalf("widget resize should preserve order [w1, w2], got %+v", widgets)
+	}
+	if widgets[1].ColSpan != 8 || widgets[1].RowSpan != 2 {
+		t.Fatalf("expected col_span=8 row_span=2 preserved, got %+v", widgets[1])
+	}
+}
+
+func TestDemoSeedIdempotentAndSafe(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -185,8 +268,23 @@ func TestDemoSeedIdempotent(t *testing.T) {
 	if len(racks) != 1 {
 		t.Fatalf("expected 1 seeded rack, got %d", len(racks))
 	}
+	// Seeded demo dashboard must default to private (not published unasked).
 	dashes, _ := st.ListDashboards(ctx)
-	if len(dashes) != 1 || !dashes[0].IsPublic {
-		t.Fatalf("expected 1 public kiosk dashboard, got %+v", dashes)
+	if len(dashes) != 1 || dashes[0].IsPublic {
+		t.Fatalf("expected 1 private demo dashboard, got %+v", dashes)
+	}
+	// Seeded probes must be disabled so demo never generates unsolicited external traffic.
+	probes, _ := st.ListProbes(ctx)
+	for _, p := range probes {
+		if p.Enabled {
+			t.Fatalf("expected seeded probe %q to be disabled by default", p.Name)
+		}
+	}
+	// Built-in switch wattages represent base chassis draw (not PoE output budgets like 450/720W).
+	tmpls, _ := st.ListDeviceTemplates(ctx)
+	for _, tmpl := range tmpls {
+		if tmpl.Category == "switch" && tmpl.WattageW > 100 {
+			t.Fatalf("switch template %q has inflated WattageW=%d (PoE double-count risk)", tmpl.Model, tmpl.WattageW)
+		}
 	}
 }

@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -22,7 +24,7 @@ func (s *Server) handleCreateSite(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/racks", "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "create_site", "site", st.Name, "", "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_site", "site", st.Name, "", "ok")
 	redirectWithMsg(w, r, "/racks", "ok", "Site created: "+st.Name)
 }
 
@@ -41,7 +43,8 @@ func (s *Server) handleRacksIndex(w http.ResponseWriter, r *http.Request) {
 	for _, rk := range racks {
 		devs, _ := s.store.ListRackDevices(r.Context(), rk.ID)
 		cables, _ := s.store.ListRackCables(r.Context(), rk.ID)
-		live, _ := s.store.LoadRackLiveState(r.Context(), devs)
+		probesByDev, _ := s.store.ListProbesByRack(r.Context(), rk.ID)
+		live := s.ints.Live().LoadRackLiveState(devs, probesByDev)
 		items = append(items, views.RackCardItem{
 			Rack:    rk,
 			Devices: devs,
@@ -60,22 +63,70 @@ func (s *Server) handleCreateRack(w http.ResponseWriter, r *http.Request) {
 	uHeight, _ := strconv.Atoi(r.FormValue("u_height"))
 	depthMM, _ := strconv.Atoi(r.FormValue("depth_mm"))
 	powerW, _ := strconv.Atoi(r.FormValue("power_budget_w"))
+	weightLimit, _ := strconv.ParseFloat(r.FormValue("weight_limit_kg"), 64)
 
 	rk, err := s.store.CreateRack(r.Context(), store.Rack{
-		SiteID:       siteID,
-		Name:         r.FormValue("name"),
-		Location:     r.FormValue("location"),
-		UHeight:      uHeight,
-		DepthMM:      depthMM,
-		PowerBudgetW: powerW,
-		Numbering:    r.FormValue("numbering"),
+		SiteID:        siteID,
+		Name:          r.FormValue("name"),
+		Location:      r.FormValue("location"),
+		UHeight:       uHeight,
+		DepthMM:       depthMM,
+		PowerBudgetW:  powerW,
+		WeightLimitKG: weightLimit,
+		Numbering:     r.FormValue("numbering"),
+		Notes:         r.FormValue("notes"),
 	})
 	if err != nil {
 		redirectWithMsg(w, r, "/racks", "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "create_rack", "rack", rk.Name, fmt.Sprintf("%dU", rk.UHeight), "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_rack", "rack", rk.Name, fmt.Sprintf("%dU", rk.UHeight), "ok")
 	http.Redirect(w, r, fmt.Sprintf("/racks/%d", rk.ID), http.StatusSeeOther)
+}
+
+func (s *Server) handleUpdateRack(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	rk, err := s.store.GetRack(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	rk.Name = r.FormValue("name")
+	rk.Location = r.FormValue("location")
+	rk.Notes = r.FormValue("notes")
+	if v, err := strconv.Atoi(r.FormValue("u_height")); err == nil && v > 0 {
+		rk.UHeight = v
+	}
+	if v, err := strconv.Atoi(r.FormValue("depth_mm")); err == nil && v > 0 {
+		rk.DepthMM = v
+	}
+	if v, err := strconv.Atoi(r.FormValue("power_budget_w")); err == nil && v >= 0 {
+		rk.PowerBudgetW = v
+	}
+	if v, err := strconv.ParseFloat(r.FormValue("weight_limit_kg"), 64); err == nil && v >= 0 {
+		rk.WeightLimitKG = v
+	}
+	if num := r.FormValue("numbering"); num == "bottom_up" || num == "top_down" {
+		rk.Numbering = num
+	}
+
+	face := normalizeFaceParam(r.FormValue("face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", id, url.QueryEscape(face))
+	if err := s.store.UpdateRack(r.Context(), rk); err != nil {
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_rack", "rack", rk.Name, fmt.Sprintf("%dU %s", rk.UHeight, rk.Numbering), "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", id))
+	redirectWithMsg(w, r, targetURL, "ok", "Rack settings saved")
 }
 
 func (s *Server) handleDeleteRack(w http.ResponseWriter, r *http.Request) {
@@ -89,8 +140,30 @@ func (s *Server) handleDeleteRack(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/racks", "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "delete_rack", "rack", rk.Name, "", "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_rack", "rack", rk.Name, "", "ok")
 	redirectWithMsg(w, r, "/racks", "ok", "Rack deleted")
+}
+
+func (s *Server) isAnyIntegrationWarmingUp(ctx context.Context, devs []store.Device) bool {
+	seen := make(map[int64]bool)
+	for _, d := range devs {
+		if d.IntegrationID == nil {
+			continue
+		}
+		id := *d.IntegrationID
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		snap, ok := s.ints.Live().Snapshot(id)
+		if ok && snap.WarmedUp {
+			continue
+		}
+		if it, err := s.store.GetIntegration(ctx, id); err == nil && it.Enabled {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string, readOnly, compact bool) (views.RackViewData, error) {
@@ -98,9 +171,8 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 	if err != nil {
 		return views.RackViewData{}, err
 	}
-	if face != "rear" && face != "split" {
-		face = "front"
-	}
+	face = normalizeFaceParam(face)
+
 	devs, err := s.store.ListRackDevices(ctx, rackID)
 	if err != nil {
 		return views.RackViewData{}, err
@@ -113,10 +185,8 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 	if err != nil {
 		return views.RackViewData{}, err
 	}
-	live, err := s.store.LoadRackLiveState(ctx, devs)
-	if err != nil {
-		return views.RackViewData{}, err
-	}
+	probesByDev, _ := s.store.ListProbesByRack(ctx, rackID)
+	live := s.ints.Live().LoadRackLiveState(devs, probesByDev)
 
 	var templates []store.DeviceTemplate
 	var ints []store.Integration
@@ -124,7 +194,7 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 	if !readOnly {
 		templates, _ = s.store.ListDeviceTemplates(ctx)
 		ints, _ = s.store.ListIntegrations(ctx)
-		liveDevs, _ = s.store.ListLiveDevices(ctx, 0)
+		liveDevs = s.ints.Live().ListDevices(0)
 	}
 
 	var primaryRows, rearRows []views.RackRow
@@ -148,6 +218,7 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 		Templates:    templates,
 		Integrations: ints,
 		LiveDevices:  liveDevs,
+		WarmingUp:    s.isAnyIntegrationWarmingUp(ctx, devs),
 		ReadOnly:     readOnly,
 		Compact:      compact,
 	}, nil
@@ -185,6 +256,114 @@ func (s *Server) handleRackFragment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, http.StatusOK, views.RackElevationsLiveFragment(data))
+}
+
+type rackTelemetryPayload struct {
+	RackID        int64                    `json:"rack_id"`
+	WarmingUp     bool                     `json:"warming_up"`
+	StaleCount    int                      `json:"stale_count"`
+	OnlineCount   int                      `json:"online_count"`
+	OfflineCount  int                      `json:"offline_count"`
+	LivePoEWatts  float64                  `json:"live_poe_w"`
+	PoEWattsKnown bool                     `json:"poe_w_known"`
+	RatedWatts    int                      `json:"rated_w"`
+	Devices       map[int64]deviceTeleJSON `json:"devices"`
+	Ports         map[int64]portTeleJSON   `json:"ports"`
+}
+
+type deviceTeleJSON struct {
+	State         string  `json:"state"`
+	Stale         bool    `json:"stale"`
+	CPUPct        float64 `json:"cpu_pct"`
+	MemPct        float64 `json:"mem_pct"`
+	PoETotalW     float64 `json:"poe_total_w"`
+	PoEWattsKnown bool    `json:"poe_w_known"`
+	UplinkRx      string  `json:"uplink_rx"`
+	UplinkTx      string  `json:"uplink_tx"`
+	ProbeStatus   string  `json:"probe_status,omitempty"`
+}
+
+type portTeleJSON struct {
+	LEDClass  string              `json:"led_class"`
+	PoEActive bool                `json:"poe_active"`
+	Meta      views.PortHoverMeta `json:"meta"`
+}
+
+// handleRackTelemetryJSON serves a lightweight live delta snapshot so Rack Studio patches
+// LEDs, meters, and hover tooltips in-place without tearing down DOM/zoom/patch state.
+func (s *Server) handleRackTelemetryJSON(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	rk, err := s.store.GetRack(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	devs, err := s.store.ListRackDevices(r.Context(), id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	portsByDev, _ := s.store.ListRackPorts(r.Context(), id)
+	cables, _ := s.store.ListRackCables(r.Context(), id)
+	probesByDev, _ := s.store.ListProbesByRack(r.Context(), id)
+	live := s.ints.Live().LoadRackLiveState(devs, probesByDev)
+	summary := store.SummarizeRack(rk, devs, cables, live.Devices)
+
+	resp := rackTelemetryPayload{
+		RackID:        id,
+		WarmingUp:     s.isAnyIntegrationWarmingUp(r.Context(), devs),
+		StaleCount:    summary.StaleCount,
+		OnlineCount:   summary.OnlineCount,
+		OfflineCount:  summary.OfflineCount,
+		LivePoEWatts:  summary.LivePoEWatts,
+		PoEWattsKnown: summary.PoEWattsKnown,
+		RatedWatts:    summary.RatedWatts,
+		Devices:       make(map[int64]deviceTeleJSON, len(devs)),
+		Ports:         make(map[int64]portTeleJSON),
+	}
+
+	for _, d := range devs {
+		dt := deviceTeleJSON{
+			ProbeStatus: views.ProbeRollupStatus(live.ProbesByDev[d.ID]),
+		}
+		if ld, ok := live.Devices[d.ID]; ok {
+			dt.State = ld.State
+			dt.Stale = ld.Stale
+			dt.CPUPct = ld.CPUPct
+			dt.MemPct = ld.MemPct
+			dt.PoETotalW = ld.PoETotalW
+			dt.PoEWattsKnown = ld.PoEWattsKnown
+			dt.UplinkRx = views.FormatBps(ld.UplinkRxBps)
+			dt.UplinkTx = views.FormatBps(ld.UplinkTxBps)
+		}
+		resp.Devices[d.ID] = dt
+
+		lpMap := live.Ports[d.ID]
+		for _, p := range portsByDev[d.ID] {
+			var lpPtr *store.LivePort
+			if lp, ok := lpMap[p.PortIdx]; ok {
+				cp := lp
+				lpPtr = &cp
+			}
+			resp.Ports[p.ID] = portTeleJSON{
+				LEDClass:  views.PortLEDClass(lpPtr),
+				PoEActive: lpPtr != nil && lpPtr.PoEActive,
+				Meta:      views.BuildPortHoverMeta(d.Name, p, lpPtr),
+			}
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (s *Server) handleSlotPicker(w http.ResponseWriter, r *http.Request) {
@@ -240,16 +419,20 @@ func (s *Server) handleMountTemplate(w http.ResponseWriter, r *http.Request) {
 	if face != "rear" && face != "full" {
 		face = "front"
 	}
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	if r.FormValue("view_face") == "" {
+		viewFace = normalizeFaceParam(face)
+	}
 
 	uPos, _ := strconv.Atoi(r.FormValue("u_position"))
 	if uPos <= 0 {
 		uPos, err = s.store.FindFreeSlot(r.Context(), rackID, tmpl.UHeight, face)
 		if err != nil {
-			if r.Header.Get("Content-Type") == "application/x-www-form-urlencoded" && r.Header.Get("Accept") == "*/*" {
+			if !strings.Contains(r.Header.Get("Accept"), "text/html") {
 				http.Error(w, err.Error(), http.StatusConflict)
 				return
 			}
-			redirectWithMsg(w, r, fmt.Sprintf("/racks/%d?face=%s", rackID, face), "err", err.Error())
+			redirectWithMsg(w, r, fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace)), "err", err.Error())
 			return
 		}
 	}
@@ -276,23 +459,25 @@ func (s *Server) handleMountTemplate(w http.ResponseWriter, r *http.Request) {
 		FaceStyle:    tmpl.FaceStyle,
 	}, tmpl.Ports)
 	if err != nil {
-		if errors.Is(err, store.ErrUCollision) {
-			if r.Header.Get("X-Requested-With") != "" || !strings.Contains(r.Header.Get("Accept"), "text/html") {
-				http.Error(w, err.Error(), http.StatusConflict)
-				return
+		if !strings.Contains(r.Header.Get("Accept"), "text/html") {
+			status := http.StatusBadRequest
+			if errors.Is(err, store.ErrUCollision) {
+				status = http.StatusConflict
 			}
+			http.Error(w, err.Error(), status)
+			return
 		}
-		redirectWithMsg(w, r, fmt.Sprintf("/racks/%d?face=%s", rackID, face), "err", err.Error())
+		redirectWithMsg(w, r, fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace)), "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "mount_device", "device", dev.Name, fmt.Sprintf("U%d (%dU)", dev.UPosition, dev.UHeight), "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "mount_device", "device", dev.Name, fmt.Sprintf("U%d (%dU)", dev.UPosition, dev.UHeight), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
 
 	if !strings.Contains(r.Header.Get("Accept"), "text/html") {
 		w.WriteHeader(http.StatusCreated)
 		return
 	}
-	http.Redirect(w, r, fmt.Sprintf("/racks/%d?face=%s", rackID, face), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace)), http.StatusSeeOther)
 }
 
 func (s *Server) handleMoveDevice(w http.ResponseWriter, r *http.Request) {
@@ -316,7 +501,7 @@ func (s *Server) handleMoveDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	face := r.FormValue("face")
-	if err := s.store.MoveDevice(r.Context(), devID, uPos, face); err != nil {
+	if err := s.store.MoveDeviceInRack(r.Context(), rackID, devID, uPos, face); err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, store.ErrUCollision) {
 			status = http.StatusConflict
@@ -342,7 +527,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev, err := s.store.GetDevice(r.Context(), devID)
-	if err != nil {
+	if err != nil || dev.RackID != rackID {
 		http.NotFound(w, r)
 		return
 	}
@@ -379,13 +564,19 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	if r.FormValue("view_face") == "" && (dev.Face == "rear" || dev.Face == "front") {
+		viewFace = dev.Face
+	}
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+
 	if err := s.store.UpdateDevice(r.Context(), dev); err != nil {
-		redirectWithMsg(w, r, fmt.Sprintf("/racks/%d", rackID), "err", err.Error())
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "update_device", "device", dev.Name, fmt.Sprintf("U%d", dev.UPosition), "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_device", "device", dev.Name, fmt.Sprintf("U%d", dev.UPosition), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	redirectWithMsg(w, r, fmt.Sprintf("/racks/%d", rackID), "ok", "Updated "+dev.Name)
+	redirectWithMsg(w, r, targetURL, "ok", "Updated "+dev.Name)
 }
 
 func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
@@ -399,14 +590,21 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	dev, _ := s.store.GetDevice(r.Context(), devID)
-	if err := s.store.DeleteDevice(r.Context(), devID); err != nil {
-		redirectWithMsg(w, r, fmt.Sprintf("/racks/%d", rackID), "err", err.Error())
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.RackID != rackID {
+		http.NotFound(w, r)
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "delete_device", "device", dev.Name, "", "ok")
+	_ = r.ParseForm()
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+	if err := s.store.DeleteDeviceInRack(r.Context(), rackID, devID); err != nil {
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_device", "device", dev.Name, "", "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	redirectWithMsg(w, r, fmt.Sprintf("/racks/%d", rackID), "ok", "Removed "+dev.Name)
+	redirectWithMsg(w, r, targetURL, "ok", "Removed "+dev.Name)
 }
 
 func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMsg, actionErr string) (views.DeviceInspectorData, error) {
@@ -419,8 +617,9 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		return views.DeviceInspectorData{}, err
 	}
 	ports, _ := s.store.ListDevicePorts(ctx, dev.ID)
-	liveState, _ := s.store.LoadRackLiveState(ctx, []store.Device{dev})
-	liveDevs, _ := s.store.ListLiveDevices(ctx, 0)
+	probesByDev, _ := s.store.ListProbesByRack(ctx, dev.RackID)
+	liveState := s.ints.Live().LoadRackLiveState([]store.Device{dev}, probesByDev)
+	liveDevs := s.ints.Live().ListDevices(0)
 	ints, _ := s.store.ListIntegrations(ctx)
 
 	var ldPtr *store.LiveDevice
@@ -442,22 +641,29 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		LivePorts:    liveState.Ports[dev.ID],
 		Guests:       liveState.Guests[dev.ID],
 		Pools:        liveState.Pools[dev.ID],
+		Probes:       liveState.ProbesByDev[dev.ID],
 		Integrations: ints,
 		LiveDevices:  liveDevs,
 		Integration:  intPtr,
+		WarmingUp:    s.isAnyIntegrationWarmingUp(ctx, []store.Device{dev}),
 		ActionResult: actionMsg,
 		ActionError:  actionErr,
 	}, nil
 }
 
 func (s *Server) handleDeviceInspector(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	devID, err := parseID(r.PathValue("devId"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	data, err := s.buildDeviceInspector(r.Context(), devID, "", "")
-	if err != nil {
+	if err != nil || data.Device.RackID != rackID {
 		http.NotFound(w, r)
 		return
 	}
@@ -493,7 +699,7 @@ func (s *Server) buildPortInspector(ctx context.Context, devID, portID int64) (v
 	var lpPtr *store.LivePort
 	canCycle := false
 	if dev.IntegrationID != nil && dev.ExternalID != "" {
-		if lpMap, err := s.store.ListLivePortsForDevice(ctx, *dev.IntegrationID, dev.ExternalID); err == nil {
+		if lpMap := s.ints.Live().ListPortsForDevice(*dev.IntegrationID, dev.ExternalID); lpMap != nil {
 			if lp, ok := lpMap[target.PortIdx]; ok {
 				lpPtr = &lp
 				if lp.PoEEnabled || lp.PoEActive {
@@ -523,6 +729,11 @@ func (s *Server) buildPortInspector(ctx context.Context, devID, portID int64) (v
 }
 
 func (s *Server) handlePortInspector(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	devID, err := parseID(r.PathValue("devId"))
 	if err != nil {
 		http.NotFound(w, r)
@@ -534,7 +745,7 @@ func (s *Server) handlePortInspector(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data, err := s.buildPortInspector(r.Context(), devID, portID)
-	if err != nil {
+	if err != nil || data.Device.RackID != rackID {
 		http.NotFound(w, r)
 		return
 	}
@@ -565,10 +776,14 @@ func (s *Server) handleCreateCable(w http.ResponseWriter, r *http.Request) {
 		Label:     r.FormValue("label"),
 	})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		status := http.StatusBadRequest
+		if errors.Is(err, store.ErrPortOccupied) {
+			status = http.StatusConflict
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "create_cable", "rack", strconv.FormatInt(rackID, 10), r.FormValue("label"), "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_cable", "rack", strconv.FormatInt(rackID, 10), r.FormValue("label"), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
 	w.WriteHeader(http.StatusCreated)
 }
@@ -584,7 +799,166 @@ func (s *Server) handleDeleteCable(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_ = s.store.DeleteCable(r.Context(), cableID)
+	if err := s.store.DeleteCableInRack(r.Context(), rackID, cableID); err != nil {
+		redirectWithMsg(w, r, fmt.Sprintf("/racks/%d", rackID), "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_cable", "rack", strconv.FormatInt(rackID, 10), fmt.Sprintf("cable:%d", cableID), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
 	http.Redirect(w, r, fmt.Sprintf("/racks/%d", rackID), http.StatusSeeOther)
+}
+
+// --- Custom Hardware Template Builder (P06) ---
+
+func (s *Server) handleTemplatesPage(w http.ResponseWriter, r *http.Request) {
+	templates, err := s.store.ListDeviceTemplates(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, http.StatusOK, views.TemplatesPage(s.pageMeta(r, "Hardware Templates", "racks"), templates))
+}
+
+func buildTemplatePortsFromForm(r *http.Request) []store.TemplatePort {
+	rj45Count, _ := strconv.Atoi(r.FormValue("rj45_count"))
+	rj45PoE := r.FormValue("rj45_poe") == "1"
+	sfpCount, _ := strconv.Atoi(r.FormValue("sfp_count"))
+	sfpKind := r.FormValue("sfp_kind")
+	if sfpKind != "sfp" && sfpKind != "sfp_plus" && sfpKind != "sfp28" && sfpKind != "qsfp" {
+		sfpKind = "sfp_plus"
+	}
+	keystoneCount, _ := strconv.Atoi(r.FormValue("keystone_count"))
+	powerCount, _ := strconv.Atoi(r.FormValue("power_count"))
+	ipmi := r.FormValue("has_ipmi") == "1"
+
+	var ports []store.TemplatePort
+	idx := 1
+	for i := 1; i <= min(96, max(0, rj45Count)); i++ {
+		ports = append(ports, store.TemplatePort{Idx: idx, Name: fmt.Sprintf("Port %d", i), Kind: "rj45", PoE: rj45PoE})
+		idx++
+	}
+	for i := 1; i <= min(64, max(0, sfpCount)); i++ {
+		label := "SFP+"
+		switch sfpKind {
+		case "sfp":
+			label = "SFP"
+		case "sfp28":
+			label = "SFP28"
+		case "qsfp":
+			label = "QSFP"
+		}
+		ports = append(ports, store.TemplatePort{Idx: idx, Name: fmt.Sprintf("%s %d", label, i), Kind: sfpKind})
+		idx++
+	}
+	for i := 1; i <= min(96, max(0, keystoneCount)); i++ {
+		ports = append(ports, store.TemplatePort{Idx: idx, Name: fmt.Sprintf("K%02d", i), Kind: "keystone"})
+		idx++
+	}
+	for i := 1; i <= min(48, max(0, powerCount)); i++ {
+		ports = append(ports, store.TemplatePort{Idx: idx, Name: fmt.Sprintf("Outlet %d", i), Kind: "power"})
+		idx++
+	}
+	if ipmi {
+		ports = append(ports, store.TemplatePort{Idx: idx, Name: "IPMI / BMC", Kind: "rj45"})
+	}
+	return ports
+}
+
+func (s *Server) handleCreateTemplate(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	uHeight, _ := strconv.Atoi(r.FormValue("u_height"))
+	depthMM, _ := strconv.Atoi(r.FormValue("depth_mm"))
+	weightKG, _ := strconv.ParseFloat(r.FormValue("weight_kg"), 64)
+	wattageW, _ := strconv.Atoi(r.FormValue("wattage_w"))
+
+	t, err := s.store.CreateDeviceTemplate(r.Context(), store.DeviceTemplate{
+		Manufacturer: r.FormValue("manufacturer"),
+		Model:        r.FormValue("model"),
+		Category:     r.FormValue("category"),
+		UHeight:      uHeight,
+		DepthMM:      depthMM,
+		WeightKG:     weightKG,
+		WattageW:     wattageW,
+		FaceStyle:    r.FormValue("face_style"),
+		Ports:        buildTemplatePortsFromForm(r),
+	})
+	if err != nil {
+		redirectWithMsg(w, r, "/templates", "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_template", "template", t.Model, fmt.Sprintf("%dU, %d ports", t.UHeight, len(t.Ports)), "ok")
+	redirectWithMsg(w, r, "/templates", "ok", "Template created: "+t.Model)
+}
+
+func (s *Server) handleUpdateTemplate(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	existing, err := s.store.GetDeviceTemplate(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	existing.Manufacturer = r.FormValue("manufacturer")
+	existing.Model = r.FormValue("model")
+	if cat := r.FormValue("category"); cat != "" {
+		existing.Category = cat
+	}
+	if fs := r.FormValue("face_style"); fs != "" {
+		existing.FaceStyle = fs
+	}
+	if v, err := strconv.Atoi(r.FormValue("u_height")); err == nil && v > 0 {
+		existing.UHeight = v
+	}
+	if v, err := strconv.Atoi(r.FormValue("depth_mm")); err == nil && v >= 0 {
+		existing.DepthMM = v
+	}
+	if v, err := strconv.ParseFloat(r.FormValue("weight_kg"), 64); err == nil && v >= 0 {
+		existing.WeightKG = v
+	}
+	if v, err := strconv.Atoi(r.FormValue("wattage_w")); err == nil && v >= 0 {
+		existing.WattageW = v
+	}
+	if r.FormValue("rebuild_ports") == "1" {
+		existing.Ports = buildTemplatePortsFromForm(r)
+	}
+	if err := s.store.UpdateDeviceTemplate(r.Context(), existing); err != nil {
+		redirectWithMsg(w, r, "/templates", "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_template", "template", existing.Model, "", "ok")
+	redirectWithMsg(w, r, "/templates", "ok", "Updated template "+existing.Model)
+}
+
+func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	tmpl, _ := s.store.GetDeviceTemplate(r.Context(), id)
+	if err := s.store.DeleteDeviceTemplate(r.Context(), id); err != nil {
+		redirectWithMsg(w, r, "/templates", "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_template", "template", tmpl.Model, "", "ok")
+	redirectWithMsg(w, r, "/templates", "ok", "Template deleted")
+}
+
+func normalizeFaceParam(face string) string {
+	switch face {
+	case "rear", "split":
+		return face
+	default:
+		return "front"
+	}
 }

@@ -3,7 +3,9 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/grunclepug/backplane/internal/store"
 	"github.com/grunclepug/backplane/internal/views"
@@ -17,12 +19,29 @@ func (s *Server) handleIntegrationsPage(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	liveDevs, _ := s.store.ListLiveDevices(r.Context(), 0)
-	clients, _ := s.store.ListLiveClients(r.Context())
+	liveDevs := s.ints.Live().ListDevices(0)
+	clients := s.ints.Live().ListClients()
+	snaps := s.ints.Live().AllSnapshots()
+
+	statuses := make(map[int64]views.IntegrationStatusView, len(snaps))
+	for id, snap := range snaps {
+		st := views.IntegrationStatusView{
+			WarmedUp:      snap.WarmedUp,
+			LastError:     snap.LastError,
+			PartialErrors: snap.PartialErrors,
+			Capabilities:  snap.Capabilities,
+			DeviceCount:   len(snap.Devices),
+		}
+		if !snap.LastSuccessAt.IsZero() {
+			t := snap.LastSuccessAt
+			st.LastSuccessAt = &t
+		}
+		statuses[id] = st
+	}
 
 	s.render(w, r, http.StatusOK, views.IntegrationsPage(
 		s.pageMeta(r, "Integrations", "integrations"),
-		sites, racks, ints, liveDevs, clients,
+		sites, racks, ints, liveDevs, clients, statuses,
 	))
 }
 
@@ -42,6 +61,8 @@ func (s *Server) handleCreateIntegration(w http.ResponseWriter, r *http.Request)
 		SiteRef:         r.FormValue("site_ref"),
 		Username:        r.FormValue("username"),
 		APIKey:          r.FormValue("api_key"),
+		LocalUsername:   r.FormValue("local_username"),
+		LocalPassword:   r.FormValue("local_password"),
 		InsecureTLS:     r.FormValue("insecure_tls") == "1",
 		Enabled:         true,
 		PollIntervalSec: pollSec,
@@ -50,18 +71,92 @@ func (s *Server) handleCreateIntegration(w http.ResponseWriter, r *http.Request)
 		redirectWithMsg(w, r, "/integrations", "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "create_integration", it.Kind, it.Name, it.BaseURL, "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_integration", it.Kind, it.Name, it.BaseURL, "ok")
 
-	if err := s.ints.SyncOne(r.Context(), it); err != nil {
-		redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("Saved %s, initial sync failed: %v", it.Name, err))
+	syncErr := s.ints.SyncOne(r.Context(), it)
+	s.ints.ReloadIntegration(r.Context(), it.ID)
+	if syncErr != nil {
+		redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("Saved %s, initial sync failed: %v", it.Name, syncErr))
 		return
 	}
 	redirectWithMsg(w, r, "/integrations", "ok", "Connected and synced "+it.Name)
 }
 
+func (s *Server) handleUpdateIntegration(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	existing, err := s.store.GetIntegration(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	siteID, _ := strconv.ParseInt(r.FormValue("site_id"), 10, 64)
+	if siteID <= 0 {
+		siteID = existing.SiteID
+	}
+	pollSec, _ := strconv.Atoi(r.FormValue("poll_interval_sec"))
+	if pollSec < 5 {
+		pollSec = existing.PollIntervalSec
+	}
+
+	err = s.store.UpdateIntegration(r.Context(), store.Integration{
+		ID:              id,
+		SiteID:          siteID,
+		Name:            r.FormValue("name"),
+		Kind:            existing.Kind,
+		BaseURL:         r.FormValue("base_url"),
+		SiteRef:         r.FormValue("site_ref"),
+		Username:        r.FormValue("username"),
+		APIKey:          r.FormValue("api_key"),
+		LocalUsername:   r.FormValue("local_username"),
+		LocalPassword:   r.FormValue("local_password"),
+		InsecureTLS:     r.FormValue("insecure_tls") == "1",
+		Enabled:         r.FormValue("enabled") == "1",
+		PollIntervalSec: pollSec,
+	})
+	if err != nil {
+		redirectWithMsg(w, r, "/integrations", "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_integration", existing.Kind, r.FormValue("name"), r.FormValue("base_url"), "ok")
+	s.ints.ReloadIntegration(r.Context(), id)
+	redirectWithMsg(w, r, "/integrations", "ok", "Updated integration "+r.FormValue("name"))
+}
+
+func (s *Server) handleTestIntegration(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	it, err := s.store.GetIntegration(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	snap, err := s.ints.TestConnection(r.Context(), it)
+	if err != nil {
+		redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("Test failed for %s: %v", it.Name, err))
+		return
+	}
+	msg := fmt.Sprintf("Connection OK for %s (%d devices, %d ports, %d guests, %d pools)",
+		it.Name, len(snap.Devices), len(snap.Ports), len(snap.Guests), len(snap.Pools))
+	if len(snap.PartialErrors) > 0 {
+		msg += fmt.Sprintf(" — %d partial warning(s): %s", len(snap.PartialErrors), snap.PartialErrors[0])
+	}
+	redirectWithMsg(w, r, "/integrations", "ok", msg)
+}
+
 func (s *Server) handleSyncAllIntegrations(w http.ResponseWriter, r *http.Request) {
-	s.ints.SyncAll(r.Context(), true)
-	redirectWithMsg(w, r, "/integrations", "ok", "Synced all enabled integrations")
+	s.ints.SyncAllNow()
+	redirectWithMsg(w, r, "/integrations", "ok", "Queued sync for all enabled integrations")
 }
 
 func (s *Server) handleSyncOneIntegration(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +188,8 @@ func (s *Server) handleDeleteIntegration(w http.ResponseWriter, r *http.Request)
 		redirectWithMsg(w, r, "/integrations", "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "delete_integration", it.Kind, it.Name, "", "ok")
+	s.ints.ReloadIntegration(r.Context(), id)
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_integration", it.Kind, it.Name, "", "ok")
 	redirectWithMsg(w, r, "/integrations", "ok", "Deleted "+it.Name)
 }
 
@@ -106,11 +202,7 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 	rackID, _ := strconv.ParseInt(r.FormValue("rack_id"), 10, 64)
 	extID := r.FormValue("external_id")
 
-	liveDevs, err := s.store.ListLiveDevices(r.Context(), intID)
-	if err != nil {
-		redirectWithMsg(w, r, "/integrations", "err", err.Error())
-		return
-	}
+	liveDevs := s.ints.Live().ListDevices(intID)
 	var target *store.LiveDevice
 	for i := range liveDevs {
 		if liveDevs[i].ExternalID == extID {
@@ -119,26 +211,11 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if target == nil {
-		redirectWithMsg(w, r, "/integrations", "err", "live device not found")
+		redirectWithMsg(w, r, "/integrations", "err", "live device not found (sync integration first)")
 		return
 	}
 
-	uHeight := 1
-	category := "switch"
-	faceStyle := "unifi_silver"
-	mfr := "Ubiquiti"
-	switch target.Kind {
-	case "proxmox_node":
-		uHeight = 2
-		category = "server"
-		faceStyle = "server_dark"
-		mfr = "Proxmox"
-	case "truenas_host":
-		uHeight = 4
-		category = "nas"
-		faceStyle = "server_dark"
-		mfr = "TrueNAS"
-	}
+	uHeight, category, faceStyle, mfr := inferMountedDeviceDefaults(*target)
 
 	uPos, err := s.store.FindFreeSlot(r.Context(), rackID, uHeight, "front")
 	if err != nil {
@@ -147,20 +224,21 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var ports []store.TemplatePort
-	if livePorts, err := s.store.ListLivePortsForDevice(r.Context(), intID, extID); err == nil {
-		for i := 1; i <= len(livePorts); i++ {
-			if lp, ok := livePorts[i]; ok {
-				kind := "rj45"
-				if lp.Connector == "SFP+" || lp.Connector == "SFP" {
-					kind = "sfp_plus"
-				}
-				ports = append(ports, store.TemplatePort{
-					Idx:  lp.PortIdx,
-					Name: lp.Name,
-					Kind: kind,
-					PoE:  lp.PoEEnabled,
-				})
-			}
+	if livePorts := s.ints.Live().ListPortsForDevice(intID, extID); len(livePorts) > 0 {
+		// Sort port indices so non-contiguous UniFi port numbers are never skipped.
+		indices := make([]int, 0, len(livePorts))
+		for idx := range livePorts {
+			indices = append(indices, idx)
+		}
+		slices.Sort(indices)
+		for _, idx := range indices {
+			lp := livePorts[idx]
+			ports = append(ports, store.TemplatePort{
+				Idx:  lp.PortIdx,
+				Name: lp.Name,
+				Kind: connectorToTemplatePortKind(lp.Connector),
+				PoE:  lp.PoEEnabled || lp.PoEActive,
+			})
 		}
 	}
 
@@ -183,6 +261,43 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/integrations", "err", err.Error())
 		return
 	}
-	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "mount_live_device", "device", dev.Name, fmt.Sprintf("rack:%d U%d", rackID, uPos), "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "mount_live_device", "device", dev.Name, fmt.Sprintf("rack:%d U%d", rackID, uPos), "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
 	http.Redirect(w, r, fmt.Sprintf("/racks/%d", rackID), http.StatusSeeOther)
+}
+
+func inferMountedDeviceDefaults(ld store.LiveDevice) (uHeight int, category, faceStyle, mfr string) {
+	switch ld.Kind {
+	case "proxmox_node":
+		return 2, "server", "server_dark", "Proxmox"
+	case "truenas_host":
+		return 4, "nas", "server_dark", "TrueNAS"
+	default:
+		modelUpper := strings.ToUpper(ld.Model)
+		switch {
+		case strings.Contains(modelUpper, "UDM"), strings.Contains(modelUpper, "UXG"), strings.Contains(modelUpper, "USG"), strings.Contains(modelUpper, "UCG"), strings.Contains(modelUpper, "GATEWAY"):
+			return 1, "gateway", "unifi_silver", "Ubiquiti"
+		case strings.Contains(modelUpper, "U6"), strings.Contains(modelUpper, "U7"), strings.Contains(modelUpper, "UAP"), strings.Contains(modelUpper, "ACCESS POINT"):
+			return 1, "ap", "unifi_silver", "Ubiquiti"
+		case strings.Contains(modelUpper, "PDU"):
+			return 2, "pdu", "pdu", "Ubiquiti"
+		default:
+			return 1, "switch", "unifi_silver", "Ubiquiti"
+		}
+	}
+}
+
+func connectorToTemplatePortKind(connector string) string {
+	switch strings.ToUpper(strings.TrimSpace(connector)) {
+	case "SFPPLUS", "SFP+", "SFP_PLUS":
+		return "sfp_plus"
+	case "SFP28":
+		return "sfp28"
+	case "QSFP", "QSFP28", "QSFPPLUS", "QSFP+":
+		return "qsfp"
+	case "SFP":
+		return "sfp"
+	default:
+		return "rj45"
+	}
 }

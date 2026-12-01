@@ -43,6 +43,16 @@
     pendingConfirm = null;
   }
 
+  function isHTMXForm(el) {
+    return (
+      el.hasAttribute("hx-post") ||
+      el.hasAttribute("hx-put") ||
+      el.hasAttribute("hx-patch") ||
+      el.hasAttribute("hx-delete") ||
+      el.hasAttribute("hx-get")
+    );
+  }
+
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-confirm-cancel]") || e.target.id === "bp-confirm-modal") {
       closeConfirmModal();
@@ -56,9 +66,10 @@
     }
   });
 
+  // Native non-HTMX form confirmation (skip HTMX forms so htmx:confirm handles them once).
   document.addEventListener("submit", (e) => {
     const form = e.target.closest("form[data-confirm]");
-    if (!form) return;
+    if (!form || isHTMXForm(form)) return;
     if (form.dataset.confirmed === "1") {
       delete form.dataset.confirmed;
       return;
@@ -79,35 +90,80 @@
     });
   });
 
-  // --- Copy to Clipboard ---
+  let lastPortClickTs = 0;
+
+  // Prevent device inspector HTMX request when clicking a nested port button or while in Patch Mode.
+  document.addEventListener("htmx:beforeRequest", (e) => {
+    const elt = e.target;
+    if (!elt || !elt.closest) return;
+    if (patchState.active && (elt.matches("[data-port-id]") || elt.classList.contains("rack-device-unit"))) {
+      e.preventDefault();
+      return;
+    }
+    if (elt.classList.contains("rack-device-unit")) {
+      const origTarget = e.detail?.triggeringEvent?.target || e.detail?.requestConfig?.triggeringEvent?.target;
+      if (
+        (origTarget && origTarget.closest && origTarget.closest("[data-port-id]")) ||
+        performance.now() - lastPortClickTs < 250
+      ) {
+        e.preventDefault();
+      }
+    }
+  });
+
+  // --- Delegated Auto-Submit & Copy & Next-Free-IP ---
+  document.addEventListener("change", (e) => {
+    const auto = e.target.closest("[data-auto-submit]");
+    if (auto && auto.form) {
+      auto.form.requestSubmit();
+      return;
+    }
+    if (e.target.id === "widget-kind-select") {
+      syncWidgetFormFields();
+    }
+  });
+
   document.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-copy-text]");
-    if (!btn) return;
-    const raw = btn.dataset.copyText;
-    const text = raw.startsWith("/") ? window.location.origin + raw : raw;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(
-        () => showToast("Copied link to clipboard", false),
-        () => showToast("Copy failed", true)
-      );
-    } else {
-      showToast(text, false);
+    const copyBtn = e.target.closest("[data-copy-text]");
+    if (copyBtn) {
+      const raw = copyBtn.dataset.copyText;
+      const text = raw.startsWith("/") ? window.location.origin + raw : raw;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(
+          () => showToast("Copied link to clipboard", false),
+          () => showToast("Copy failed", true)
+        );
+      } else {
+        showToast(text, false);
+      }
+      return;
+    }
+
+    const nextIPBtn = e.target.closest("[data-next-free-ip]");
+    if (nextIPBtn) {
+      const url = nextIPBtn.dataset.nextFreeIp;
+      fetch(url, { headers: { Accept: "application/json" } })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(await res.text());
+          return res.json();
+        })
+        .then((data) => {
+          const input = document.getElementById("ipam-new-ip");
+          if (input && data.ip) {
+            input.value = data.ip;
+            input.focus();
+            showToast(`Next available IP: ${data.ip}`, false);
+          }
+        })
+        .catch((err) => showToast(err.message || "No free IP found", true));
     }
   });
 
   // --- Floating Live Port Hover Card ---
   let activeHoverPort = null;
+  let lastPointerEvt = null;
 
-  function showPortCard(portEl, evt) {
-    const card = document.getElementById("bp-port-tooltip");
-    if (!card || !portEl.dataset.portMeta) return;
-    let info;
-    try {
-      info = JSON.parse(portEl.dataset.portMeta);
-    } catch {
-      return;
-    }
-
+  function renderPortCardHTML(info) {
     const stateColor = info.up
       ? info.speed >= 2500
         ? "text-fast"
@@ -125,10 +181,18 @@
          <span class="text-mute">Connector</span><span class="text-right text-ink">${escapeHTML(info.kind || "RJ45")}</span>`,
     ];
 
-    if (info.poe_w > 0) {
-      lines.push(
-        `<span class="text-mute">PoE draw</span><span class="text-right text-warn">${info.poe_w.toFixed(1)} W ${escapeHTML(info.poe_std || "")}</span>`
-      );
+    if (info.vlan) {
+      lines.push(`<span class="text-mute">VLAN</span><span class="text-right text-ink">${escapeHTML(info.vlan)}</span>`);
+    }
+
+    if (info.poe_active) {
+      if (info.poe_w_known) {
+        lines.push(
+          `<span class="text-mute">PoE draw</span><span class="text-right text-warn">${Number(info.poe_w).toFixed(1)} W ${escapeHTML(info.poe_std || "")}</span>`
+        );
+      } else {
+        lines.push(`<span class="text-mute">PoE</span><span class="text-right text-warn">Active (watts n/a)</span>`);
+      }
     } else if (info.poe_enabled) {
       lines.push(`<span class="text-mute">PoE</span><span class="text-right text-mute">Ready</span>`);
     }
@@ -140,7 +204,15 @@
     }
     lines.push(`</div>`);
 
-    if (info.client) {
+    if (Array.isArray(info.clients) && info.clients.length > 1) {
+      const items = info.clients.slice(0, 4).map((c) => `<div class="truncate text-ink">${escapeHTML(c)}</div>`).join("");
+      const extra = info.clients.length > 4 ? `<div class="text-mute">+${info.clients.length - 4} more</div>` : "";
+      lines.push(
+        `<div class="mt-2 border-t border-line pt-1.5 text-[11px] font-mono">
+           <div class="font-sans text-mute mb-0.5">${info.clients.length} clients</div>${items}${extra}
+         </div>`
+      );
+    } else if (info.client) {
       lines.push(
         `<div class="mt-2 border-t border-line pt-1.5 text-[11px]">
            <div class="text-ink font-medium">${escapeHTML(info.client)}</div>
@@ -149,9 +221,21 @@
       );
     }
 
-    card.innerHTML = lines.join("");
+    return lines.join("");
+  }
+
+  function showPortCard(portEl, evt) {
+    const card = document.getElementById("bp-port-tooltip");
+    if (!card || !portEl.dataset.portMeta) return;
+    let info;
+    try {
+      info = JSON.parse(portEl.dataset.portMeta);
+    } catch {
+      return;
+    }
+    card.innerHTML = renderPortCardHTML(info);
     card.hidden = false;
-    positionPortCard(card, evt);
+    if (evt) positionPortCard(card, evt);
   }
 
   function positionPortCard(card, evt) {
@@ -185,6 +269,7 @@
     const portEl = e.target.closest("[data-port-meta]");
     if (portEl) {
       activeHoverPort = portEl;
+      lastPointerEvt = e;
       showPortCard(portEl, e);
       return;
     }
@@ -197,6 +282,7 @@
   });
 
   document.addEventListener("mousemove", (e) => {
+    lastPointerEvt = e;
     if (activeHoverPort) {
       const card = document.getElementById("bp-port-tooltip");
       if (card && !card.hidden) positionPortCard(card, e);
@@ -223,9 +309,7 @@
 
   function drawRackCables(root) {
     const scope = root || document;
-    const canvases = scope.querySelectorAll
-      ? scope.querySelectorAll("[data-rack-canvas]")
-      : [];
+    const canvases = scope.querySelectorAll ? scope.querySelectorAll("[data-rack-canvas]") : [];
 
     canvases.forEach((canvas) => {
       const svg = canvas.querySelector("[data-cable-svg]");
@@ -243,9 +327,12 @@
       const sRect = svg.getBoundingClientRect();
       if (sRect.width === 0 || sRect.height === 0) return;
 
-      svg.setAttribute("width", String(sRect.width));
-      svg.setAttribute("height", String(sRect.height));
-      svg.setAttribute("viewBox", `0 0 ${sRect.width} ${sRect.height}`);
+      const localW = svg.clientWidth || sRect.width;
+      const localH = svg.clientHeight || sRect.height;
+      const scaleX = sRect.width / localW || 1;
+      const scaleY = sRect.height / localH || 1;
+
+      svg.setAttribute("viewBox", `0 0 ${localW} ${localH}`);
       svg.innerHTML = "";
 
       const portEls = new Map();
@@ -261,10 +348,10 @@
 
         const rA = elA.getBoundingClientRect();
         const rB = elB.getBoundingClientRect();
-        const x1 = rA.left - sRect.left + rA.width / 2;
-        const y1 = rA.top - sRect.top + rA.height / 2;
-        const x2 = rB.left - sRect.left + rB.width / 2;
-        const y2 = rB.top - sRect.top + rB.height / 2;
+        const x1 = (rA.left - sRect.left + rA.width / 2) / scaleX;
+        const y1 = (rA.top - sRect.top + rA.height / 2) / scaleY;
+        const x2 = (rB.left - sRect.left + rB.width / 2) / scaleX;
+        const y2 = (rB.top - sRect.top + rB.height / 2) / scaleY;
 
         const dy = Math.abs(y2 - y1);
         const side = idx % 2 === 0 ? -1 : 1;
@@ -274,7 +361,6 @@
         const cx2 = x2 + side * bow;
         const cy2 = y2 - (y2 - y1) * 0.28;
 
-        // Subtle dark casing behind each cable so crossings stay legible over aluminum & dark steel.
         const casing = document.createElementNS(ns, "path");
         casing.setAttribute("d", `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`);
         casing.setAttribute("stroke", "rgba(7, 9, 12, 0.72)");
@@ -300,7 +386,6 @@
         path.addEventListener("mouseleave", () => highlightCable(canvas, String(c.id), false));
         svg.appendChild(path);
 
-        // Endpoint plug caps
         for (const [cx, cy] of [[x1, y1], [x2, y2]]) {
           const dot = document.createElementNS(ns, "circle");
           dot.setAttribute("cx", String(cx));
@@ -326,11 +411,15 @@
     if (!svg) return;
     svg.style.display = "block";
     const sRect = svg.getBoundingClientRect();
+    const localW = svg.clientWidth || sRect.width;
+    const localH = svg.clientHeight || sRect.height;
+    const scaleX = sRect.width / localW || 1;
+    const scaleY = sRect.height / localH || 1;
     const rA = portAEl.getBoundingClientRect();
-    const x1 = rA.left - sRect.left + rA.width / 2;
-    const y1 = rA.top - sRect.top + rA.height / 2;
-    const x2 = evt.clientX - sRect.left;
-    const y2 = evt.clientY - sRect.top;
+    const x1 = (rA.left - sRect.left + rA.width / 2) / scaleX;
+    const y1 = (rA.top - sRect.top + rA.height / 2) / scaleY;
+    const x2 = (evt.clientX - sRect.left) / scaleX;
+    const y2 = (evt.clientY - sRect.top) / scaleY;
 
     let livePath = svg.querySelector("[data-live-rubber-band]");
     if (!livePath) {
@@ -398,78 +487,26 @@
   function refreshRackElevations(rackId) {
     const el = document.getElementById("rack-elevations-live");
     if (el && window.htmx) {
-      const url = el.getAttribute("hx-get") || `/racks/${rackId}/fragment`;
-      window.htmx.ajax("GET", url, { target: "#rack-elevations-live", swap: "innerHTML" });
+      const url = el.dataset.fragmentUrl || `/racks/${rackId}/fragment`;
+      const p = window.htmx.ajax("GET", url, { target: "#rack-elevations-live", swap: "innerHTML" });
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          restoreSavedZoom();
+          drawRackCables(document);
+        });
+      }
     } else {
       window.location.reload();
     }
   }
 
-  // --- Selection, Patching, Cables, Zoom & Palette Filter Clicks ---
-  document.addEventListener("click", (e) => {
-    const toggleCablesBtn = e.target.closest("[data-toggle-cables]");
-    if (toggleCablesBtn) {
-      cablesVisible = !cablesVisible;
-      toggleCablesBtn.classList.toggle("text-ink", cablesVisible);
-      toggleCablesBtn.classList.toggle("text-mute", !cablesVisible);
-      toggleCablesBtn.setAttribute("aria-pressed", String(cablesVisible));
-      drawRackCables(document);
-      return;
-    }
+  // --- Capture-phase Port Click Handler (works cleanly with HTMX & strict CSP) ---
+  document.addEventListener(
+    "click",
+    (e) => {
+      const portBtn = e.target.closest("[data-port-id]");
+      if (!portBtn) return;
 
-    const togglePatchBtn = e.target.closest("[data-toggle-patch-mode]");
-    if (togglePatchBtn) {
-      setPatchMode(!patchState.active);
-      return;
-    }
-
-    const cancelPatchBtn = e.target.closest("[data-cancel-patch]");
-    if (cancelPatchBtn) {
-      setPatchMode(false);
-      return;
-    }
-
-    // Color swatch buttons in patch toolbar
-    const colorSwatch = e.target.closest("[data-patch-color]");
-    if (colorSwatch) {
-      const hidden = document.getElementById("patch-cable-color");
-      if (hidden) hidden.value = colorSwatch.dataset.patchColor;
-      document.querySelectorAll("[data-patch-color]").forEach((s) => {
-        s.classList.toggle("ring-2", s === colorSwatch);
-        s.classList.toggle("ring-white", s === colorSwatch);
-      });
-      return;
-    }
-
-    // Zoom controls
-    const zoomBtn = e.target.closest("[data-rack-zoom]");
-    if (zoomBtn) {
-      const scale = zoomBtn.dataset.rackZoom;
-      applyZoom(scale);
-      return;
-    }
-
-    // Palette category filters
-    const filterBtn = e.target.closest("[data-palette-filter]");
-    if (filterBtn) {
-      const cat = filterBtn.dataset.paletteFilter;
-      document.querySelectorAll("[data-palette-filter]").forEach((b) => {
-        const active = b === filterBtn;
-        b.classList.toggle("bg-raised", active);
-        b.classList.toggle("text-ink", active);
-        b.classList.toggle("text-mute", !active);
-      });
-      const container = document.getElementById("hardware-palette");
-      if (container) {
-        container.dataset.activeCategory = cat;
-        filterHardwarePalette();
-      }
-      return;
-    }
-
-    // Port clicks (either Patch Mode or Inspector selection)
-    const portBtn = e.target.closest("[data-port-id]");
-    if (portBtn) {
       if (patchState.active) {
         e.preventDefault();
         e.stopPropagation();
@@ -494,6 +531,7 @@
           return;
         }
 
+        const startLabel = patchState.portALabel;
         const color = document.getElementById("patch-cable-color")?.value || "#2f7cf6";
         const cableType = document.getElementById("patch-cable-type")?.value || "cat6";
         const body = new URLSearchParams({
@@ -501,7 +539,7 @@
           port_b_id: pid,
           cable_type: cableType,
           color,
-          label: `${patchState.portALabel} to ${label}`,
+          label: `${startLabel} to ${label}`,
         });
 
         fetch(`/racks/${rackId}/cables`, {
@@ -509,9 +547,9 @@
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body,
         })
-          .then((res) => {
-            if (!res.ok) throw new Error("Could not patch cable");
-            showToast(`Patched ${patchState.portALabel} to ${label}`, false);
+          .then(async (res) => {
+            if (!res.ok) throw new Error((await res.text()) || "Could not patch cable");
+            showToast(`Patched ${startLabel} to ${label}`, false);
             setPatchMode(true);
             refreshRackElevations(rackId);
           })
@@ -519,17 +557,76 @@
         return;
       }
 
-      // Normal inspection click: mark selected port
+      // Normal inspection click: mark selected port and block bubbling device-level HTMX trigger.
+      lastPortClickTs = performance.now();
       document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
         el.classList.remove("port-selected", "device-selected");
       });
       portBtn.classList.add("port-selected");
+    },
+    true
+  );
+
+  // --- Selection, Cables, Zoom & Palette Filter Clicks ---
+  document.addEventListener("click", (e) => {
+    const toggleCablesBtn = e.target.closest("[data-toggle-cables]");
+    if (toggleCablesBtn) {
+      cablesVisible = !cablesVisible;
+      toggleCablesBtn.classList.toggle("text-ink", cablesVisible);
+      toggleCablesBtn.classList.toggle("text-mute", !cablesVisible);
+      toggleCablesBtn.setAttribute("aria-pressed", String(cablesVisible));
+      drawRackCables(document);
       return;
     }
 
-    // Device click: highlight selected unit
+    const togglePatchBtn = e.target.closest("[data-toggle-patch-mode]");
+    if (togglePatchBtn) {
+      setPatchMode(!patchState.active);
+      return;
+    }
+
+    const cancelPatchBtn = e.target.closest("[data-cancel-patch]");
+    if (cancelPatchBtn) {
+      setPatchMode(false);
+      return;
+    }
+
+    const colorSwatch = e.target.closest("[data-patch-color]");
+    if (colorSwatch) {
+      const hidden = document.getElementById("patch-cable-color");
+      if (hidden) hidden.value = colorSwatch.dataset.patchColor;
+      document.querySelectorAll("[data-patch-color]").forEach((s) => {
+        s.classList.toggle("ring-2", s === colorSwatch);
+        s.classList.toggle("ring-white", s === colorSwatch);
+      });
+      return;
+    }
+
+    const zoomBtn = e.target.closest("[data-rack-zoom]");
+    if (zoomBtn) {
+      applyZoom(zoomBtn.dataset.rackZoom);
+      return;
+    }
+
+    const filterBtn = e.target.closest("[data-palette-filter]");
+    if (filterBtn) {
+      const cat = filterBtn.dataset.paletteFilter;
+      document.querySelectorAll("[data-palette-filter]").forEach((b) => {
+        const active = b === filterBtn;
+        b.classList.toggle("bg-raised", active);
+        b.classList.toggle("text-ink", active);
+        b.classList.toggle("text-mute", !active);
+      });
+      const container = document.getElementById("hardware-palette");
+      if (container) {
+        container.dataset.activeCategory = cat;
+        filterHardwarePalette();
+      }
+      return;
+    }
+
     const devUnit = e.target.closest(".rack-device-unit");
-    if (devUnit && !e.target.closest("[data-port-id]")) {
+    if (devUnit && !e.target.closest("[data-port-id]") && !patchState.active) {
       document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
         el.classList.remove("port-selected", "device-selected");
       });
@@ -552,7 +649,17 @@
       b.classList.toggle("text-ink", active);
       b.classList.toggle("text-mute", !active);
     });
+    drawRackCables(document);
     requestAnimationFrame(() => drawRackCables(document));
+  }
+
+  function restoreSavedZoom() {
+    try {
+      const savedZoom = sessionStorage.getItem("bp_rack_zoom");
+      if (savedZoom) applyZoom(savedZoom);
+    } catch {
+      // ignore
+    }
   }
 
   // --- Hardware Palette Search + Category Filter ---
@@ -577,7 +684,7 @@
     }
   });
 
-  // --- Multi-U Footprint Drag & Drop ---
+  // --- Multi-U Footprint Drag & Drop (supports self-slot 1U nudging and full-depth preservation) ---
   let dragPayload = null;
 
   function clearDropHighlights() {
@@ -597,8 +704,7 @@
       if (emptyEl) {
         slots.push(emptyEl);
       } else {
-        // Check if occupied by the same device being moved
-        const occ = canvas.querySelector(`[data-drag-device-id="${excludeDeviceId}"]`);
+        const occ = excludeDeviceId ? canvas.querySelector(`[data-drag-device-id="${excludeDeviceId}"]`) : null;
         if (occ) {
           const dPos = parseInt(occ.dataset.uPosition || "0", 10);
           const dH = parseInt(occ.dataset.uHeight || "1", 10);
@@ -612,12 +718,44 @@
     return { valid, slots };
   }
 
+  function resolveDropTarget(e) {
+    const emptySlot = e.target.closest("[data-drop-u]");
+    if (emptySlot) {
+      const canvas = emptySlot.closest("[data-rack-canvas]");
+      return {
+        canvas,
+        targetU: parseInt(emptySlot.dataset.dropU, 10),
+        face: emptySlot.dataset.dropFace || canvas?.dataset.face || "front",
+      };
+    }
+    // Allow dropping a multi-U device onto one of its own occupied U rows to nudge by 1U.
+    if (dragPayload?.kind === "device") {
+      const selfEl = e.target.closest(`[data-drag-device-id="${dragPayload.deviceId}"]`);
+      if (selfEl) {
+        const canvas = selfEl.closest("[data-rack-canvas]");
+        const rect = selfEl.getBoundingClientRect();
+        const uPos = parseInt(selfEl.dataset.uPosition || "1", 10);
+        const uHeight = parseInt(selfEl.dataset.uHeight || "1", 10);
+        const relY = Math.max(0, Math.min(rect.height - 1, e.clientY - rect.top));
+        const offsetFromTop = Math.floor((relY / rect.height) * uHeight);
+        const hoveredU = uPos + uHeight - 1 - offsetFromTop;
+        return {
+          canvas,
+          targetU: hoveredU,
+          face: canvas?.dataset.face || "front",
+        };
+      }
+    }
+    return null;
+  }
+
   document.addEventListener("dragstart", (e) => {
     const devEl = e.target.closest("[data-drag-device-id]");
     if (devEl) {
       dragPayload = {
         kind: "device",
         deviceId: devEl.dataset.dragDeviceId,
+        deviceFace: devEl.dataset.deviceFace || "front",
         uHeight: parseInt(devEl.dataset.uHeight || "1", 10),
         rackId: devEl.closest("[data-rack-canvas]")?.dataset.rackId,
       };
@@ -647,42 +785,40 @@
   });
 
   document.addEventListener("dragover", (e) => {
-    const slot = e.target.closest("[data-drop-u]");
-    if (!slot || !dragPayload) return;
+    if (!dragPayload) return;
+    const hit = resolveDropTarget(e);
+    if (!hit || !hit.canvas) return;
     e.preventDefault();
-    const canvas = slot.closest("[data-rack-canvas]");
-    if (!canvas) return;
 
-    const targetU = parseInt(slot.dataset.dropU, 10);
-    const { valid, slots } = evaluateFootprint(canvas, targetU, dragPayload.uHeight, dragPayload.deviceId || "");
-
+    const { valid, slots } = evaluateFootprint(hit.canvas, hit.targetU, dragPayload.uHeight, dragPayload.deviceId || "");
     clearDropHighlights();
     e.dataTransfer.dropEffect = valid ? (dragPayload.kind === "template" ? "copy" : "move") : "none";
     slots.forEach((s) => s.classList.add(valid ? "drop-valid" : "drop-invalid"));
   });
 
   document.addEventListener("drop", (e) => {
-    const slot = e.target.closest("[data-drop-u]");
-    if (!slot || !dragPayload) return;
+    if (!dragPayload) return;
+    const hit = resolveDropTarget(e);
+    if (!hit || !hit.canvas) return;
     e.preventDefault();
-    const canvas = slot.closest("[data-rack-canvas]");
     clearDropHighlights();
-    if (!canvas) return;
 
-    const targetU = parseInt(slot.dataset.dropU, 10);
-    const face = slot.dataset.dropFace || "front";
-    const rackId = canvas.dataset.rackId;
+    // Copy dragPayload into local const BEFORE async fetch (dragend clears dragPayload immediately).
+    const payload = { ...dragPayload };
+    const targetU = hit.targetU;
+    const rackId = hit.canvas.dataset.rackId;
+    const face = payload.kind === "device" && payload.deviceFace === "full" ? "full" : hit.face;
     if (!rackId || !targetU) return;
 
-    const { valid } = evaluateFootprint(canvas, targetU, dragPayload.uHeight, dragPayload.deviceId || "");
+    const { valid } = evaluateFootprint(hit.canvas, targetU, payload.uHeight, payload.deviceId || "");
     if (!valid) {
-      showToast(`Does not fit at U${targetU} (needs ${dragPayload.uHeight}U clear)`, true);
+      showToast(`Does not fit at U${targetU} (needs ${payload.uHeight}U clear)`, true);
       return;
     }
 
-    if (dragPayload.kind === "device") {
+    if (payload.kind === "device") {
       const body = new URLSearchParams({ u_position: String(targetU), face });
-      fetch(`/racks/${rackId}/devices/${dragPayload.deviceId}/move`, {
+      fetch(`/racks/${rackId}/devices/${payload.deviceId}/move`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body,
@@ -693,9 +829,9 @@
           refreshRackElevations(rackId);
         })
         .catch((err) => showToast(err.message || "Could not move device", true));
-    } else if (dragPayload.kind === "template") {
+    } else if (payload.kind === "template") {
       const body = new URLSearchParams({
-        template_id: dragPayload.templateId,
+        template_id: payload.templateId,
         u_position: String(targetU),
         face,
       });
@@ -706,12 +842,130 @@
       })
         .then(async (res) => {
           if (!res.ok) throw new Error(await res.text());
-          showToast(`Mounted ${dragPayload.model} at U${targetU}`, false);
+          showToast(`Mounted ${payload.model} at U${targetU}`, false);
           refreshRackElevations(rackId);
         })
         .catch((err) => showToast(err.message || "Could not mount device", true));
     }
   });
+
+  // --- In-Place Live Rack Telemetry Patching (preserves zoom, drag, patch mode, tooltips) ---
+  let telemetryPending = false;
+  const LED_CLASSES = ["port-up-10g", "port-up-25g", "port-up-1g", "port-up-fe"];
+
+  function patchRackTelemetry() {
+    const studio = document.getElementById("rack-studio");
+    const url = studio?.dataset?.telemetryUrl;
+    if (!url || telemetryPending) return;
+    telemetryPending = true;
+
+    fetch(url, { headers: { Accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data) return;
+
+        // 1. Update summary strip
+        const poeEl = document.querySelector('[data-tele-summary="poe"]');
+        if (poeEl) {
+          poeEl.textContent = data.poe_w_known ? `${Number(data.live_poe_w).toFixed(1)} W` : "—";
+        }
+        const liveEl = document.querySelector('[data-tele-summary="live"]');
+        if (liveEl) {
+          liveEl.textContent =
+            data.warming_up && data.online_count === 0 && data.offline_count === 0
+              ? "Syncing…"
+              : `${data.online_count} online`;
+        }
+        const offEl = document.querySelector('[data-tele-summary="offline"]');
+        if (offEl) {
+          offEl.hidden = data.offline_count === 0;
+          offEl.textContent = `${data.offline_count} offline`;
+        }
+        const staleEl = document.querySelector('[data-tele-summary="stale"]');
+        if (staleEl) {
+          staleEl.hidden = data.stale_count === 0;
+          staleEl.textContent = `${data.stale_count} stale`;
+        }
+
+        // 2. Patch per-device status dots, LCM screens, CPU/RAM meters, and probe dots
+        if (data.devices) {
+          Object.entries(data.devices).forEach(([devId, dt]) => {
+            document.querySelectorAll(`[data-device-id="${devId}"]`).forEach((unit) => {
+              const dot = unit.querySelector("[data-tele-dot]");
+              if (dot && dt.state) {
+                dot.className =
+                  dt.state === "online"
+                    ? "h-2 w-2 rounded-full bg-good shadow-[0_0_6px_#22c55e] shrink-0"
+                    : dt.state === "degraded" || dt.state === "adopting"
+                      ? "h-2 w-2 rounded-full bg-warn shadow-[0_0_6px_#f59e0b] shrink-0"
+                      : "h-2 w-2 rounded-full bg-bad shadow-[0_0_6px_#ef4444] shrink-0";
+              }
+              const lcm = unit.querySelector("[data-tele-lcm]");
+              if (lcm && dt.state) {
+                if (dt.poe_w_known && dt.poe_total_w > 0) {
+                  lcm.innerHTML = `<span class="text-amber-300 font-medium">${Math.round(dt.poe_total_w)}W</span>`;
+                } else if (dt.state === "online") {
+                  lcm.innerHTML = `<span class="h-1.5 w-1.5 rounded-full bg-accent"></span><span>UP</span>`;
+                } else {
+                  lcm.innerHTML = `<span class="text-faint">--</span>`;
+                }
+              }
+              const cpuWrap = unit.querySelector("[data-tele-cpu]");
+              if (cpuWrap && typeof dt.cpu_pct === "number") {
+                const pct = Math.max(0, Math.min(100, Math.round(dt.cpu_pct)));
+                const val = cpuWrap.querySelector("[data-tele-val]");
+                const bar = cpuWrap.querySelector("[data-tele-bar]");
+                if (val) val.textContent = `${pct}%`;
+                if (bar) bar.style.width = `${pct}%`;
+              }
+              const ramWrap = unit.querySelector("[data-tele-ram]");
+              if (ramWrap && typeof dt.mem_pct === "number") {
+                const pct = Math.max(0, Math.min(100, Math.round(dt.mem_pct)));
+                const val = ramWrap.querySelector("[data-tele-val]");
+                const bar = ramWrap.querySelector("[data-tele-bar]");
+                if (val) val.textContent = `${pct}%`;
+                if (bar) bar.style.width = `${pct}%`;
+              }
+              const probeDot = unit.querySelector("[data-tele-probe]");
+              if (probeDot && dt.probe_status) {
+                probeDot.className =
+                  dt.probe_status === "up"
+                    ? "h-2 w-2 rounded-full bg-good shadow-[0_0_6px_#22c55e] shrink-0"
+                    : dt.probe_status === "degraded"
+                      ? "h-2 w-2 rounded-full bg-warn shadow-[0_0_6px_#f59e0b] shrink-0"
+                      : dt.probe_status === "down"
+                        ? "h-2 w-2 rounded-full bg-bad shadow-[0_0_6px_#ef4444] shrink-0"
+                        : "h-2 w-2 rounded-full bg-faint shrink-0";
+              }
+            });
+          });
+        }
+
+        // 3. Patch per-port LEDs, PoE indicators, and hover tooltip metadata
+        if (data.ports) {
+          Object.entries(data.ports).forEach(([portId, pt]) => {
+            document.querySelectorAll(`[data-port-id="${portId}"]`).forEach((btn) => {
+              LED_CLASSES.forEach((cls) => btn.classList.remove(cls));
+              if (pt.led_class) btn.classList.add(pt.led_class);
+              const poeDot = btn.querySelector(".port-poe-dot");
+              if (poeDot) poeDot.hidden = !pt.poe_active;
+              if (pt.meta) {
+                btn.dataset.portMeta = JSON.stringify(pt.meta);
+                if (activeHoverPort === btn) {
+                  showPortCard(btn, lastPointerEvt);
+                }
+              }
+            });
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore transient poll errors; SSE reconnect handles recovery.
+      })
+      .finally(() => {
+        telemetryPending = false;
+      });
+  }
 
   // --- Dynamic Add-Widget Form Field Visibility ---
   function syncWidgetFormFields() {
@@ -723,12 +977,6 @@
       el.hidden = !allowed.includes(kind);
     });
   }
-
-  document.addEventListener("change", (e) => {
-    if (e.target.id === "widget-kind-select") {
-      syncWidgetFormFields();
-    }
-  });
 
   // --- Keyboard Shortcuts in Rack Studio ---
   document.addEventListener("keydown", (e) => {
@@ -777,7 +1025,24 @@
     }
   });
 
-  // --- Live SSE Connection ---
+  // --- Live SSE Connection + Kiosk Fallback Timer ---
+  let fallbackTimer = null;
+
+  function startFallbackPolling() {
+    if (fallbackTimer) return;
+    const rawSec = parseInt(document.body?.dataset?.refreshSec || "0", 10);
+    if (!rawSec || rawSec < 2) return;
+    fallbackTimer = setInterval(() => {
+      document.body.dispatchEvent(new CustomEvent("backplane:refresh", { detail: { topic: "fallback" } }));
+    }, rawSec * 1000);
+  }
+
+  function stopFallbackPolling() {
+    if (!fallbackTimer) return;
+    clearInterval(fallbackTimer);
+    fallbackTimer = null;
+  }
+
   function connectSSE() {
     const sseEl = document.querySelector("[data-sse-url]");
     if (!sseEl) return;
@@ -785,13 +1050,37 @@
     if (!url) return;
 
     let backoff = 1500;
+    let activeES = null;
+    let reconnectTimer = null;
+    let closedForNav = false;
+
+    function closeSSE() {
+      closedForNav = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (activeES) {
+        activeES.close();
+        activeES = null;
+      }
+      stopFallbackPolling();
+    }
+
     function open() {
+      if (closedForNav) return;
+      if (activeES) {
+        activeES.close();
+        activeES = null;
+      }
       const es = new EventSource(url);
+      activeES = es;
       const dot = document.getElementById("sse-status-dot");
       const label = document.getElementById("sse-status-label");
 
       es.addEventListener("open", () => {
         backoff = 1500;
+        stopFallbackPolling();
         if (dot) {
           dot.classList.remove("bg-warn", "bg-bad");
           dot.classList.add("bg-good", "sse-live");
@@ -799,24 +1088,45 @@
         if (label) label.textContent = "Live";
       });
 
-      const triggerRefresh = (topic) => {
+      const handleUpdate = (topic) => {
+        // In Rack Studio, patch telemetry in-place so zoom/drag/patch/tooltips stay untouched.
+        if (document.getElementById("rack-studio")) {
+          patchRackTelemetry();
+          return;
+        }
         document.body.dispatchEvent(new CustomEvent("backplane:refresh", { detail: { topic } }));
       };
 
-      es.addEventListener("live", () => triggerRefresh("live"));
-      es.addEventListener("probes", () => triggerRefresh("probes"));
+      es.addEventListener("live", () => handleUpdate("live"));
+      es.addEventListener("probes", () => handleUpdate("probes"));
+      es.addEventListener("alerts", () => handleUpdate("alerts"));
 
       es.addEventListener("error", () => {
+        if (closedForNav || activeES !== es) return;
         if (dot) {
           dot.classList.remove("bg-good", "sse-live");
           dot.classList.add("bg-warn");
         }
         if (label) label.textContent = "Reconnecting";
+        startFallbackPolling();
         es.close();
-        setTimeout(open, backoff);
+        activeES = null;
+        reconnectTimer = setTimeout(open, backoff);
         backoff = Math.min(backoff * 1.6, 15000);
       });
     }
+
+    // Release the HTTP/1.1 SSE socket immediately on navigation so rapid multi-page browsing
+    // never exhausts the browser's 6-connection-per-origin limit.
+    window.addEventListener("beforeunload", closeSSE);
+    window.addEventListener("pagehide", closeSSE);
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted && closedForNav) {
+        closedForNav = false;
+        open();
+      }
+    });
+
     open();
   }
 
@@ -832,12 +1142,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
-    try {
-      const savedZoom = sessionStorage.getItem("bp_rack_zoom");
-      if (savedZoom) applyZoom(savedZoom);
-    } catch {
-      // ignore
-    }
+    restoreSavedZoom();
     drawRackCables(document);
     syncWidgetFormFields();
     connectSSE();
@@ -845,10 +1150,13 @@
   });
 
   document.addEventListener("htmx:afterSwap", () => {
+    restoreSavedZoom();
+    drawRackCables(document);
     requestAnimationFrame(() => drawRackCables(document));
   });
 
   window.addEventListener("resize", () => {
+    drawRackCables(document);
     requestAnimationFrame(() => drawRackCables(document));
   });
 })();

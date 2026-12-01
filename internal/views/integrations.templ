@@ -7,12 +7,12 @@ import (
 	"strings"
 )
 
-templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, ints []store.Integration, liveDevs []store.LiveDevice, clients []store.LiveClient) {
+templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, ints []store.Integration, liveDevs []store.LiveDevice, clients []store.LiveClient, statuses map[int64]IntegrationStatusView) {
 	@AppShell(meta) {
 		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
 			<div>
 				<h1 class="text-xl font-semibold tracking-tight text-ink">Integrations</h1>
-				<p class="text-sm text-mute mt-1">Connect UniFi Network, Proxmox VE, and TrueNAS to drive live rack LEDs, inventory discovery, and actions.</p>
+				<p class="text-sm text-mute mt-1">Connect UniFi Network, Proxmox VE, and TrueNAS (25.10+ WebSocket JSON-RPC) to drive live rack LEDs, inventory discovery, and actions.</p>
 			</div>
 			<form method="POST" action="/integrations/sync-all">
 				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
@@ -32,12 +32,21 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 				} else {
 					<div class="divide-y divide-line">
 						for _, it := range ints {
+							{{ st, hasSt := statuses[it.ID] }}
 							<div class="px-4 py-3.5 space-y-2">
 								<div class="flex flex-wrap items-start justify-between gap-2">
 									<div>
-										<div class="flex items-center gap-2">
+										<div class="flex flex-wrap items-center gap-2">
 											<span class="text-sm font-semibold text-ink">{ it.Name }</span>
 											<span class="rounded border border-line-strong bg-well px-1.5 py-0.5 font-mono text-[10px] text-accent">{ it.Kind }</span>
+											if !it.Enabled {
+												<span class="rounded border border-line bg-well px-1.5 py-0.5 font-mono text-[10px] text-faint">paused</span>
+											}
+											if hasSt {
+												for _, cap := range st.Capabilities {
+													<span class="rounded border border-line bg-well px-1.5 py-0.5 font-mono text-[10px] text-mute">{ cap }</span>
+												}
+											}
 											<span class="text-xs text-mute">{ it.SiteName }</span>
 										</div>
 										<div class="font-mono text-xs text-mute mt-1 tabular">
@@ -49,6 +58,9 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 										</div>
 									</div>
 									<div class="flex items-center gap-1.5 text-xs">
+										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/test", it.ID)) }>
+											<button type="submit" class="rounded border border-line bg-well px-2.5 py-1 text-mute hover:text-ink hover:border-line-strong cursor-pointer">Test</button>
+										</form>
 										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/sync", it.ID)) }>
 											<button type="submit" class="rounded border border-line bg-raised px-2.5 py-1 text-ink hover:border-line-strong cursor-pointer">Sync</button>
 										</form>
@@ -57,16 +69,95 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 										</form>
 									</div>
 								</div>
-								<div class="flex items-center justify-between text-[11px] font-mono">
-									<span class="text-faint">Synced { FormatAgo(it.LastSyncAt) }</span>
-									if it.LastError != "" {
-										<span class="text-bad truncate max-w-md" title={ it.LastError }>{ it.LastError }</span>
-									} else if it.LastSyncAt != nil {
+								<div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+									<span class="text-faint">
+										Synced { FormatAgo(it.LastSyncAt) }
+										if hasSt && st.WarmedUp {
+											<span class="ml-2 text-mute">({ strconv.Itoa(st.DeviceCount) } devices)</span>
+										}
+									</span>
+									if hasSt && st.LastError != "" {
+										<span class="text-bad truncate max-w-md" title={ st.LastError }>{ st.LastError }</span>
+									} else if it.LastError != "" {
+										<span class="text-warn truncate max-w-md" title={ it.LastError }>{ it.LastError }</span>
+									} else if hasSt && len(st.PartialErrors) > 0 {
+										<span class="text-warn truncate max-w-md" title={ strings.Join(st.PartialErrors, "; ") }>Partial: { st.PartialErrors[0] }</span>
+									} else if !it.Enabled {
+										<span class="text-mute">Disabled</span>
+									} else if hasSt && st.WarmedUp {
 										<span class="text-good">Connected</span>
 									} else {
 										<span class="text-mute">Waiting for first sync</span>
 									}
 								</div>
+								<details class="pt-1">
+									<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Edit settings &amp; credentials</summary>
+									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/update", it.ID)) } class="mt-2.5 space-y-2.5 rounded border border-line bg-well/60 p-3 text-xs">
+										<div class="grid grid-cols-2 gap-2">
+											<div>
+												<label class="block text-[10px] text-mute mb-0.5">Display name</label>
+												<input type="text" name="name" value={ it.Name } required class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
+											</div>
+											<div>
+												<label class="block text-[10px] text-mute mb-0.5">Site</label>
+												<select name="site_id" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
+													for _, s := range sites {
+														<option value={ strconv.FormatInt(s.ID, 10) } selected?={ s.ID == it.SiteID }>{ s.Name }</option>
+													}
+												</select>
+											</div>
+										</div>
+										<div>
+											<label class="block text-[10px] text-mute mb-0.5">Base URL</label>
+											<input type="text" name="base_url" value={ it.BaseURL } class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+										</div>
+										<div class="grid grid-cols-2 gap-2">
+											<div>
+												<label class="block text-[10px] text-mute mb-0.5">Site / node filter</label>
+												<input type="text" name="site_ref" value={ it.SiteRef } class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+											</div>
+											<div>
+												<label class="block text-[10px] text-mute mb-0.5">Poll interval (sec)</label>
+												<input type="number" name="poll_interval_sec" value={ strconv.Itoa(it.PollIntervalSec) } min="5" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+											</div>
+										</div>
+										<div class="grid grid-cols-2 gap-2">
+											<div>
+												<label class="block text-[10px] text-mute mb-0.5">Username / Token ID</label>
+												<input type="text" name="username" value={ it.Username } class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+											</div>
+											<div>
+												<label class="block text-[10px] text-mute mb-0.5">Rotate API key (blank keeps current)</label>
+												<input type="password" name="api_key" placeholder="Leave blank to keep stored secret" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+											</div>
+										</div>
+										if it.Kind == "unifi" {
+											<div class="grid grid-cols-2 gap-2 border-t border-line pt-2">
+												<div>
+													<label class="block text-[10px] text-mute mb-0.5">Classic local user (optional PoE watts)</label>
+													<input type="text" name="local_username" value={ it.LocalUsername } placeholder="Optional local admin" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+												</div>
+												<div>
+													<label class="block text-[10px] text-mute mb-0.5">Classic local password</label>
+													<input type="password" name="local_password" placeholder="Leave blank to keep stored" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+												</div>
+											</div>
+										}
+										<div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+											<div class="flex items-center gap-4">
+												<label class="flex items-center gap-1.5 text-mute cursor-pointer">
+													<input type="checkbox" name="enabled" value="1" checked?={ it.Enabled }/>
+													<span>Enabled</span>
+												</label>
+												<label class="flex items-center gap-1.5 text-mute cursor-pointer">
+													<input type="checkbox" name="insecure_tls" value="1" checked?={ it.InsecureTLS }/>
+													<span>Allow self-signed TLS</span>
+												</label>
+											</div>
+											<button type="submit" class="rounded bg-accent px-3 py-1 font-medium text-white hover:bg-accent-hover cursor-pointer">Save</button>
+										</div>
+									</form>
+								</details>
 							</div>
 						}
 					</div>
@@ -88,8 +179,8 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 							<label class="block text-[11px] text-mute mb-1">Type</label>
 							<select name="kind" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
 								<option value="unifi">UniFi Network (v1 API)</option>
-								<option value="proxmox">Proxmox VE</option>
-								<option value="truenas">TrueNAS</option>
+								<option value="proxmox">Proxmox VE (Cluster API)</option>
+								<option value="truenas">TrueNAS (25.10+ WSS JSON-RPC)</option>
 								<option value="demo">Built-in simulator</option>
 							</select>
 						</div>
@@ -99,7 +190,7 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 						<input type="text" name="name" required placeholder="Homelab UniFi gateway" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
 					</div>
 					<div>
-						<label class="block text-[11px] text-mute mb-1">Base URL</label>
+						<label class="block text-[11px] text-mute mb-1">Base URL (TrueNAS requires https:// or wss://)</label>
 						<input type="text" name="base_url" placeholder="https://gateway.example.local" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 					</div>
 					<div class="grid grid-cols-2 gap-2">
@@ -113,13 +204,20 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 						</div>
 					</div>
 					<div>
-						<label class="block text-[11px] text-mute mb-1">Token ID (Proxmox only)</label>
-						<input type="text" name="username" placeholder="root@pam!backplane" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+						<label class="block text-[11px] text-mute mb-1">Username / Token ID (Proxmox or TrueNAS)</label>
+						<input type="text" name="username" placeholder="root@pam!backplane (or TrueNAS username)" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 					</div>
 					<div>
 						<label class="block text-[11px] text-mute mb-1">API key or secret</label>
 						<input type="password" name="api_key" placeholder="X-API-Key / token secret" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 					</div>
+					<details class="rounded border border-line bg-well/40 px-2.5 py-2">
+						<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Optional UniFi local enrichment (per-port PoE watts &amp; switch clients)</summary>
+						<div class="grid grid-cols-2 gap-2 mt-2">
+							<input type="text" name="local_username" placeholder="Local admin username" class="rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+							<input type="password" name="local_password" placeholder="Local admin password" class="rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+						</div>
+					</details>
 					<label class="flex items-center gap-2 text-mute cursor-pointer">
 						<input type="checkbox" name="insecure_tls" value="1" checked/>
 						<span>Allow self-signed TLS certificates</span>
@@ -161,11 +259,14 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 										<span class="inline-flex items-center gap-1.5 font-mono text-[11px]">
 											<span class={ liveStateDotClass(ld.State) }></span>
 											<span>{ ld.State }</span>
+											if ld.Stale {
+												<span class="text-warn">(stale)</span>
+											}
 										</span>
 									</td>
 									<td class="py-2.5 px-3 font-mono text-[11px] text-mute tabular">
 										CPU { fmt.Sprintf("%.0f%%", ld.CPUPct) } RAM { fmt.Sprintf("%.0f%%", ld.MemPct) }
-										if ld.PoETotalW > 0 {
+										if ld.PoEWattsKnown && ld.PoETotalW > 0 {
 											<span class="text-warn ml-2">PoE { fmt.Sprintf("%.1fW", ld.PoETotalW) }</span>
 										}
 									</td>

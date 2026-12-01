@@ -1,5 +1,7 @@
 package views
 
+import "strconv"
+
 func topNavClass(active, current string) string {
 	if active == current {
 		return "relative h-12 px-3 inline-flex items-center text-[13px] font-medium text-ink after:content-[''] after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:bg-accent"
@@ -13,6 +15,8 @@ templ AppShell(meta PageMeta) {
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="htmx-config" content='{"allowEval":false}'/>
+			<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect x='1' y='1' width='16' height='16' rx='2' fill='%23181b20' stroke='%238C95A3'/%3E%3Crect x='3.5' y='4' width='11' height='2.6' rx='0.6' fill='%23D5DAE0'/%3E%3Crect x='3.5' y='8' width='11' height='2.6' rx='0.6' fill='%232F7CF6'/%3E%3Crect x='3.5' y='12' width='7' height='2.2' rx='0.6' fill='%23596270'/%3E%3C/svg%3E"/>
 			<title>{ meta.Title } — backplane</title>
 			<link rel="stylesheet" href="/assets/app.css"/>
 			<script src="/assets/htmx.min.js" defer></script>
@@ -45,7 +49,7 @@ templ AppShell(meta PageMeta) {
 						<span id="sse-status-label" class="font-mono text-[11px]">Connecting</span>
 					</div>
 					<div class="h-4 w-px bg-line hidden sm:block"></div>
-					<span class="font-mono text-mute hidden md:inline">{ meta.Username }</span>
+					<a href="/account" class="font-mono text-mute hover:text-ink transition-colors hidden md:inline" title="Account &amp; password">{ meta.Username }</a>
 					<form method="POST" action="/logout">
 						<button type="submit" class="rounded border border-line bg-raised px-2.5 py-1 text-xs text-mute hover:border-line-strong hover:text-ink transition-colors cursor-pointer">
 							Sign out
@@ -108,18 +112,24 @@ templ AppShell(meta PageMeta) {
 	</html>
 }
 
-templ KioskShell(title string, sseURL string) {
+templ KioskShell(title string, sseURL string, refreshSec int) {
 	<!DOCTYPE html>
 	<html lang="en" class="dark">
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="htmx-config" content='{"allowEval":false}'/>
+			<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect x='1' y='1' width='16' height='16' rx='2' fill='%23181b20' stroke='%238C95A3'/%3E%3Crect x='3.5' y='4' width='11' height='2.6' rx='0.6' fill='%23D5DAE0'/%3E%3Crect x='3.5' y='8' width='11' height='2.6' rx='0.6' fill='%232F7CF6'/%3E%3Crect x='3.5' y='12' width='7' height='2.2' rx='0.6' fill='%23596270'/%3E%3C/svg%3E"/>
 			<title>{ title } — backplane</title>
 			<link rel="stylesheet" href="/assets/app.css"/>
 			<script src="/assets/htmx.min.js" defer></script>
 			<script src="/assets/app.js" defer></script>
 		</head>
-		<body class="min-h-screen bg-base text-ink antialiased flex flex-col" data-sse-url={ sseURL }>
+		<body
+			class="min-h-screen bg-base text-ink antialiased flex flex-col"
+			data-sse-url={ sseURL }
+			data-refresh-sec={ strconv.Itoa(max(refreshSec, 2)) }
+		>
 			<header class="h-10 shrink-0 border-b border-line bg-panel px-4 flex items-center justify-between">
 				<div class="flex items-center gap-3">
 					<span id="sse-status-dot" class="h-2 w-2 rounded-full bg-warn"></span>

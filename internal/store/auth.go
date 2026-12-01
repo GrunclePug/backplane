@@ -19,6 +19,8 @@ const (
 	pbkdf2Iterations = 210_000
 	pbkdf2KeyLen     = 32
 	pbkdf2SaltLen    = 16
+	// dummyHash is verified when a username is not found so login latency stays constant.
+	dummyHash = "pbkdf2-sha256$210000$000102030405060708090a0b0c0d0e0f$0000000000000000000000000000000000000000000000000000000000000000"
 )
 
 var (
@@ -28,6 +30,10 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrUCollision is returned when placing or moving a device overlaps another device.
 	ErrUCollision = errors.New("rack U slot collision")
+	// ErrPortOccupied is returned when patching a cable onto a port that already has a cable.
+	ErrPortOccupied = errors.New("port already has a cable attached")
+	// ErrSetupComplete is returned when attempting initial setup after an admin already exists.
+	ErrSetupComplete = errors.New("initial setup already completed")
 )
 
 // HashPassword derives a salted PBKDF2-SHA256 hash string using the standard library.
@@ -80,6 +86,47 @@ func (s *Store) UserCount(ctx context.Context) (int, error) {
 	return n, nil
 }
 
+// CreateInitialUser atomically creates the first admin user inside an immediate transaction,
+// preventing concurrent /setup requests from creating multiple accounts.
+func (s *Store) CreateInitialUser(ctx context.Context, username, password string) (User, error) {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return User{}, errors.New("username must not be empty")
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return User{}, err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, fmt.Errorf("begin initial setup tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
+		return User{}, fmt.Errorf("count users: %w", err)
+	}
+	if count > 0 {
+		return User{}, ErrSetupComplete
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO users (username, password_hash) VALUES (?, ?)`,
+		username, hash,
+	)
+	if err != nil {
+		return User{}, fmt.Errorf("insert initial user: %w", err)
+	}
+	id, _ := res.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return User{}, fmt.Errorf("commit initial user: %w", err)
+	}
+	now := time.Now().UTC()
+	return User{ID: id, Username: username, PasswordHash: hash, CreatedAt: now, UpdatedAt: now}, nil
+}
+
 // CreateUser creates an admin user with a hashed password.
 func (s *Store) CreateUser(ctx context.Context, username, password string) (User, error) {
 	username = strings.TrimSpace(username)
@@ -107,7 +154,7 @@ func (s *Store) CreateUser(ctx context.Context, username, password string) (User
 	}, nil
 }
 
-// AuthenticateUser verifies username and password, returning the User on success.
+// AuthenticateUser verifies username and password in constant time even when the username is unknown.
 func (s *Store) AuthenticateUser(ctx context.Context, username, password string) (User, error) {
 	var u User
 	err := s.db.QueryRowContext(ctx,
@@ -115,6 +162,7 @@ func (s *Store) AuthenticateUser(ctx context.Context, username, password string)
 		strings.TrimSpace(username),
 	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
+		_ = VerifyPassword(password, dummyHash)
 		return User{}, ErrInvalidCredentials
 	}
 	if err != nil {
@@ -126,7 +174,7 @@ func (s *Store) AuthenticateUser(ctx context.Context, username, password string)
 	return u, nil
 }
 
-// UpdatePassword changes a user's password and revokes their existing sessions.
+// UpdatePassword verifies currentPassword (when non-empty), updates the hash, and revokes all sessions atomically.
 func (s *Store) UpdatePassword(ctx context.Context, userID int64, newPassword string) error {
 	hash, err := HashPassword(newPassword)
 	if err != nil {
@@ -150,6 +198,22 @@ func (s *Store) UpdatePassword(ctx context.Context, userID int64, newPassword st
 	return tx.Commit()
 }
 
+// ChangePassword verifies currentPassword before atomically replacing it and revoking all active sessions.
+func (s *Store) ChangePassword(ctx context.Context, userID int64, currentPassword, newPassword string) error {
+	var storedHash string
+	err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&storedHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("load user hash: %w", err)
+	}
+	if !VerifyPassword(currentPassword, storedHash) {
+		return ErrInvalidCredentials
+	}
+	return s.UpdatePassword(ctx, userID, newPassword)
+}
+
 func hashToken(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
@@ -164,7 +228,6 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, ttl time.Durati
 	raw := hex.EncodeToString(rawBytes)
 	expires := time.Now().UTC().Add(ttl)
 
-	// Opportunistically clean up expired sessions.
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, time.Now().UTC())
 
 	if _, err := s.db.ExecContext(ctx,
@@ -209,17 +272,37 @@ func (s *Store) DeleteSession(ctx context.Context, rawToken string) error {
 	return nil
 }
 
-// RecordAudit inserts an immutable audit log entry.
-func (s *Store) RecordAudit(ctx context.Context, actor, action, targetType, targetName, detail, status string) error {
+// RecordAudit inserts an audit log entry and returns its row ID so callers can update
+// intent rows with final dispatch outcomes.
+func (s *Store) RecordAudit(ctx context.Context, actor, action, targetType, targetName, detail, status string) (int64, error) {
 	if status == "" {
 		status = "ok"
 	}
-	_, err := s.db.ExecContext(ctx,
+	if len(actor) > 64 {
+		actor = actor[:64]
+	}
+	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO audit_log (actor, action, target_type, target_name, detail, status) VALUES (?, ?, ?, ?, ?, ?)`,
 		actor, action, targetType, targetName, detail, status,
 	)
 	if err != nil {
-		return fmt.Errorf("insert audit log: %w", err)
+		return 0, fmt.Errorf("insert audit log: %w", err)
+	}
+	id, _ := res.LastInsertId()
+	return id, nil
+}
+
+// UpdateAudit records the final status and detail for a previously logged action intent.
+func (s *Store) UpdateAudit(ctx context.Context, id int64, status, detail string) error {
+	if id <= 0 {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE audit_log SET status = ?, detail = ? WHERE id = ?`,
+		status, detail, id,
+	)
+	if err != nil {
+		return fmt.Errorf("update audit log %d: %w", id, err)
 	}
 	return nil
 }

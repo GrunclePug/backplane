@@ -3,6 +3,7 @@ package views
 import (
 	"fmt"
 	"github.com/grunclepug/backplane/internal/store"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -12,7 +13,7 @@ templ DashboardsIndexPage(meta PageMeta, dashboards []store.Dashboard) {
 		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
 			<div>
 				<h1 class="text-xl font-semibold tracking-tight text-ink">Dashboards</h1>
-				<p class="text-sm text-mute mt-1">Build custom wall displays and expose read-only kiosk URLs for rack monitors.</p>
+				<p class="text-sm text-mute mt-1">Build custom wall displays and expose read-only LAN kiosk URLs for rack monitors.</p>
 			</div>
 			<details class="relative">
 				<summary class="list-none cursor-pointer rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover">
@@ -25,8 +26,8 @@ templ DashboardsIndexPage(meta PageMeta, dashboards []store.Dashboard) {
 						<input type="text" name="slug" placeholder="URL slug (optional)" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 						<input type="text" name="description" placeholder="Short description" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
 						<label class="flex items-center gap-2 text-mute cursor-pointer">
-							<input type="checkbox" name="is_public" value="1" checked/>
-							<span>Public kiosk (no login required)</span>
+							<input type="checkbox" name="is_public" value="1"/>
+							<span>Public LAN kiosk (no login required)</span>
 						</label>
 						<input type="text" name="access_token" placeholder="Optional share token" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 						<button type="submit" class="w-full rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-accent-hover cursor-pointer">Create dashboard</button>
@@ -132,7 +133,7 @@ templ DashboardEditorPage(meta PageMeta, data DashboardViewData) {
 					</div>
 					<label class="flex items-center gap-2 text-ink cursor-pointer pt-1">
 						<input type="checkbox" name="is_public" value="1" checked?={ data.Dashboard.IsPublic }/>
-						<span>Allow credential-free access at <code class="font-mono text-accent">{ kioskHref(data.Dashboard) }</code></span>
+						<span>Allow credential-free LAN kiosk access at <code class="font-mono text-accent">{ kioskHref(data.Dashboard) }</code></span>
 					</label>
 					<div class="grid grid-cols-2 gap-2">
 						<div>
@@ -208,6 +209,10 @@ templ DashboardEditorPage(meta PageMeta, data DashboardViewData) {
 						<label class="block text-[11px] text-mute mb-0.5">Monitor group (blank for all)</label>
 						<input type="text" name="group" placeholder="core" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 					</div>
+					<div class="sm:col-span-6" data-widget-for="quick_links">
+						<label class="block text-[11px] text-mute mb-0.5">Links (one per line: Label | URL | Description)</label>
+						<textarea name="links_text" rows="3" placeholder="Proxmox | https://pve.example.local:8006 | Hypervisor" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"></textarea>
+					</div>
 					<div class="sm:col-span-6 pt-1">
 						<button type="submit" class="rounded bg-accent px-3.5 py-1.5 font-medium text-white hover:bg-accent-hover cursor-pointer">Add tile</button>
 					</div>
@@ -227,7 +232,7 @@ templ DashboardEditorPage(meta PageMeta, data DashboardViewData) {
 }
 
 templ KioskDashboardPage(data DashboardViewData, sseURL string, fragmentURL string) {
-	@KioskShell(data.Dashboard.Name, sseURL) {
+	@KioskShell(data.Dashboard.Name, sseURL, data.Dashboard.RefreshSec) {
 		<div
 			id="dashboard-grid"
 			hx-get={ fragmentURL }
@@ -265,7 +270,7 @@ templ DashboardGridFragment(data DashboardViewData) {
 									</form>
 								}
 								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/resize", data.Dashboard.ID, w.Widget.ID)) }>
-									<select name="col_span" onchange="this.form.submit()" class="rounded border border-line bg-panel px-1 py-0.5 text-[10px] text-mute">
+									<select name="col_span" data-auto-submit class="rounded border border-line bg-panel px-1 py-0.5 text-[10px] text-mute">
 										for _, sz := range []int{3, 4, 6, 8, 12} {
 											<option value={ strconv.Itoa(sz) } selected?={ w.Widget.ColSpan == sz }>{ fmt.Sprintf("%d/12", sz) }</option>
 										}
@@ -277,6 +282,48 @@ templ DashboardGridFragment(data DashboardViewData) {
 							</div>
 						}
 					</div>
+					if !data.KioskMode {
+						<details class="border-b border-line/60 bg-well/25 px-3.5 py-1.5 text-xs">
+							<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Edit tile</summary>
+							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/update", data.Dashboard.ID, w.Widget.ID)) } class="mt-2 pb-1 space-y-2">
+								<div class="grid grid-cols-3 gap-2">
+									<div class="col-span-2">
+										<label class="block text-[10px] text-mute mb-0.5">Title</label>
+										<input type="text" name="title" value={ w.Widget.Title } required class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
+									</div>
+									<div>
+										<label class="block text-[10px] text-mute mb-0.5">Row span</label>
+										<input type="number" name="row_span" value={ strconv.Itoa(w.Widget.RowSpan) } min="1" max="8" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+									</div>
+								</div>
+								if w.Widget.Kind == "metric_tile" {
+									<div class="grid grid-cols-2 gap-2 font-mono">
+										<div>
+											<label class="block font-sans text-[10px] text-mute mb-0.5">Warn threshold</label>
+											<input type="number" step="0.1" name="warn" value={ fmt.Sprintf("%.1f", w.Edit.Warn) } class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
+										</div>
+										<div>
+											<label class="block font-sans text-[10px] text-mute mb-0.5">Danger threshold</label>
+											<input type="number" step="0.1" name="danger" value={ fmt.Sprintf("%.1f", w.Edit.Danger) } class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
+										</div>
+									</div>
+								}
+								if w.Widget.Kind == "probe_group" {
+									<div>
+										<label class="block text-[10px] text-mute mb-0.5">Group filter (blank = all)</label>
+										<input type="text" name="group" value={ w.Edit.Group } class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+									</div>
+								}
+								if w.Widget.Kind == "quick_links" {
+									<div>
+										<label class="block text-[10px] text-mute mb-0.5">Links (Label | URL | Description)</label>
+										<textarea name="links_text" rows="3" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink">{ w.Edit.LinksText }</textarea>
+									</div>
+								}
+								<button type="submit" class="rounded bg-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-accent-hover cursor-pointer">Save tile</button>
+							</form>
+						</details>
+					}
 					<div class="p-3.5">
 						if w.ErrorMsg != "" {
 							<p class="text-xs text-bad">{ w.ErrorMsg }</p>
@@ -414,10 +461,11 @@ templ DashboardGridFragment(data DashboardViewData) {
 }
 
 func kioskHref(d store.Dashboard) string {
+	escSlug := url.PathEscape(d.Slug)
 	if d.AccessToken != "" {
-		return fmt.Sprintf("/d/%s?token=%s", d.Slug, d.AccessToken)
+		return fmt.Sprintf("/d/%s?token=%s", escSlug, url.QueryEscape(d.AccessToken))
 	}
-	return fmt.Sprintf("/d/%s", d.Slug)
+	return fmt.Sprintf("/d/%s", escSlug)
 }
 
 func metricBoxClass(status string) string {

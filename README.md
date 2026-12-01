@@ -4,20 +4,21 @@ A self-hosted server rack designer, live UniFi/homelab visualizer, and control p
 
 ## Overview
 
-`backplane` combines an interactive 19-inch rack elevation and patch-cable designer with live hardware telemetry, IPAM, health probes, alerting, and public kiosk displays. Bind mounted rack units to UniFi Network, Proxmox VE, and TrueNAS to see real-time switch port LEDs, PoE draw, connected clients, VMs, and ZFS pool health, and execute audited actions such as PoE port power-cycles and VM power controls. It ships as a single static pure-Go binary with embedded assets and SQLite persistence.
+`backplane` combines an interactive 19-inch rack elevation and patch-cable designer with live hardware telemetry, IPAM, health probes, alerting, and public LAN kiosk displays. Bind mounted rack units to UniFi Network, Proxmox VE, and TrueNAS to see real-time switch port LEDs, PoE status, connected clients, VMs, and ZFS pool health, and execute audited actions such as PoE port power-cycles, VM power controls, and Wake-on-LAN. Live telemetry is kept in memory so background polling never churns SQLite, and Rack Studio patches LEDs and meters in place without interrupting zoom, drag-and-drop, or patch mode. It ships as a single static pure-Go binary with embedded assets and SQLite persistence.
 
 ## Features
 
-* **Interactive rack studio**: three-pane front, rear, and split front/rear U-elevation bench with multi-U drag footprint previews, U-slot collision checks, click-to-mount empty slots, searchable hardware palette, zoom, keyboard shortcuts (`F`/`R`/`S`, `C`, `P`, `/`, `Esc`), and power/weight/space rollups.
-* **Live patch cabling**: interactive rubber-band Bezier cable patching between physical ports with hover cable tracing and instant port hover telemetry cards.
-* **Live UniFi Network integration**: connects to the official local UniFi Network Integration API v1 (`X-API-Key`) for real-time port link speeds, PoE wattage, connected clients per port, device telemetry, PoE port power-cycling, and device restarts.
-* **Proxmox VE & TrueNAS overlays**: displays live host CPU/RAM, VMs/LXCs with start/stop/reboot actions, and ZFS pool usage/health directly in the rack inspector, plus Wake-on-LAN.
-* **Built-in live simulator**: optional demo seed populates a sample 24U rack and simulated live telemetry using RFC 5737 documentation addresses so you can evaluate live LEDs and actions before connecting real credentials.
-* **IPAM & VLANs**: subnet utilization bars, CIDR validation, IP allocations, and one-click reconciliation from discovered UniFi clients, UniFi devices, and Proxmox VMs.
-* **Health probes & alerting**: hybrid ICMP, TCP, and HTTP monitors with 24-hour uptime percentages, latency sparklines, and Discord or generic JSON alert webhooks.
-* **Custom & public kiosk dashboards**: compose live rack elevations, switch port strips, metric tiles with warning/danger thresholds, probe groups, IPAM summaries, and quick-link cards, and expose selected dashboards read-only at `/d/<slug>` without credentials for rack monitors.
-* **Session auth & audit log**: PBKDF2-SHA256 administrator login, hashed `HttpOnly` session cookies, cross-origin protection, confirmation prompts, and an immutable audit log for all control actions.
-* **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS, vendored HTMX 2.0.10, and SQLite via `modernc.org/sqlite`.
+* **Interactive rack studio**: three-pane front, rear, and split front/rear U-elevation bench with multi-U drag footprint previews (including 1U nudging and full-depth rail preservation), U-slot collision checks, click-to-mount empty slots, searchable hardware palette with a custom template builder, zoom, keyboard shortcuts (`F`/`R`/`S`, `C`, `P`, `/`, `Esc`), and power/weight/space rollups.
+* **In-place live updates**: SSE-driven JSON telemetry updates patch port LEDs, PoE badges, LCM screens, CPU/RAM bars, probe status dots, and hover tooltips in place without resetting zoom, drag state, or patch mode.
+* **Live patch cabling**: interactive rubber-band Bezier cable patching between physical ports with one-cable-per-port validation, hover cable tracing, and instant port hover telemetry cards.
+* **Live UniFi Network integration**: paginated official UniFi Network Integration API v1 (`X-API-Key`, auto-detecting both UniFi OS `/proxy/network/integration/v1` and self-hosted `/integration/v1` controllers) with `SFP+`/`SFP28`/`QSFP` support, optional local classic-controller enrichment for per-port PoE watts and switch-port client maps, PoE port power-cycling, and device restarts.
+* **Proxmox VE & TrueNAS (25.10+)**: cluster-aware Proxmox VE `/cluster/resources` discovery, guest IP lookup, verified UPID task polling for VM/LXC start, graceful shutdown, force stop, and reboot; pure-Go stdlib WebSocket JSON-RPC 2.0 (`wss:///api/current`) for TrueNAS 25.04+/25.10+ ZFS pools and alerts; plus subnet-aware Wake-on-LAN.
+* **Opt-in live simulator**: pass `-demo` (or set `BACKPLANE_DEMO_SEED=true`) on an empty database to seed a sample 24U rack and simulated live telemetry using RFC 5737 documentation addresses.
+* **Site-scoped IPAM & VLANs**: numeric IPv4/IPv6 sorting, one-click Next Free IP allocation, in-place editing, live conflict detection without overwriting static/reserved allocations, and site-scoped reconciliation from live inventory.
+* **Health probes & incident alerting**: hybrid ICMP, TCP, and HTTP monitors with optional self-signed TLS skip, consecutive-failure flap damping, tracked open/resolved incidents, device-linked health badges in the rack elevation, and retried status-checked Discord or generic JSON webhooks with a built-in Test button.
+* **Custom & public LAN kiosk dashboards**: compose live rack elevations, switch port strips, metric tiles with editable warning/danger thresholds, probe groups, IPAM summaries, and editable quick-link cards. Dashboards start private by default and can be toggled to read-only public LAN kiosks at `/d/<slug>` (with optional `?token=` and iframe support).
+* **Hardened session auth & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login with password rotation (`/account`), per-IP login rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging.
+* **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS (auto-detected x64/arm64 with pinned SHA-256 verification), vendored HTMX 2.0.10, and SQLite via `modernc.org/sqlite`.
 
 ## Installation
 
@@ -45,9 +46,10 @@ cp .env.example .env
 make run
 ```
 
-Open `http://localhost:8080` to complete first-run administrator setup (or sign in if `BACKPLANE_ADMIN_USER` and `BACKPLANE_ADMIN_PASSWORD` are set). When `BACKPLANE_DEMO_SEED=true`, a read-only sample wall display is immediately available without login at `http://localhost:8080/d/rack-monitor`.
+Open `http://localhost:8080` to complete first-run administrator setup (or sign in if `BACKPLANE_ADMIN_USER` and `BACKPLANE_ADMIN_PASSWORD` are set). To try the built-in live simulator on an empty database, pass `-demo`:
 
 ```sh
+backplane -demo               # seed sample 24U rack & live simulator on an empty DB
 backplane -version            # print the version and exit
 backplane -addr :9090         # override listen address
 backplane -db /path/to/bp.db  # override SQLite database path
@@ -55,7 +57,7 @@ backplane -db /path/to/bp.db  # override SQLite database path
 
 ### Configuration
 
-Settings are read from environment variables, loaded from `-env` (default `.env`) if present. Existing environment variables take precedence.
+Settings are read from environment variables, loaded from `-env` (default `.env`) if present. Existing environment variables take precedence. Boolean values are strictly parsed (`true`/`false`/`1`/`0`).
 
 | Variable | Flag | Default | Description |
 | --- | --- | --- | --- |
@@ -70,34 +72,35 @@ Settings are read from environment variables, loaded from `-env` (default `.env`
 | `BACKPLANE_PROBE_INTERVAL` | | `30s` | Default interval for health probes |
 | `BACKPLANE_PROBE_TIMEOUT` | | `5s` | Timeout per health probe execution |
 | `BACKPLANE_HISTORY_RETENTION` | | `168h` | Retention window for probe latency history |
-| `BACKPLANE_DEMO_SEED` | | `true` | Seed a sample rack, simulator feed, and kiosk dashboard on an empty database |
+| `BACKPLANE_DEMO_SEED` | `-demo` | `false` | Seed a sample rack and simulator feed on an empty database |
 | | `-env` | `.env` | Path to optional `.env` file |
 | | `-version` | | Print version and exit |
 
 ## Integrations
 
-Configure integrations under **Integrations** in the web UI:
+Configure, edit, and test integrations under **Integrations** in the web UI:
 
-* **UniFi Network (v1 API)**: enter your console base URL (for example `https://gateway.example.local`) and an API key created under UniFi Network Settings > Integrations. Leave Site Ref blank to auto-discover the default site. Supports live port LEDs, PoE wattage, connected clients, PoE port power-cycle, and device restart.
-* **Proxmox VE**: enter your Proxmox base URL (for example `https://pve.example.local:8006`), token ID in Username (`user@pam!tokenname`), and token secret in API Key. Supports host/VM/LXC discovery and guest start, shutdown, stop, and reboot.
-* **TrueNAS**: enter your TrueNAS base URL (for example `https://nas.example.local`) and a Bearer API key. Read-only host info, ZFS pool health/capacity, and alert counts.
+* **UniFi Network (v1 API)**: enter your console or self-hosted controller base URL (for example `https://gateway.example.local`) and an API key created under UniFi Network Settings > Integrations. Leave Site Ref blank (or enter `default`) to auto-resolve the site UUID. Because official v1 omits per-port PoE wattage and switch-port client mappings, you may optionally configure local controller credentials to enrich ports with live PoE watts, custom port names, VLANs, and connected clients.
+* **Proxmox VE**: enter your Proxmox base URL (for example `https://pve.example.local:8006`), token ID in Username (`user@pam!tokenname`), and token secret in API Key. Uses `/cluster/resources` for cluster-aware node/VM/LXC discovery (filtering templates) and polls task UPIDs to confirm guest start, graceful shutdown, force stop, and reboot.
+* **TrueNAS (25.04+ / 25.10+)**: enter an `https://` or `wss://` URL (for example `https://nas.example.local`), optional Username (`auth.login_ex`), and an API key. Plain `http://`/`ws://` is refused because TrueNAS 25.04+ revokes plaintext API keys. Read-only host info, ZFS pool health/capacity, and alert counts via WebSocket JSON-RPC 2.0 (`/api/current`).
 
 ## Public Kiosk Dashboards
 
-Any dashboard under **Dashboards** can be marked **Public Kiosk** so a dedicated rack monitor or wall screen can open `/d/<slug>` with no credentials. Optionally set an access token to require `/d/<slug>?token=<value>`. Public routes are strictly read-only, never render control buttons, and stream live updates over Server-Sent Events.
+New dashboards start **Private** by default. Any dashboard under **Dashboards** can be explicitly toggled to **Public Kiosk** so a dedicated LAN rack monitor, wall display, or iframe can open `/d/<slug>` with full read-only telemetry and no credentials. Optionally set an access token to require `/d/<slug>?token=<value>`. Public routes are strictly read-only, never render control buttons, stream topic-scoped SSE updates with automatic fallback polling, and immediately disconnect if made private or token-rotated.
 
 ## Development
 
 ```sh
-make run      # generate assets and run locally as version dev
-make test     # run all tests
-make fmt      # format Go and templ files
-make lint     # run go vet and staticcheck
-make build    # build static bin/backplane
-make clean    # remove bin/ and generated assets
+make run           # generate assets and run locally as version dev
+make test          # run all tests with -race
+make fmt           # format Go and templ files
+make lint          # run go vet and staticcheck
+make build         # build static bin/backplane
+make smoke-browser # run zero-dep headless Chromium smoke test (requires Chrome/Chromium + Node)
+make clean         # remove bin/ and generated assets
 ```
 
-HTMX 2.0.10 is vendored in `assets/htmx.min.js`, and IBM Plex Sans / IBM Plex Mono (OFL-1.1) subsets are vendored in `assets/fonts/`. The Tailwind CSS standalone CLI is downloaded into `tools/` by `make generate`.
+HTMX 2.0.10 is vendored in `assets/htmx.min.js`, and IBM Plex Sans / IBM Plex Mono (OFL-1.1) subsets are vendored in `assets/fonts/`. The Tailwind CSS standalone CLI is downloaded into `tools/` by `make generate` with architecture detection and SHA-256 verification.
 
 ## Contributing
 
