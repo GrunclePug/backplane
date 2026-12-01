@@ -8,130 +8,133 @@ import (
 
 templ IPAMPage(meta PageMeta, sites []store.Site, networks []store.Network, selected *store.Network, allocs []store.IPAllocation, devices []store.Device) {
 	@AppShell(meta) {
-		<div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
 			<div>
-				<h1 class="text-xl font-semibold">IPAM &amp; VLANs</h1>
-				<p class="text-sm text-mute">Track subnets, VLAN tags, and static/DHCP allocations reconciled against live UniFi &amp; Proxmox inventory.</p>
+				<h1 class="text-xl font-semibold tracking-tight text-ink">Networks</h1>
+				<p class="text-sm text-mute mt-1">Subnets, VLANs, and IP allocations reconciled from live UniFi and Proxmox inventory.</p>
 			</div>
 			<form method="POST" action="/ipam/reconcile">
-				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-300 cursor-pointer">
-					Reconcile from Live Inventory
+				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
+					Reconcile live IPs
 				</button>
 			</form>
 		</div>
-		<div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-			<!-- Left: Subnets list + Add Subnet -->
-			<div class="lg:col-span-4 space-y-4">
-				<div class="space-y-2">
+		<div class="grid grid-cols-1 lg:grid-cols-12 border border-line rounded-md bg-panel overflow-hidden">
+			<!-- Left Rail: Subnets & New Subnet -->
+			<div class="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-line flex flex-col justify-between">
+				<div class="divide-y divide-line">
 					for _, n := range networks {
 						{{ isSel := selected != nil && selected.ID == n.ID }}
-						<a
-							href={ templ.SafeURL(fmt.Sprintf("/ipam?network=%d", n.ID)) }
-							class={ networkCardClass(isSel) }
-						>
+						<a href={ templ.SafeURL(fmt.Sprintf("/ipam?network=%d", n.ID)) } class={ networkRowClass(isSel) }>
 							<div class="flex items-center justify-between mb-1">
-								<span class="font-semibold text-sm text-ink">{ n.Name }</span>
-								<span class="rounded border border-line bg-raised px-1.5 py-0.5 font-mono text-[10px] text-accent">VLAN { strconv.Itoa(n.VLANID) }</span>
+								<span class="text-sm font-medium text-ink">{ n.Name }</span>
+								<span class="font-mono text-[11px] text-mute tabular">VLAN { strconv.Itoa(n.VLANID) }</span>
 							</div>
-							<div class="font-mono text-xs text-mute mb-2">{ n.CIDR } · GW { n.Gateway }</div>
-							<div class="h-1.5 rounded bg-raised overflow-hidden mb-1">
+							<div class="font-mono text-xs text-accent tabular mb-2">{ n.CIDR }</div>
+							<div class="h-1 rounded-full bg-well overflow-hidden mb-1">
 								<div class="h-full bg-accent" style={ fmt.Sprintf("width:%d%%", Pct(float64(n.AllocatedCount), float64(max(1, n.UsableCount)))) }></div>
 							</div>
-							<div class="flex justify-between font-mono text-[10px] text-mute">
-								<span>{ fmt.Sprintf("%d allocated", n.AllocatedCount) }</span>
+							<div class="flex justify-between font-mono text-[10px] text-faint tabular">
+								<span>{ fmt.Sprintf("%d assigned", n.AllocatedCount) }</span>
 								<span>{ fmt.Sprintf("%d usable", n.UsableCount) }</span>
 							</div>
 						</a>
 					}
 				</div>
-				<div class="rounded-lg border border-line bg-panel p-4">
-					<h2 class="text-xs font-mono uppercase tracking-wider text-mute mb-3">Add Subnet / VLAN</h2>
-					<form method="POST" action="/ipam/networks" class="space-y-2.5 text-xs">
-						<select name="site_id" class="w-full rounded border border-line bg-raised px-2.5 py-1.5">
+				<div class="border-t border-line bg-well/40 p-4">
+					<h2 class="text-xs font-semibold text-ink mb-2.5">Add subnet</h2>
+					<form method="POST" action="/ipam/networks" class="space-y-2 text-xs">
+						<select name="site_id" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
 							for _, s := range sites {
 								<option value={ strconv.FormatInt(s.ID, 10) }>{ s.Name }</option>
 							}
 						</select>
-						<input type="text" name="name" required placeholder="Subnet Name (e.g. Servers)" class="w-full rounded border border-line bg-raised px-2.5 py-1.5"/>
+						<input type="text" name="name" required placeholder="Subnet name" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
 						<div class="grid grid-cols-2 gap-2">
-							<input type="text" name="cidr" required placeholder="192.0.2.0/24" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 font-mono"/>
-							<input type="number" name="vlan_id" value="1" min="0" max="4094" placeholder="VLAN" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 font-mono"/>
+							<input type="text" name="cidr" required placeholder="192.0.2.0/24" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+							<input type="number" name="vlan_id" value="1" min="0" max="4094" placeholder="VLAN" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono tabular text-ink"/>
 						</div>
 						<div class="grid grid-cols-2 gap-2">
-							<input type="text" name="gateway" placeholder="Gateway IP" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 font-mono"/>
-							<input type="text" name="dns" placeholder="DNS IP" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 font-mono"/>
+							<input type="text" name="gateway" placeholder="Gateway IP" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+							<input type="text" name="dns" placeholder="DNS IP" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 						</div>
-						<button type="submit" class="w-full rounded bg-accent px-3 py-1.5 text-xs font-semibold text-slate-950 cursor-pointer">Create Subnet</button>
+						<button type="submit" class="w-full rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-accent-hover cursor-pointer">Create subnet</button>
 					</form>
 				</div>
 			</div>
-			<!-- Right: Selected Subnet Allocations -->
-			<div class="lg:col-span-8">
+			<!-- Right Main: Allocations Table -->
+			<div class="lg:col-span-8 flex flex-col">
 				if selected == nil {
-					<div class="rounded-lg border border-dashed border-line bg-panel/60 p-10 text-center text-sm text-mute">
-						Create a subnet on the left to manage IP allocations.
-					</div>
+					<div class="p-12 text-center text-sm text-mute">Add a subnet on the left to begin tracking addresses.</div>
 				} else {
-					<div class="rounded-lg border border-line bg-panel p-4">
-						<div class="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3 mb-4">
-							<div>
-								<h2 class="text-base font-semibold">{ selected.Name } <span class="font-mono text-sm text-accent">{ selected.CIDR }</span></h2>
-								<p class="text-xs font-mono text-mute">VLAN { strconv.Itoa(selected.VLANID) } · Gateway { selected.Gateway } · DNS { selected.DNS }</p>
+					<div class="border-b border-line bg-well/40 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+						<div>
+							<div class="flex items-baseline gap-2.5">
+								<h2 class="text-base font-semibold text-ink">{ selected.Name }</h2>
+								<span class="font-mono text-xs text-accent tabular">{ selected.CIDR }</span>
 							</div>
-							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/ipam/networks/%d/delete", selected.ID)) } data-confirm={ fmt.Sprintf("Delete subnet %q?", selected.Name) }>
-								<button type="submit" class="rounded border border-bad/40 bg-bad/10 px-2.5 py-1 text-xs font-mono text-bad cursor-pointer">Delete Subnet</button>
-							</form>
-						</div>
-						<!-- Add / Update IP Form -->
-						<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/ipam/networks/%d/allocations", selected.ID)) } class="grid grid-cols-2 md:grid-cols-6 gap-2 mb-4 text-xs">
-							<input type="text" name="ip" required placeholder="IP address" class="rounded border border-line bg-raised px-2 py-1.5 font-mono"/>
-							<input type="text" name="hostname" placeholder="Hostname" class="rounded border border-line bg-raised px-2 py-1.5 font-mono"/>
-							<input type="text" name="mac" placeholder="MAC (optional)" class="rounded border border-line bg-raised px-2 py-1.5 font-mono"/>
-							<select name="status" class="rounded border border-line bg-raised px-2 py-1.5 font-mono">
-								<option value="static">static</option>
-								<option value="dhcp">dhcp</option>
-								<option value="reserved">reserved</option>
-							</select>
-							<select name="device_id" class="rounded border border-line bg-raised px-2 py-1.5">
-								<option value="">No rack device</option>
-								for _, d := range devices {
-									<option value={ strconv.FormatInt(d.ID, 10) }>{ d.Name }</option>
+							<div class="font-mono text-[11px] text-mute mt-0.5 tabular">
+								VLAN { strconv.Itoa(selected.VLANID) }
+								if selected.Gateway != "" {
+									<span class="ml-3">Gateway { selected.Gateway }</span>
 								}
-							</select>
-							<button type="submit" class="rounded bg-accent px-3 py-1.5 font-semibold text-slate-950 cursor-pointer">Save IP</button>
-						</form>
-						<div class="overflow-x-auto">
-							<table class="w-full text-left text-xs font-mono">
-								<thead class="border-b border-line text-[10px] uppercase text-mute">
-									<tr>
-										<th class="py-2 pr-3">IP</th>
-										<th class="py-2 pr-3">Hostname</th>
-										<th class="py-2 pr-3">MAC</th>
-										<th class="py-2 pr-3">Status</th>
-										<th class="py-2 pr-3">Rack Device</th>
-										<th class="py-2 pr-3">Last Seen</th>
-										<th class="py-2"></th>
-									</tr>
-								</thead>
-								<tbody class="divide-y divide-line/60">
-									for _, a := range allocs {
-										<tr class="hover:bg-raised/40">
-											<td class="py-2 pr-3 text-accent font-semibold">{ a.IP }</td>
-											<td class="py-2 pr-3 text-ink">{ a.Hostname }</td>
-											<td class="py-2 pr-3 text-mute">{ a.MAC }</td>
-											<td class="py-2 pr-3"><span class={ ipStatusBadge(a.Status) }>{ a.Status }</span></td>
-											<td class="py-2 pr-3 text-mute">{ a.DeviceName }</td>
-											<td class="py-2 pr-3 text-mute">{ FormatAgo(a.LastSeenAt) }</td>
-											<td class="py-2 text-right">
-												<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/ipam/allocations/%d/delete?network=%d", a.ID, selected.ID)) }>
-													<button type="submit" class="text-mute hover:text-bad px-1 cursor-pointer">×</button>
-												</form>
-											</td>
-										</tr>
-									}
-								</tbody>
-							</table>
+								if selected.DNS != "" {
+									<span class="ml-3">DNS { selected.DNS }</span>
+								}
+							</div>
 						</div>
+						<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/ipam/networks/%d/delete", selected.ID)) } data-confirm={ fmt.Sprintf("Delete subnet %q and all of its IP records?", selected.Name) }>
+							<button type="submit" class="rounded border border-line bg-well px-2.5 py-1 text-xs text-mute hover:border-bad/50 hover:text-bad cursor-pointer">Delete subnet</button>
+						</form>
+					</div>
+					<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/ipam/networks/%d/allocations", selected.ID)) } class="grid grid-cols-2 md:grid-cols-6 gap-2 border-b border-line p-3.5 bg-panel text-xs">
+						<input type="text" name="ip" required placeholder="IP address" class="rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+						<input type="text" name="hostname" placeholder="Hostname" class="rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+						<input type="text" name="mac" placeholder="MAC address" class="rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+						<select name="status" class="rounded border border-line bg-well px-2 py-1.5 text-ink">
+							<option value="static">Static</option>
+							<option value="dhcp">DHCP</option>
+							<option value="reserved">Reserved</option>
+						</select>
+						<select name="device_id" class="rounded border border-line bg-well px-2 py-1.5 text-ink">
+							<option value="">Rack device</option>
+							for _, d := range devices {
+								<option value={ strconv.FormatInt(d.ID, 10) }>{ d.Name }</option>
+							}
+						</select>
+						<button type="submit" class="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-accent-hover cursor-pointer">Save IP</button>
+					</form>
+					<div class="overflow-x-auto flex-1">
+						<table class="w-full text-left text-xs font-mono tabular">
+							<thead class="border-b border-line font-sans text-[11px] text-mute bg-well/30">
+								<tr>
+									<th class="py-2.5 px-4 font-medium">Address</th>
+									<th class="py-2.5 px-3 font-medium">Hostname</th>
+									<th class="py-2.5 px-3 font-medium">MAC</th>
+									<th class="py-2.5 px-3 font-medium">Type</th>
+									<th class="py-2.5 px-3 font-medium">Rack unit</th>
+									<th class="py-2.5 px-3 font-medium">Last seen</th>
+									<th class="py-2.5 px-4"></th>
+								</tr>
+							</thead>
+							<tbody class="divide-y divide-line/60">
+								for _, a := range allocs {
+									<tr class="hover:bg-raised/40">
+										<td class="py-2 px-4 text-accent font-medium">{ a.IP }</td>
+										<td class="py-2 px-3 font-sans text-ink">{ a.Hostname }</td>
+										<td class="py-2 px-3 text-mute">{ a.MAC }</td>
+										<td class="py-2 px-3"><span class={ ipStatusBadge(a.Status) }>{ a.Status }</span></td>
+										<td class="py-2 px-3 font-sans text-mute">{ a.DeviceName }</td>
+										<td class="py-2 px-3 text-faint">{ FormatAgo(a.LastSeenAt) }</td>
+										<td class="py-2 px-4 text-right">
+											<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/ipam/allocations/%d/delete?network=%d", a.ID, selected.ID)) }>
+												<button type="submit" class="text-faint hover:text-bad px-1 cursor-pointer" title="Remove IP">×</button>
+											</form>
+										</td>
+									</tr>
+								}
+							</tbody>
+						</table>
 					</div>
 				}
 			</div>
@@ -139,22 +142,22 @@ templ IPAMPage(meta PageMeta, sites []store.Site, networks []store.Network, sele
 	}
 }
 
-func networkCardClass(selected bool) string {
+func networkRowClass(selected bool) string {
 	if selected {
-		return "block rounded-lg border border-accent bg-accent/10 p-3.5 transition-colors"
+		return "block p-4 bg-raised/70 border-l-2 border-l-accent"
 	}
-	return "block rounded-lg border border-line bg-panel p-3.5 hover:border-accent/50 transition-colors"
+	return "block p-4 hover:bg-raised/35 border-l-2 border-l-transparent transition-colors"
 }
 
 func ipStatusBadge(status string) string {
 	switch status {
 	case "static":
-		return "rounded bg-sky-500/15 border border-sky-500/35 px-1.5 py-0.5 text-[10px] text-sky-300"
+		return "rounded border border-accent/35 bg-accent/10 px-1.5 py-0.5 text-[10px] text-sky-300"
 	case "dhcp":
-		return "rounded bg-emerald-500/15 border border-emerald-500/35 px-1.5 py-0.5 text-[10px] text-emerald-300"
+		return "rounded border border-good/35 bg-good/10 px-1.5 py-0.5 text-[10px] text-emerald-300"
 	case "reserved":
-		return "rounded bg-amber-500/15 border border-amber-500/35 px-1.5 py-0.5 text-[10px] text-amber-300"
+		return "rounded border border-warn/35 bg-warn/10 px-1.5 py-0.5 text-[10px] text-amber-300"
 	default:
-		return "rounded bg-raised border border-line px-1.5 py-0.5 text-[10px] text-mute"
+		return "rounded border border-line bg-well px-1.5 py-0.5 text-[10px] text-mute"
 	}
 }

@@ -226,6 +226,47 @@ func (s *Store) UpdateWidgetLayout(ctx context.Context, widgetID int64, colSpan,
 	return err
 }
 
+// ReorderDashboardWidget shifts widgetID one step earlier ("up") or later ("down")
+// within its dashboard.
+func (s *Store) ReorderDashboardWidget(ctx context.Context, dashboardID, widgetID int64, dir string) error {
+	widgets, err := s.ListDashboardWidgets(ctx, dashboardID)
+	if err != nil {
+		return err
+	}
+	idx := -1
+	for i, w := range widgets {
+		if w.ID == widgetID {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return ErrNotFound
+	}
+	swapIdx := idx
+	if dir == "up" && idx > 0 {
+		swapIdx = idx - 1
+	} else if dir == "down" && idx < len(widgets)-1 {
+		swapIdx = idx + 1
+	}
+	if swapIdx == idx {
+		return nil
+	}
+	widgets[idx], widgets[swapIdx] = widgets[swapIdx], widgets[idx]
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for i, w := range widgets {
+		if _, err := tx.ExecContext(ctx, `UPDATE dashboard_widgets SET sort_order = ? WHERE id = ?`, i+1, w.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // DeleteDashboardWidget removes a widget from its dashboard.
 func (s *Store) DeleteDashboardWidget(ctx context.Context, widgetID int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM dashboard_widgets WHERE id = ?`, widgetID)

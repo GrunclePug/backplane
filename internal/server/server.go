@@ -107,6 +107,7 @@ func (s *Server) routes() {
 	auth("POST /racks", s.handleCreateRack)
 	auth("GET /racks/{id}", s.handleRackDetail)
 	auth("GET /racks/{id}/fragment", s.handleRackFragment)
+	auth("GET /racks/{id}/slot/{u}", s.handleSlotPicker)
 	auth("POST /racks/{id}/delete", s.handleDeleteRack)
 	auth("POST /racks/{id}/devices/from-template", s.handleMountTemplate)
 	auth("POST /racks/{id}/devices/{devId}/move", s.handleMoveDevice)
@@ -158,6 +159,7 @@ func (s *Server) routes() {
 	auth("POST /dashboards/{id}/update", s.handleUpdateDashboard)
 	auth("POST /dashboards/{id}/delete", s.handleDeleteDashboard)
 	auth("POST /dashboards/{id}/widgets", s.handleCreateWidget)
+	auth("POST /dashboards/{id}/widgets/{wid}/move", s.handleMoveWidget)
 	auth("POST /dashboards/{id}/widgets/{wid}/resize", s.handleResizeWidget)
 	auth("POST /dashboards/{id}/widgets/{wid}/delete", s.handleDeleteWidget)
 

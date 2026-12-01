@@ -44,6 +44,7 @@ func (s *Server) handleRacksIndex(w http.ResponseWriter, r *http.Request) {
 		live, _ := s.store.LoadRackLiveState(r.Context(), devs)
 		items = append(items, views.RackCardItem{
 			Rack:    rk,
+			Devices: devs,
 			Summary: store.SummarizeRack(rk, devs, cables, live.Devices),
 		})
 	}
@@ -97,7 +98,7 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 	if err != nil {
 		return views.RackViewData{}, err
 	}
-	if face != "rear" {
+	if face != "rear" && face != "split" {
 		face = "front"
 	}
 	devs, err := s.store.ListRackDevices(ctx, rackID)
@@ -126,11 +127,20 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 		liveDevs, _ = s.store.ListLiveDevices(ctx, 0)
 	}
 
+	var primaryRows, rearRows []views.RackRow
+	if face == "split" {
+		primaryRows = views.BuildRackRows(rk, devs, "front")
+		rearRows = views.BuildRackRows(rk, devs, "rear")
+	} else {
+		primaryRows = views.BuildRackRows(rk, devs, face)
+	}
+
 	return views.RackViewData{
 		Rack:         rk,
 		Face:         face,
 		Devices:      devs,
-		Rows:         views.BuildRackRows(rk, devs, face),
+		Rows:         primaryRows,
+		RearRows:     rearRows,
 		PortsByDev:   portsByDev,
 		Cables:       cables,
 		Live:         live,
@@ -158,7 +168,9 @@ func (s *Server) handleRackDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.RackDetailPage(s.pageMeta(r, data.Rack.Name, "racks"), data))
+	meta := s.pageMeta(r, data.Rack.Name, "racks")
+	meta.FullBleed = true
+	s.render(w, r, http.StatusOK, views.RackDetailPage(meta, data))
 }
 
 func (s *Server) handleRackFragment(w http.ResponseWriter, r *http.Request) {
@@ -172,7 +184,36 @@ func (s *Server) handleRackFragment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.RackWorkspaceFragment(data))
+	s.render(w, r, http.StatusOK, views.RackElevationsLiveFragment(data))
+}
+
+func (s *Server) handleSlotPicker(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	uPos, err := strconv.Atoi(r.PathValue("u"))
+	if err != nil || uPos < 1 {
+		http.Error(w, "invalid U slot", http.StatusBadRequest)
+		return
+	}
+	rk, err := s.store.GetRack(r.Context(), rackID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	face := r.URL.Query().Get("face")
+	if face != "rear" {
+		face = "front"
+	}
+	templates, _ := s.store.ListDeviceTemplates(r.Context())
+	s.render(w, r, http.StatusOK, views.SlotPickerFragment(views.SlotPickerData{
+		Rack:      rk,
+		UPosition: uPos,
+		Face:      face,
+		Templates: templates,
+	}))
 }
 
 func (s *Server) handleMountTemplate(w http.ResponseWriter, r *http.Request) {

@@ -13,13 +13,14 @@ import (
 
 // PageMeta holds shared shell metadata for authenticated pages.
 type PageMeta struct {
-	Title    string
-	Active   string // racks, dashboards, integrations, ipam, probes, audit
-	Username string
-	Version  string
-	SSEURL   string
-	Flash    string
-	FlashErr string
+	Title     string
+	Active    string // racks, dashboards, integrations, ipam, probes, audit
+	Username  string
+	Version   string
+	SSEURL    string
+	Flash     string
+	FlashErr  string
+	FullBleed bool
 }
 
 // RackRow represents either a mounted device span or an empty 1U slot in render order.
@@ -53,7 +54,6 @@ func BuildRackRows(rack store.Rack, devices []store.Device, face string) []RackR
 	}
 
 	var rows []RackRow
-	// Render visually from top U down to 1U.
 	for u := rack.UHeight; u >= 1; u-- {
 		if d, ok := devAt[u]; ok {
 			rows = append(rows, RackRow{
@@ -90,9 +90,10 @@ func displayU(rack store.Rack, physicalU int) int {
 // RackViewData holds everything needed to render the interactive rack workspace.
 type RackViewData struct {
 	Rack         store.Rack
-	Face         string // front | rear
+	Face         string // front | rear | split
 	Devices      []store.Device
 	Rows         []RackRow
+	RearRows     []RackRow
 	PortsByDev   map[int64][]store.DevicePort
 	Cables       []store.Cable
 	Live         store.RackLiveState
@@ -102,6 +103,14 @@ type RackViewData struct {
 	LiveDevices  []store.LiveDevice
 	ReadOnly     bool
 	Compact      bool
+}
+
+// SlotPickerData backs the quick-mount inspector opened when clicking an empty U slot.
+type SlotPickerData struct {
+	Rack      store.Rack
+	UPosition int
+	Face      string
+	Templates []store.DeviceTemplate
 }
 
 // DeviceInspectorData holds details for the right-hand device inspector drawer.
@@ -168,14 +177,111 @@ func CablesJSON(cables []store.Cable) string {
 	return string(b)
 }
 
-// QuickLink represents one button inside a Tabula-style quick_links dashboard widget.
+// PortHoverMeta is serialized into data-port-meta for instant hover telemetry cards.
+type PortHoverMeta struct {
+	Device     string  `json:"device"`
+	Port       string  `json:"port"`
+	Kind       string  `json:"kind"`
+	Up         bool    `json:"up"`
+	Speed      int     `json:"speed"`
+	PoEEnabled bool    `json:"poe_enabled"`
+	PoEW       float64 `json:"poe_w"`
+	PoEStd     string  `json:"poe_std,omitempty"`
+	Rx         string  `json:"rx,omitempty"`
+	Tx         string  `json:"tx,omitempty"`
+	Client     string  `json:"client,omitempty"`
+	ClientIP   string  `json:"client_ip,omitempty"`
+	ClientMAC  string  `json:"client_mac,omitempty"`
+}
+
+// PortMetaJSON produces compact JSON for the floating port hover card.
+func PortMetaJSON(devName string, p store.DevicePort, lp *store.LivePort) string {
+	m := PortHoverMeta{
+		Device:     devName,
+		Port:       p.Name,
+		Kind:       strings.ToUpper(strings.ReplaceAll(p.Kind, "_", "+")),
+		PoEEnabled: p.PoECapable,
+	}
+	if lp != nil {
+		m.Up = strings.EqualFold(lp.State, "UP")
+		m.Speed = lp.SpeedMbps
+		m.PoEEnabled = lp.PoEEnabled || lp.PoEActive
+		m.PoEW = lp.PoEPowerW
+		m.PoEStd = lp.PoEStandard
+		if lp.RxBps > 0 {
+			m.Rx = FormatBps(lp.RxBps)
+		}
+		if lp.TxBps > 0 {
+			m.Tx = FormatBps(lp.TxBps)
+		}
+		m.Client = lp.ConnectedClientName
+		m.ClientIP = lp.ConnectedClientIP
+		m.ClientMAC = lp.ConnectedClientMAC
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// SplitPortBanks divides a device's ports into primary copper/keystone/outlet ports
+// and dedicated SFP/optical cages so UniFi switches render authentically.
+func SplitPortBanks(ports []store.DevicePort) (primary []store.DevicePort, optical []store.DevicePort) {
+	for _, p := range ports {
+		switch p.Kind {
+		case "sfp", "sfp_plus", "sfp28", "qsfp":
+			optical = append(optical, p)
+		default:
+			primary = append(primary, p)
+		}
+	}
+	return primary, optical
+}
+
+// DriveBaySlice returns a slice of bay indices for rendering realistic server sleds.
+func DriveBaySlice(uHeight int, category string) []int {
+	if category != "server" && category != "nas" {
+		return nil
+	}
+	count := 4
+	switch {
+	case uHeight >= 4:
+		count = 12
+	case uHeight == 3:
+		count = 9
+	case uHeight == 2:
+		count = 8
+	}
+	out := make([]int, count)
+	for i := range count {
+		out[i] = i + 1
+	}
+	return out
+}
+
+// TemplateCategoryGroup maps fine-grained template categories to palette filter tabs.
+func TemplateCategoryGroup(cat string) string {
+	switch cat {
+	case "switch", "gateway", "patch_panel", "ap":
+		return "network"
+	case "server", "nas":
+		return "compute"
+	case "pdu", "ups":
+		return "power"
+	default:
+		return "chassis"
+	}
+}
+
+// QuickLink represents one shortcut inside a quick_links dashboard widget.
 type QuickLink struct {
 	Label string `json:"label"`
 	URL   string `json:"url"`
 	Desc  string `json:"desc"`
 }
 
-// MetricTileData holds an evaluated Metrix-style KPI tile with threshold coloring.
+// MetricTileData holds an evaluated KPI tile with threshold coloring.
 type MetricTileData struct {
 	Value    string
 	Sublabel string
@@ -269,7 +375,7 @@ func FormatUptime(sec int64) string {
 // FormatAgo returns a short relative duration string.
 func FormatAgo(t *time.Time) string {
 	if t == nil || t.IsZero() {
-		return "never"
+		return "Never"
 	}
 	d := time.Since(*t)
 	switch {
@@ -290,8 +396,10 @@ func PortLEDClass(lp *store.LivePort) string {
 		return ""
 	}
 	switch {
-	case lp.SpeedMbps >= 2500:
+	case lp.SpeedMbps >= 10000:
 		return "port-up-10g"
+	case lp.SpeedMbps >= 2500:
+		return "port-up-25g"
 	case lp.SpeedMbps >= 1000:
 		return "port-up-1g"
 	default:
@@ -309,30 +417,6 @@ func PortKindClass(kind string) string {
 	default:
 		return ""
 	}
-}
-
-// PortTooltip builds a compact hover tooltip for a physical rack port.
-func PortTooltip(devName string, p store.DevicePort, lp *store.LivePort) string {
-	var parts []string
-	parts = append(parts, fmt.Sprintf("%s · %s (%s)", devName, p.Name, strings.ToUpper(p.Kind)))
-	if lp != nil {
-		if strings.EqualFold(lp.State, "UP") {
-			parts = append(parts, fmt.Sprintf("UP %d Mbps", lp.SpeedMbps))
-		} else {
-			parts = append(parts, "DOWN")
-		}
-		if lp.PoEActive {
-			parts = append(parts, fmt.Sprintf("PoE %.1fW (%s)", lp.PoEPowerW, lp.PoEStandard))
-		}
-		if lp.ConnectedClientName != "" {
-			client := lp.ConnectedClientName
-			if lp.ConnectedClientIP != "" {
-				client += " [" + lp.ConnectedClientIP + "]"
-			}
-			parts = append(parts, "→ "+client)
-		}
-	}
-	return strings.Join(parts, " | ")
 }
 
 // SafeHref returns a sanitized URL for links (http, https, or relative /path only).
@@ -404,5 +488,23 @@ func ColSpanClass(span int) string {
 		return "md:col-span-11"
 	default:
 		return "md:col-span-12"
+	}
+}
+
+// RowSpanClass maps widget row spans so tall rack elevations sit flush beside right-hand tiles.
+func RowSpanClass(span int) string {
+	switch span {
+	case 2:
+		return "md:row-span-2"
+	case 3:
+		return "md:row-span-3"
+	case 4:
+		return "md:row-span-4"
+	case 5:
+		return "md:row-span-5"
+	case 6:
+		return "md:row-span-6"
+	default:
+		return ""
 	}
 }

@@ -8,8 +8,8 @@ A self-hosted server rack designer, live UniFi/homelab visualizer, and control p
 
 ## Features
 
-* **Interactive rack designer**: front and rear U-elevation editor with drag-and-drop placement, U-slot collision detection, hardware templates, and power/weight/space rollups.
-* **Port-level patch cabling**: click-to-patch cable routing rendered as an SVG Bezier overlay with hover cable tracing.
+* **Interactive rack studio**: three-pane front, rear, and split front/rear U-elevation bench with multi-U drag footprint previews, U-slot collision checks, click-to-mount empty slots, searchable hardware palette, zoom, keyboard shortcuts (`F`/`R`/`S`, `C`, `P`, `/`, `Esc`), and power/weight/space rollups.
+* **Live patch cabling**: interactive rubber-band Bezier cable patching between physical ports with hover cable tracing and instant port hover telemetry cards.
 * **Live UniFi Network integration**: connects to the official local UniFi Network Integration API v1 (`X-API-Key`) for real-time port link speeds, PoE wattage, connected clients per port, device telemetry, PoE port power-cycling, and device restarts.
 * **Proxmox VE & TrueNAS overlays**: displays live host CPU/RAM, VMs/LXCs with start/stop/reboot actions, and ZFS pool usage/health directly in the rack inspector, plus Wake-on-LAN.
 * **Built-in live simulator**: optional demo seed populates a sample 24U rack and simulated live telemetry using RFC 5737 documentation addresses so you can evaluate live LEDs and actions before connecting real credentials.
@@ -97,7 +97,7 @@ make build    # build static bin/backplane
 make clean    # remove bin/ and generated assets
 ```
 
-HTMX 2.0.10 is vendored in `assets/htmx.min.js`. The Tailwind CSS standalone CLI is downloaded into `tools/` by `make generate`.
+HTMX 2.0.10 is vendored in `assets/htmx.min.js`, and IBM Plex Sans / IBM Plex Mono (OFL-1.1) subsets are vendored in `assets/fonts/`. The Tailwind CSS standalone CLI is downloaded into `tools/` by `make generate`.
 
 ## Contributing
 

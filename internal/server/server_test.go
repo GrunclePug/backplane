@@ -71,7 +71,7 @@ func TestAuthAndPublicKioskIsolation(t *testing.T) {
 		t.Fatalf("expected 200 for public kiosk /d/rack-monitor, got %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "KIOSK · READ-ONLY") || strings.Contains(body, "Power Cycle PoE") {
+	if !strings.Contains(body, "Read-only display") || strings.Contains(body, "Power Cycle PoE") {
 		t.Fatalf("kiosk response should be read-only without action buttons")
 	}
 
@@ -172,7 +172,54 @@ func TestAuthAndPublicKioskIsolation(t *testing.T) {
 		t.Fatalf("expected power_cycle_port audit entry, got %+v", entries)
 	}
 
-	// 8. Logout invalidates the session immediately.
+	// 8. Split Front+Rear view, click-to-mount slot picker, widget reorder, and embedded font asset.
+	racks, _ := st.ListRacks(context.Background())
+	rkID := strconv.FormatInt(racks[0].ID, 10)
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+rkID+"?face=split", nil)
+	req.AddCookie(sessCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Front elevation") || !strings.Contains(rec.Body.String(), "Rear elevation") {
+		t.Fatalf("expected both front and rear elevations in split view, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "port_a_id") || strings.Contains(rec.Body.String(), "@templ.Raw") {
+		t.Fatalf("expected serialized cable JSON in data-cables attribute")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+rkID+"/slot/18?face=front", nil)
+	req.AddCookie(sessCookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Mount at U18") {
+		t.Fatalf("expected slot picker for U18, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/assets/fonts/ibm-plex-sans-400.woff2", nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.Len() < 1000 {
+		t.Fatalf("expected embedded IBM Plex font, got %d len=%d", rec.Code, rec.Body.Len())
+	}
+
+	dashes, _ := st.ListDashboards(context.Background())
+	widgetsBefore, _ := st.ListDashboardWidgets(context.Background(), dashes[0].ID)
+	if len(widgetsBefore) >= 2 {
+		moveForm := url.Values{"dir": {"up"}}
+		req = httptest.NewRequest(http.MethodPost, "/dashboards/"+strconv.FormatInt(dashes[0].ID, 10)+"/widgets/"+strconv.FormatInt(widgetsBefore[1].ID, 10)+"/move", strings.NewReader(moveForm.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(sessCookie)
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("widget move failed: %d", rec.Code)
+		}
+		widgetsAfter, _ := st.ListDashboardWidgets(context.Background(), dashes[0].ID)
+		if widgetsAfter[0].ID != widgetsBefore[1].ID {
+			t.Fatalf("expected widget %d moved to first slot, got %d", widgetsBefore[1].ID, widgetsAfter[0].ID)
+		}
+	}
+
+	// 9. Logout invalidates the session immediately.
 	req = httptest.NewRequest(http.MethodPost, "/logout", nil)
 	req.AddCookie(sessCookie)
 	rec = httptest.NewRecorder()

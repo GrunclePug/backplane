@@ -7,80 +7,87 @@ templ AuthPage(mode string, errMsg string, version string) {
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			if mode == "setup" {
-				<title>Initial Setup · backplane</title>
+				<title>Initial setup — backplane</title>
 			} else {
-				<title>Sign In · backplane</title>
+				<title>Sign in — backplane</title>
 			}
 			<link rel="stylesheet" href="/assets/app.css"/>
 		</head>
-		<body class="min-h-screen bg-base text-ink flex items-center justify-center p-4">
-			<div class="w-full max-w-sm rounded-lg border border-line bg-panel p-6 shadow-2xl">
-				<div class="flex items-center justify-between mb-6">
-					<div class="flex items-center gap-2 font-mono text-base font-bold tracking-wider">
-						<span class="inline-block h-3 w-3 rounded-sm bg-accent shadow-[0_0_10px_#38bdf8]"></span>
-						BACKPLANE
+		<body class="min-h-screen bench-grid text-ink flex items-center justify-center p-4">
+			<div class="w-full max-w-[380px] rounded-md border border-line-strong bg-panel shadow-2xl overflow-hidden">
+				<div class="border-b border-line bg-well/70 px-6 py-4 flex items-center justify-between">
+					<div class="flex items-center gap-2.5">
+						<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+							<rect x="1" y="1" width="16" height="16" rx="2" stroke="#8C95A3" stroke-width="1.25"></rect>
+							<rect x="3.5" y="4" width="11" height="2.6" rx="0.6" fill="#D5DAE0"></rect>
+							<rect x="3.5" y="8" width="11" height="2.6" rx="0.6" fill="#2F7CF6"></rect>
+							<rect x="3.5" y="12" width="7" height="2.2" rx="0.6" fill="#596270"></rect>
+						</svg>
+						<span class="text-sm font-semibold tracking-tight">backplane</span>
 					</div>
-					<span class="font-mono text-xs text-mute">{ version }</span>
+					<span class="font-mono text-[11px] text-faint">v{ version }</span>
 				</div>
-				if mode == "setup" {
-					<h1 class="text-lg font-semibold mb-1">Create administrator account</h1>
-					<p class="text-xs text-mute mb-5">First run detected. Set the admin login for rack editing and live device controls.</p>
-				} else {
-					<h1 class="text-lg font-semibold mb-1">Sign in</h1>
-					<p class="text-xs text-mute mb-5">Public kiosk dashboards under <code class="text-accent">/d/&lt;slug&gt;</code> stay accessible without signing in.</p>
-				}
-				if errMsg != "" {
-					<div class="mb-4 rounded border border-bad/50 bg-bad/15 px-3 py-2 text-xs text-red-200 font-mono">
-						{ errMsg }
-					</div>
-				}
-				<form method="POST" action={ templ.SafeURL("/" + mode) } class="space-y-4">
-					<div>
-						<label class="block text-xs font-medium text-mute mb-1">Username</label>
-						<input
-							type="text"
-							name="username"
-							required
-							autofocus
-							autocomplete="username"
-							class="w-full rounded border border-line bg-raised px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
-						/>
-					</div>
-					<div>
-						<label class="block text-xs font-medium text-mute mb-1">Password</label>
-						<input
-							type="password"
-							name="password"
-							required
-							minlength="8"
-							autocomplete={ authAutocomplete(mode) }
-							class="w-full rounded border border-line bg-raised px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
-						/>
-					</div>
+				<div class="p-6">
 					if mode == "setup" {
-						<div>
-							<label class="block text-xs font-medium text-mute mb-1">Confirm password</label>
-							<input
-								type="password"
-								name="confirm_password"
-								required
-								minlength="8"
-								autocomplete="new-password"
-								class="w-full rounded border border-line bg-raised px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
-							/>
+						<h1 class="text-base font-semibold tracking-tight mb-1">Create administrator account</h1>
+						<p class="text-xs text-mute mb-5 leading-relaxed">Set the login used for rack editing and live device controls.</p>
+					} else {
+						<h1 class="text-base font-semibold tracking-tight mb-1">Sign in</h1>
+						<p class="text-xs text-mute mb-5 leading-relaxed">Public displays under <code class="font-mono text-ink">/d/&lt;slug&gt;</code> remain available without signing in.</p>
+					}
+					if errMsg != "" {
+						<div class="mb-4 rounded border border-bad/50 bg-bad/15 px-3 py-2 text-xs text-red-200">
+							{ errMsg }
 						</div>
 					}
-					<button
-						type="submit"
-						class="w-full rounded bg-accent px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-300 transition-colors cursor-pointer"
-					>
+					<form method="POST" action={ templ.SafeURL("/" + mode) } class="space-y-4">
+						<div>
+							<label class="block text-xs text-mute mb-1.5">Username</label>
+							<input
+								type="text"
+								name="username"
+								required
+								autofocus
+								autocomplete="username"
+								class="w-full rounded border border-line bg-well px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+							/>
+						</div>
+						<div>
+							<label class="block text-xs text-mute mb-1.5">Password</label>
+							<input
+								type="password"
+								name="password"
+								required
+								minlength="8"
+								autocomplete={ authAutocomplete(mode) }
+								class="w-full rounded border border-line bg-well px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+							/>
+						</div>
 						if mode == "setup" {
-							Create account &amp; continue
-						} else {
-							Sign in
+							<div>
+								<label class="block text-xs text-mute mb-1.5">Confirm password</label>
+								<input
+									type="password"
+									name="confirm_password"
+									required
+									minlength="8"
+									autocomplete="new-password"
+									class="w-full rounded border border-line bg-well px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+								/>
+							</div>
 						}
-					</button>
-				</form>
+						<button
+							type="submit"
+							class="w-full rounded bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover transition-colors cursor-pointer"
+						>
+							if mode == "setup" {
+								Create account
+							} else {
+								Sign in
+							}
+						</button>
+					</form>
+				</div>
 			</div>
 		</body>
 	</html>

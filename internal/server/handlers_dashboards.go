@@ -189,6 +189,22 @@ func (s *Server) handleCreateWidget(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/dashboards/%d", dashID), http.StatusSeeOther)
 }
 
+func (s *Server) handleMoveWidget(w http.ResponseWriter, r *http.Request) {
+	dashID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	wid, err := parseID(r.PathValue("wid"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	_ = r.ParseForm()
+	_ = s.store.ReorderDashboardWidget(r.Context(), dashID, wid, r.FormValue("dir"))
+	http.Redirect(w, r, fmt.Sprintf("/dashboards/%d", dashID), http.StatusSeeOther)
+}
+
 func (s *Server) handleResizeWidget(w http.ResponseWriter, r *http.Request) {
 	dashID, err := parseID(r.PathValue("id"))
 	if err != nil {

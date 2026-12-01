@@ -13,14 +13,14 @@ type ProbeCardData struct {
 
 templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, webhooks []store.AlertWebhook, alerts []store.AlertEvent) {
 	@AppShell(meta) {
-		<div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
 			<div>
-				<h1 class="text-xl font-semibold">Health Probes &amp; Alerts</h1>
-				<p class="text-sm text-mute">Hybrid ICMP, TCP, and HTTP monitors with 24h uptime, latency sparklines, and webhook notifications.</p>
+				<h1 class="text-xl font-semibold tracking-tight text-ink">Monitors</h1>
+				<p class="text-sm text-mute mt-1">Hybrid ICMP, TCP, and HTTP uptime checks with latency history and outage notifications.</p>
 			</div>
 			<form method="POST" action="/probes/run-all">
-				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-300 cursor-pointer">
-					Run All Probes
+				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
+					Run checks now
 				</button>
 			</form>
 		</div>
@@ -33,86 +33,88 @@ templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, 
 		>
 			@ProbesListFragment(probes)
 		</div>
-		<div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-			<!-- Add Probe -->
-			<div class="lg:col-span-4 rounded-lg border border-line bg-panel p-4">
-				<h2 class="text-xs font-mono uppercase tracking-wider text-mute mb-3">Add Health Probe</h2>
+		<div class="grid grid-cols-1 lg:grid-cols-12 border border-line rounded-md bg-panel overflow-hidden">
+			<!-- New Monitor -->
+			<div class="lg:col-span-4 p-4 border-b lg:border-b-0 lg:border-r border-line">
+				<h2 class="text-xs font-semibold text-ink mb-3">Add monitor</h2>
 				<form method="POST" action="/probes" class="space-y-2.5 text-xs">
-					<input type="text" name="name" required placeholder="Probe Name (e.g. Proxmox Web UI)" class="w-full rounded border border-line bg-raised px-2.5 py-1.5"/>
+					<input type="text" name="name" required placeholder="Monitor name" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
 					<div class="grid grid-cols-2 gap-2">
-						<input type="text" name="group_name" value="infrastructure" placeholder="Group" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 font-mono"/>
-						<select name="kind" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 font-mono">
-							<option value="tcp">TCP (host:port)</option>
-							<option value="http">HTTP / HTTPS URL</option>
-							<option value="icmp">ICMP Ping (host)</option>
+						<input type="text" name="group_name" value="infrastructure" placeholder="Group" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+						<select name="kind" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
+							<option value="tcp">TCP port</option>
+							<option value="http">HTTP / HTTPS</option>
+							<option value="icmp">ICMP ping</option>
 						</select>
 					</div>
-					<input type="text" name="target" required placeholder="192.0.2.11:8006 or https://..." class="w-full rounded border border-line bg-raised px-2.5 py-1.5 font-mono"/>
+					<input type="text" name="target" required placeholder="host:port or https://..." class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 					<div class="grid grid-cols-2 gap-2">
 						<div>
-							<label class="block text-[10px] text-mute mb-0.5">Interval (sec)</label>
-							<input type="number" name="interval_sec" value="30" min="5" class="w-full rounded border border-line bg-raised px-2 py-1 font-mono"/>
+							<label class="block text-[11px] text-mute mb-0.5">Interval (sec)</label>
+							<input type="number" name="interval_sec" value="30" min="5" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono tabular text-ink"/>
 						</div>
 						<div>
-							<label class="block text-[10px] text-mute mb-0.5">HTTP Expect Status</label>
-							<input type="number" name="expected_status" value="200" min="100" max="599" class="w-full rounded border border-line bg-raised px-2 py-1 font-mono"/>
+							<label class="block text-[11px] text-mute mb-0.5">Expected HTTP status</label>
+							<input type="number" name="expected_status" value="200" min="100" max="599" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono tabular text-ink"/>
 						</div>
 					</div>
-					<select name="device_id" class="w-full rounded border border-line bg-raised px-2.5 py-1.5">
-						<option value="">Link to rack device (optional)</option>
+					<select name="device_id" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
+						<option value="">Attach to rack device (optional)</option>
 						for _, d := range devices {
 							<option value={ strconv.FormatInt(d.ID, 10) }>{ d.Name }</option>
 						}
 					</select>
-					<button type="submit" class="w-full rounded bg-accent px-3 py-1.5 font-semibold text-slate-950 cursor-pointer">Add Probe</button>
+					<button type="submit" class="w-full rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-accent-hover cursor-pointer">Add monitor</button>
 				</form>
 			</div>
-			<!-- Alert Webhooks -->
-			<div class="lg:col-span-4 rounded-lg border border-line bg-panel p-4">
-				<h2 class="text-xs font-mono uppercase tracking-wider text-mute mb-3">Alert Webhooks ({ strconv.Itoa(len(webhooks)) })</h2>
-				<div class="space-y-2 mb-3">
-					for _, w := range webhooks {
-						<div class="flex items-center justify-between gap-2 rounded border border-line bg-raised px-2.5 py-1.5 text-xs font-mono">
-							<div class="truncate">
-								<span class="text-accent uppercase text-[10px] mr-1.5">{ w.Kind }</span>
-								<span class="text-ink">{ w.Name }</span>
+			<!-- Notifications -->
+			<div class="lg:col-span-4 p-4 border-b lg:border-b-0 lg:border-r border-line">
+				<h2 class="text-xs font-semibold text-ink mb-3">Notifications</h2>
+				if len(webhooks) > 0 {
+					<div class="divide-y divide-line rounded border border-line bg-well/60 mb-3 text-xs">
+						for _, w := range webhooks {
+							<div class="flex items-center justify-between gap-2 px-2.5 py-2">
+								<div class="truncate">
+									<span class="font-medium text-ink">{ w.Name }</span>
+									<span class="font-mono text-[10px] text-mute ml-2">{ w.Kind }</span>
+								</div>
+								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/webhooks/%d/delete", w.ID)) }>
+									<button type="submit" class="text-faint hover:text-bad cursor-pointer">×</button>
+								</form>
 							</div>
-							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/webhooks/%d/delete", w.ID)) }>
-								<button type="submit" class="text-mute hover:text-bad cursor-pointer">×</button>
-							</form>
-						</div>
-					}
-				</div>
+						}
+					</div>
+				}
 				<form method="POST" action="/alerts/webhooks" class="space-y-2 text-xs">
 					<div class="grid grid-cols-2 gap-2">
-						<input type="text" name="name" required placeholder="Discord Homelab" class="rounded border border-line bg-raised px-2 py-1.5"/>
-						<select name="kind" class="rounded border border-line bg-raised px-2 py-1.5 font-mono">
+						<input type="text" name="name" required placeholder="Channel name" class="rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
+						<select name="kind" class="rounded border border-line bg-well px-2.5 py-1.5 text-ink">
 							<option value="discord">Discord</option>
-							<option value="generic">Generic JSON</option>
+							<option value="generic">JSON webhook</option>
 						</select>
 					</div>
-					<input type="url" name="url" required placeholder="https://discord.com/api/webhooks/..." class="w-full rounded border border-line bg-raised px-2 py-1.5 font-mono"/>
-					<button type="submit" class="w-full rounded border border-accent/50 bg-accent/10 px-3 py-1.5 font-semibold text-accent hover:bg-accent hover:text-slate-950 cursor-pointer">Add Webhook</button>
+					<input type="url" name="url" required placeholder="https://discord.com/api/webhooks/..." class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+					<button type="submit" class="w-full rounded border border-line-strong bg-raised px-3 py-1.5 font-medium text-ink hover:border-accent cursor-pointer">Add notification target</button>
 				</form>
 			</div>
-			<!-- Recent Alerts -->
-			<div class="lg:col-span-4 rounded-lg border border-line bg-panel p-4">
-				<h2 class="text-xs font-mono uppercase tracking-wider text-mute mb-3">Recent Alert Events</h2>
+			<!-- Recent Incidents -->
+			<div class="lg:col-span-4 p-4">
+				<h2 class="text-xs font-semibold text-ink mb-3">Recent alerts</h2>
 				if len(alerts) == 0 {
-					<p class="text-xs text-mute">No alerts recorded yet.</p>
+					<p class="text-xs text-mute">No state changes or outages recorded.</p>
 				} else {
-					<div class="max-h-72 overflow-y-auto space-y-2 text-xs font-mono">
+					<div class="max-h-72 overflow-y-auto divide-y divide-line text-xs">
 						for _, a := range alerts {
-							<div class="rounded border border-line bg-raised/60 p-2.5">
-								<div class="flex items-center justify-between gap-2 mb-0.5">
+							<div class="py-2">
+								<div class="flex items-center justify-between gap-2">
 									<span class={ alertSeverityClass(a.Severity) }>{ a.Title }</span>
 									if !a.Acknowledged {
 										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/%d/ack", a.ID)) }>
-											<button type="submit" class="text-[10px] text-accent hover:underline cursor-pointer">Ack</button>
+											<button type="submit" class="text-[11px] text-accent hover:underline cursor-pointer">Acknowledge</button>
 										</form>
 									}
 								</div>
-								<div class="text-[11px] text-mute">{ a.Message }</div>
+								<div class="font-mono text-[11px] text-mute mt-0.5">{ a.Message }</div>
 							</div>
 						}
 					</div>
@@ -124,60 +126,62 @@ templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, 
 
 templ ProbesListFragment(probes []ProbeCardData) {
 	if len(probes) == 0 {
-		<div class="rounded-lg border border-dashed border-line bg-panel/60 p-8 text-center text-sm text-mute">
-			No health probes configured yet.
+		<div class="rounded-md border border-dashed border-line-strong bg-panel/60 p-8 text-center text-sm text-mute">
+			No monitors configured yet.
 		</div>
 	} else {
-		<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+		<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
 			for _, pc := range probes {
-				<div class="rounded-lg border border-line bg-panel p-4 flex flex-col justify-between gap-2">
+				<div class="rounded-md border border-line bg-panel p-4 flex flex-col justify-between gap-3">
 					<div class="flex items-start justify-between gap-2">
 						<div class="min-w-0">
 							<div class="flex items-center gap-2">
 								<span class={ probeDotClass(pc.Probe.LastStatus, pc.Probe.Enabled) }></span>
 								<span class="font-semibold text-sm text-ink truncate">{ pc.Probe.Name }</span>
 							</div>
-							<div class="font-mono text-[11px] text-mute truncate mt-0.5">
-								{ pc.Probe.GroupName } · { pc.Probe.Kind } · { pc.Probe.Target }
+							<div class="font-mono text-[11px] text-mute truncate mt-1">
+								{ pc.Probe.Target }
+								<span class="ml-2 text-faint">{ pc.Probe.Kind }</span>
+								<span class="ml-2 text-faint">{ pc.Probe.GroupName }</span>
 							</div>
 						</div>
-						<div class="flex items-center gap-1 shrink-0 font-mono text-[10px]">
+						<div class="flex items-center gap-1 shrink-0 text-[11px]">
 							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/probes/%d/toggle", pc.Probe.ID)) }>
-								<button type="submit" class="rounded border border-line bg-raised px-1.5 py-0.5 text-mute hover:text-ink cursor-pointer">
+								<button type="submit" class="rounded border border-line bg-well px-2 py-0.5 text-mute hover:text-ink cursor-pointer">
 									if pc.Probe.Enabled {
 										Pause
 									} else {
-										Enable
+										Resume
 									}
 								</button>
 							</form>
 							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/probes/%d/delete", pc.Probe.ID)) }>
-								<button type="submit" class="rounded border border-bad/40 px-1.5 py-0.5 text-bad hover:bg-bad/15 cursor-pointer">×</button>
+								<button type="submit" class="rounded px-1.5 py-0.5 text-faint hover:text-bad cursor-pointer" title="Delete monitor">×</button>
 							</form>
 						</div>
 					</div>
 					if len(pc.Samples) > 1 {
-						<svg viewBox="0 0 220 34" class="w-full h-8 overflow-visible">
+						<svg viewBox="0 0 240 34" class="w-full h-8 overflow-visible">
 							<polyline
 								fill="none"
-								stroke="#38bdf8"
+								stroke="#2f7cf6"
 								stroke-width="1.5"
-								points={ SparklinePoints(pc.Samples, 220, 34) }
+								points={ SparklinePoints(pc.Samples, 240, 34) }
 							></polyline>
 						</svg>
 					}
-					<div class="flex items-center justify-between border-t border-line/60 pt-2 font-mono text-[11px]">
+					<div class="flex items-center justify-between border-t border-line pt-2.5 font-mono text-[11px] tabular">
 						<span>
 							if pc.Probe.LastStatus == "up" {
-								<span class="text-good font-semibold">UP</span>
-								<span class="text-mute ml-1.5">{ fmt.Sprintf("%.1f ms", pc.Probe.LastRTTMS) }</span>
+								<span class="text-good font-medium">Up</span>
+								<span class="text-mute ml-2">{ fmt.Sprintf("%.1f ms", pc.Probe.LastRTTMS) }</span>
 							} else if pc.Probe.LastStatus == "degraded" {
-								<span class="text-warn font-semibold">DEGRADED</span>
-								<span class="text-mute ml-1.5">{ fmt.Sprintf("%.0f%% loss", pc.Probe.LastLossPct) }</span>
+								<span class="text-warn font-medium">Degraded</span>
+								<span class="text-mute ml-2">{ fmt.Sprintf("%.0f%% loss", pc.Probe.LastLossPct) }</span>
 							} else if pc.Probe.LastStatus == "down" {
-								<span class="text-bad font-semibold">DOWN</span>
+								<span class="text-bad font-medium">Down</span>
 							} else {
-								<span class="text-mute">PENDING</span>
+								<span class="text-mute">Pending</span>
 							}
 						</span>
 						<span class="text-mute">
@@ -196,27 +200,27 @@ templ ProbesListFragment(probes []ProbeCardData) {
 
 func probeDotClass(status string, enabled bool) string {
 	if !enabled {
-		return "h-2.5 w-2.5 rounded-full bg-slate-600 shrink-0"
+		return "h-2 w-2 rounded-full bg-faint shrink-0"
 	}
 	switch status {
 	case "up":
-		return "h-2.5 w-2.5 rounded-full bg-good shadow-[0_0_6px_#22c55e] shrink-0"
+		return "h-2 w-2 rounded-full bg-good shadow-[0_0_6px_#22c55e] shrink-0"
 	case "degraded":
-		return "h-2.5 w-2.5 rounded-full bg-warn shadow-[0_0_6px_#f59e0b] shrink-0"
+		return "h-2 w-2 rounded-full bg-warn shadow-[0_0_6px_#f59e0b] shrink-0"
 	case "down":
-		return "h-2.5 w-2.5 rounded-full bg-bad shadow-[0_0_6px_#ef4444] shrink-0"
+		return "h-2 w-2 rounded-full bg-bad shadow-[0_0_6px_#ef4444] shrink-0"
 	default:
-		return "h-2.5 w-2.5 rounded-full bg-slate-500 shrink-0"
+		return "h-2 w-2 rounded-full bg-faint shrink-0"
 	}
 }
 
 func alertSeverityClass(sev string) string {
 	switch sev {
 	case "critical":
-		return "text-bad font-semibold"
+		return "text-bad font-medium"
 	case "info":
-		return "text-good font-semibold"
+		return "text-good font-medium"
 	default:
-		return "text-warn font-semibold"
+		return "text-warn font-medium"
 	}
 }

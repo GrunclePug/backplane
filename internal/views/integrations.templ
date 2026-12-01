@@ -9,168 +9,177 @@ import (
 
 templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, ints []store.Integration, liveDevs []store.LiveDevice, clients []store.LiveClient) {
 	@AppShell(meta) {
-		<div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
 			<div>
-				<h1 class="text-xl font-semibold">Live Integrations</h1>
-				<p class="text-sm text-mute">Connect UniFi Network v1, Proxmox VE, TrueNAS, or the built-in simulator for real-time rack telemetry &amp; actions.</p>
+				<h1 class="text-xl font-semibold tracking-tight text-ink">Integrations</h1>
+				<p class="text-sm text-mute mt-1">Connect UniFi Network, Proxmox VE, and TrueNAS to drive live rack LEDs, inventory discovery, and actions.</p>
 			</div>
 			<form method="POST" action="/integrations/sync-all">
-				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-300 cursor-pointer">
-					Sync All Now
+				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
+					Sync all sources
 				</button>
 			</form>
 		</div>
-		<div class="grid grid-cols-1 lg:grid-cols-12 gap-5 mb-6">
-			<!-- Configured Integrations -->
-			<div class="lg:col-span-7 space-y-3">
-				<h2 class="text-xs font-mono uppercase tracking-wider text-mute">Configured Sources ({ strconv.Itoa(len(ints)) })</h2>
-				for _, it := range ints {
-					<div class="rounded-lg border border-line bg-panel p-4">
-						<div class="flex flex-wrap items-start justify-between gap-2 mb-2">
-							<div>
-								<div class="flex items-center gap-2">
-									<span class="rounded border border-accent/40 bg-accent/10 px-2 py-0.5 font-mono text-[10px] uppercase text-accent">{ it.Kind }</span>
-									<h3 class="text-sm font-semibold text-ink">{ it.Name }</h3>
-									<span class="text-xs text-mute">· { it.SiteName }</span>
+		<!-- Split Configured Sources + Add Integration -->
+		<div class="grid grid-cols-1 lg:grid-cols-12 border border-line rounded-md bg-panel overflow-hidden mb-6">
+			<div class="lg:col-span-7 border-b lg:border-b-0 lg:border-r border-line">
+				<div class="border-b border-line bg-well/50 px-4 py-2.5 flex items-center justify-between text-xs">
+					<span class="font-medium text-ink">Connected sources</span>
+					<span class="font-mono text-mute tabular">{ strconv.Itoa(len(ints)) }</span>
+				</div>
+				if len(ints) == 0 {
+					<div class="p-6 text-xs text-mute">No integrations configured yet. Add a UniFi console, Proxmox node, or TrueNAS host on the right.</div>
+				} else {
+					<div class="divide-y divide-line">
+						for _, it := range ints {
+							<div class="px-4 py-3.5 space-y-2">
+								<div class="flex flex-wrap items-start justify-between gap-2">
+									<div>
+										<div class="flex items-center gap-2">
+											<span class="text-sm font-semibold text-ink">{ it.Name }</span>
+											<span class="rounded border border-line-strong bg-well px-1.5 py-0.5 font-mono text-[10px] text-accent">{ it.Kind }</span>
+											<span class="text-xs text-mute">{ it.SiteName }</span>
+										</div>
+										<div class="font-mono text-xs text-mute mt-1 tabular">
+											{ it.BaseURL }
+											if it.SiteRef != "" {
+												<span class="ml-2">site { it.SiteRef }</span>
+											}
+											<span class="ml-2">every { fmt.Sprintf("%ds", it.PollIntervalSec) }</span>
+										</div>
+									</div>
+									<div class="flex items-center gap-1.5 text-xs">
+										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/sync", it.ID)) }>
+											<button type="submit" class="rounded border border-line bg-raised px-2.5 py-1 text-ink hover:border-line-strong cursor-pointer">Sync</button>
+										</form>
+										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/delete", it.ID)) } data-confirm={ fmt.Sprintf("Remove integration %q and clear its live cache?", it.Name) }>
+											<button type="submit" class="rounded border border-line bg-well px-2.5 py-1 text-mute hover:border-bad/50 hover:text-bad cursor-pointer">Remove</button>
+										</form>
+									</div>
 								</div>
-								<div class="font-mono text-xs text-mute mt-1">
-									{ it.BaseURL }
-									if it.SiteRef != "" {
-										<span>· ref: { it.SiteRef }</span>
+								<div class="flex items-center justify-between text-[11px] font-mono">
+									<span class="text-faint">Synced { FormatAgo(it.LastSyncAt) }</span>
+									if it.LastError != "" {
+										<span class="text-bad truncate max-w-md" title={ it.LastError }>{ it.LastError }</span>
+									} else if it.LastSyncAt != nil {
+										<span class="text-good">Connected</span>
+									} else {
+										<span class="text-mute">Waiting for first sync</span>
 									}
-									<span>· every { fmt.Sprintf("%ds", it.PollIntervalSec) }</span>
 								</div>
 							</div>
-							<div class="flex items-center gap-2">
-								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/sync", it.ID)) }>
-									<button type="submit" class="rounded border border-line bg-raised px-2.5 py-1 text-xs font-mono text-ink hover:border-accent cursor-pointer">Sync</button>
-								</form>
-								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/delete", it.ID)) } data-confirm={ fmt.Sprintf("Delete integration %q?", it.Name) }>
-									<button type="submit" class="rounded border border-bad/40 bg-bad/10 px-2.5 py-1 text-xs font-mono text-bad hover:bg-bad/20 cursor-pointer">Delete</button>
-								</form>
-							</div>
-						</div>
-						<div class="flex items-center justify-between text-xs font-mono border-t border-line/60 pt-2 mt-2">
-							<span class="text-mute">Last sync: { FormatAgo(it.LastSyncAt) }</span>
-							if it.LastError != "" {
-								<span class="text-bad truncate max-w-md" title={ it.LastError }>Error: { it.LastError }</span>
-							} else if it.LastSyncAt != nil {
-								<span class="text-good">OK</span>
-							} else {
-								<span class="text-mute">Pending</span>
-							}
-						</div>
+						}
 					</div>
 				}
 			</div>
-			<!-- Add New Integration -->
-			<div class="lg:col-span-5">
-				<div class="rounded-lg border border-line bg-panel p-4">
-					<h2 class="text-xs font-mono uppercase tracking-wider text-mute mb-3">Add Integration</h2>
-					<form method="POST" action="/integrations" class="space-y-3 text-xs">
-						<div class="grid grid-cols-2 gap-2">
-							<div>
-								<label class="block text-[11px] text-mute mb-1">Site</label>
-								<select name="site_id" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 text-xs">
-									for _, s := range sites {
-										<option value={ strconv.FormatInt(s.ID, 10) }>{ s.Name }</option>
-									}
-								</select>
-							</div>
-							<div>
-								<label class="block text-[11px] text-mute mb-1">Provider</label>
-								<select name="kind" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 text-xs font-mono">
-									<option value="unifi">UniFi Network (v1 API)</option>
-									<option value="proxmox">Proxmox VE</option>
-									<option value="truenas">TrueNAS</option>
-									<option value="demo">Built-in Simulator</option>
-								</select>
-							</div>
+			<div class="lg:col-span-5 p-4">
+				<h2 class="text-xs font-semibold text-ink mb-3">Connect new source</h2>
+				<form method="POST" action="/integrations" class="space-y-3 text-xs">
+					<div class="grid grid-cols-2 gap-2">
+						<div>
+							<label class="block text-[11px] text-mute mb-1">Site</label>
+							<select name="site_id" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
+								for _, s := range sites {
+									<option value={ strconv.FormatInt(s.ID, 10) }>{ s.Name }</option>
+								}
+							</select>
 						</div>
 						<div>
-							<label class="block text-[11px] text-mute mb-1">Display Name</label>
-							<input type="text" name="name" required placeholder="Homelab UniFi Console" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 text-xs"/>
+							<label class="block text-[11px] text-mute mb-1">Type</label>
+							<select name="kind" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
+								<option value="unifi">UniFi Network (v1 API)</option>
+								<option value="proxmox">Proxmox VE</option>
+								<option value="truenas">TrueNAS</option>
+								<option value="demo">Built-in simulator</option>
+							</select>
+						</div>
+					</div>
+					<div>
+						<label class="block text-[11px] text-mute mb-1">Display name</label>
+						<input type="text" name="name" required placeholder="Homelab UniFi gateway" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
+					</div>
+					<div>
+						<label class="block text-[11px] text-mute mb-1">Base URL</label>
+						<input type="text" name="base_url" placeholder="https://gateway.example.local" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+					</div>
+					<div class="grid grid-cols-2 gap-2">
+						<div>
+							<label class="block text-[11px] text-mute mb-1">Site or node filter</label>
+							<input type="text" name="site_ref" placeholder="Auto-discover" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 						</div>
 						<div>
-							<label class="block text-[11px] text-mute mb-1">Base URL</label>
-							<input type="text" name="base_url" placeholder="https://gateway.example.local (or :8006 for Proxmox)" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 text-xs font-mono"/>
+							<label class="block text-[11px] text-mute mb-1">Poll interval (sec)</label>
+							<input type="number" name="poll_interval_sec" value="15" min="5" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono tabular text-ink"/>
 						</div>
-						<div class="grid grid-cols-2 gap-2">
-							<div>
-								<label class="block text-[11px] text-mute mb-1">Site / Node Filter (optional)</label>
-								<input type="text" name="site_ref" placeholder="auto-discover if blank" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 text-xs font-mono"/>
-							</div>
-							<div>
-								<label class="block text-[11px] text-mute mb-1">Poll Interval (sec)</label>
-								<input type="number" name="poll_interval_sec" value="15" min="5" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 text-xs font-mono"/>
-							</div>
-						</div>
-						<div>
-							<label class="block text-[11px] text-mute mb-1">Token User / Proxmox Token ID (optional)</label>
-							<input type="text" name="username" placeholder="Proxmox: root@pam!backplane" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 text-xs font-mono"/>
-						</div>
-						<div>
-							<label class="block text-[11px] text-mute mb-1">API Key / Secret</label>
-							<input type="password" name="api_key" placeholder="UniFi X-API-Key / PVE secret / TrueNAS Bearer key" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 text-xs font-mono"/>
-						</div>
-						<label class="flex items-center gap-2 text-xs text-mute cursor-pointer">
-							<input type="checkbox" name="insecure_tls" value="1" checked class="rounded border-line bg-raised"/>
-							<span>Skip TLS verification (for self-signed local UniFi / Proxmox certs)</span>
-						</label>
-						<button type="submit" class="w-full rounded bg-accent px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-300 cursor-pointer">
-							Save &amp; Connect Integration
-						</button>
-					</form>
-				</div>
+					</div>
+					<div>
+						<label class="block text-[11px] text-mute mb-1">Token ID (Proxmox only)</label>
+						<input type="text" name="username" placeholder="root@pam!backplane" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+					</div>
+					<div>
+						<label class="block text-[11px] text-mute mb-1">API key or secret</label>
+						<input type="password" name="api_key" placeholder="X-API-Key / token secret" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+					</div>
+					<label class="flex items-center gap-2 text-mute cursor-pointer">
+						<input type="checkbox" name="insecure_tls" value="1" checked/>
+						<span>Allow self-signed TLS certificates</span>
+					</label>
+					<button type="submit" class="w-full rounded bg-accent px-3 py-2 font-medium text-white hover:bg-accent-hover cursor-pointer">
+						Connect &amp; sync
+					</button>
+				</form>
 			</div>
 		</div>
-		<!-- Discovered Live Hardware Table with One-Click Mount into Rack -->
-		<div class="rounded-lg border border-line bg-panel p-4 mb-6">
-			<h2 class="text-xs font-mono uppercase tracking-wider text-mute mb-3">Discovered Live Hardware ({ strconv.Itoa(len(liveDevs)) })</h2>
+		<!-- Discovered Hardware -->
+		<div class="rounded-md border border-line bg-panel overflow-hidden mb-6">
+			<div class="border-b border-line bg-well/50 px-4 py-2.5 flex items-center justify-between text-xs">
+				<span class="font-medium text-ink">Discovered hardware</span>
+				<span class="font-mono text-mute tabular">{ strconv.Itoa(len(liveDevs)) } devices</span>
+			</div>
 			if len(liveDevs) == 0 {
-				<p class="text-xs text-mute">No live devices synced yet.</p>
+				<p class="p-4 text-xs text-mute">Sync an integration above to discover devices and mount them directly into a rack.</p>
 			} else {
 				<div class="overflow-x-auto">
-					<table class="w-full text-left text-xs font-mono">
-						<thead class="border-b border-line text-[10px] uppercase text-mute">
+					<table class="w-full text-left text-xs">
+						<thead class="border-b border-line text-[11px] text-mute bg-well/30">
 							<tr>
-								<th class="py-2 pr-3">Device</th>
-								<th class="py-2 pr-3">Model / Kind</th>
-								<th class="py-2 pr-3">IP / MAC</th>
-								<th class="py-2 pr-3">State</th>
-								<th class="py-2 pr-3">CPU / RAM / PoE</th>
-								<th class="py-2">Mount to Rack</th>
+								<th class="py-2.5 px-4 font-medium">Device</th>
+								<th class="py-2.5 px-3 font-medium">Model</th>
+								<th class="py-2.5 px-3 font-medium">Address</th>
+								<th class="py-2.5 px-3 font-medium">Status</th>
+								<th class="py-2.5 px-3 font-medium">Telemetry</th>
+								<th class="py-2.5 px-4 font-medium text-right">Mount to rack</th>
 							</tr>
 						</thead>
-						<tbody class="divide-y divide-line/60">
+						<tbody class="divide-y divide-line/70">
 							for _, ld := range liveDevs {
 								<tr class="hover:bg-raised/40">
-									<td class="py-2 pr-3 font-semibold text-ink">{ ld.Name }</td>
-									<td class="py-2 pr-3 text-mute">{ ld.Model } <span class="text-[10px]">({ ld.Kind })</span></td>
-									<td class="py-2 pr-3 text-mute">{ ld.IP } { ld.MAC }</td>
-									<td class="py-2 pr-3">
-										<span class="inline-flex items-center gap-1.5">
+									<td class="py-2.5 px-4 font-medium text-ink">{ ld.Name }</td>
+									<td class="py-2.5 px-3 text-mute">{ ld.Model }</td>
+									<td class="py-2.5 px-3 font-mono text-mute tabular">{ ld.IP }</td>
+									<td class="py-2.5 px-3">
+										<span class="inline-flex items-center gap-1.5 font-mono text-[11px]">
 											<span class={ liveStateDotClass(ld.State) }></span>
 											<span>{ ld.State }</span>
 										</span>
 									</td>
-									<td class="py-2 pr-3 text-mute">
-										{ fmt.Sprintf("%.0f%% / %.0f%%", ld.CPUPct, ld.MemPct) }
+									<td class="py-2.5 px-3 font-mono text-[11px] text-mute tabular">
+										CPU { fmt.Sprintf("%.0f%%", ld.CPUPct) } RAM { fmt.Sprintf("%.0f%%", ld.MemPct) }
 										if ld.PoETotalW > 0 {
-											<span class="text-warn ml-1">{ fmt.Sprintf("· %.1fW", ld.PoETotalW) }</span>
+											<span class="text-warn ml-2">PoE { fmt.Sprintf("%.1fW", ld.PoETotalW) }</span>
 										}
 									</td>
-									<td class="py-2">
+									<td class="py-2.5 px-4 text-right">
 										if len(racks) > 0 {
 											<form method="POST" action="/integrations/mount" class="inline-flex items-center gap-1.5">
 												<input type="hidden" name="integration_id" value={ strconv.FormatInt(ld.IntegrationID, 10) }/>
 												<input type="hidden" name="external_id" value={ ld.ExternalID }/>
-												<select name="rack_id" class="rounded border border-line bg-raised px-1.5 py-0.5 text-[11px]">
+												<select name="rack_id" class="rounded border border-line bg-well px-2 py-1 text-[11px] text-ink">
 													for _, r := range racks {
 														<option value={ strconv.FormatInt(r.ID, 10) }>{ r.Name }</option>
 													}
 												</select>
-												<button type="submit" class="rounded border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] text-accent hover:bg-accent hover:text-slate-950 cursor-pointer">
+												<button type="submit" class="rounded border border-line-strong bg-raised px-2.5 py-1 text-[11px] font-medium text-ink hover:border-accent hover:text-accent cursor-pointer">
 													Mount
 												</button>
 											</form>
@@ -183,39 +192,42 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 				</div>
 			}
 		</div>
-		<!-- Discovered Clients -->
-		<div class="rounded-lg border border-line bg-panel p-4">
-			<h2 class="text-xs font-mono uppercase tracking-wider text-mute mb-3">Live Connected Clients ({ strconv.Itoa(len(clients)) })</h2>
+		<!-- Connected Clients -->
+		<div class="rounded-md border border-line bg-panel overflow-hidden">
+			<div class="border-b border-line bg-well/50 px-4 py-2.5 flex items-center justify-between text-xs">
+				<span class="font-medium text-ink">Connected network clients</span>
+				<span class="font-mono text-mute tabular">{ strconv.Itoa(len(clients)) } active</span>
+			</div>
 			if len(clients) == 0 {
-				<p class="text-xs text-mute">No live clients discovered yet.</p>
+				<p class="p-4 text-xs text-mute">No active clients discovered yet.</p>
 			} else {
 				<div class="overflow-x-auto max-h-72 overflow-y-auto">
-					<table class="w-full text-left text-xs font-mono">
-						<thead class="border-b border-line text-[10px] uppercase text-mute">
+					<table class="w-full text-left text-xs font-mono tabular">
+						<thead class="border-b border-line font-sans text-[11px] text-mute bg-well/30">
 							<tr>
-								<th class="py-2 pr-3">Client</th>
-								<th class="py-2 pr-3">IP</th>
-								<th class="py-2 pr-3">MAC</th>
-								<th class="py-2 pr-3">Type</th>
-								<th class="py-2 pr-3">Uplink Port</th>
-								<th class="py-2">VLAN</th>
+								<th class="py-2 px-4 font-medium">Client</th>
+								<th class="py-2 px-3 font-medium">IP address</th>
+								<th class="py-2 px-3 font-medium">MAC</th>
+								<th class="py-2 px-3 font-medium">Link</th>
+								<th class="py-2 px-3 font-medium">Switch port</th>
+								<th class="py-2 px-4 font-medium">VLAN</th>
 							</tr>
 						</thead>
-						<tbody class="divide-y divide-line/50">
+						<tbody class="divide-y divide-line/60">
 							for _, c := range clients {
-								<tr>
-									<td class="py-1.5 pr-3 text-ink">{ c.Name }</td>
-									<td class="py-1.5 pr-3 text-accent">{ c.IP }</td>
-									<td class="py-1.5 pr-3 text-mute">{ c.MAC }</td>
-									<td class="py-1.5 pr-3 text-mute">{ strings.ToUpper(c.ConnectionType) }</td>
-									<td class="py-1.5 pr-3 text-mute">
+								<tr class="hover:bg-raised/40">
+									<td class="py-2 px-4 font-sans font-medium text-ink">{ c.Name }</td>
+									<td class="py-2 px-3 text-accent">{ c.IP }</td>
+									<td class="py-2 px-3 text-mute">{ c.MAC }</td>
+									<td class="py-2 px-3 text-mute">{ strings.ToLower(c.ConnectionType) }</td>
+									<td class="py-2 px-3 text-mute">
 										if c.UplinkPortIdx > 0 {
-											{ fmt.Sprintf("%s : P%d", c.UplinkDeviceID, c.UplinkPortIdx) }
+											{ fmt.Sprintf("%s / P%d", c.UplinkDeviceID, c.UplinkPortIdx) }
 										} else {
 											—
 										}
 									</td>
-									<td class="py-1.5 text-mute">{ c.VLAN }</td>
+									<td class="py-2 px-4 text-mute">{ c.VLAN }</td>
 								</tr>
 							}
 						</tbody>
