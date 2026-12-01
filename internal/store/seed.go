@@ -1,0 +1,420 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+)
+
+func makeSwitchPorts(rj45Count int, poeAll bool, sfpCount int, sfpKind string) []TemplatePort {
+	ports := make([]TemplatePort, 0, rj45Count+sfpCount)
+	for i := 1; i <= rj45Count; i++ {
+		ports = append(ports, TemplatePort{
+			Idx:  i,
+			Name: fmt.Sprintf("Port %d", i),
+			Kind: "rj45",
+			PoE:  poeAll,
+		})
+	}
+	for i := 1; i <= sfpCount; i++ {
+		ports = append(ports, TemplatePort{
+			Idx:  rj45Count + i,
+			Name: fmt.Sprintf("SFP+ %d", i),
+			Kind: sfpKind,
+		})
+	}
+	return ports
+}
+
+func makeUDMPorts() []TemplatePort {
+	ports := makeSwitchPorts(8, true, 0, "")
+	ports = append(ports,
+		TemplatePort{Idx: 9, Name: "WAN 1 (2.5G)", Kind: "rj45"},
+		TemplatePort{Idx: 10, Name: "WAN 2 (SFP+)", Kind: "sfp_plus"},
+		TemplatePort{Idx: 11, Name: "LAN (SFP+)", Kind: "sfp_plus"},
+	)
+	return ports
+}
+
+func makePatchPanelPorts(count int) []TemplatePort {
+	ports := make([]TemplatePort, 0, count)
+	for i := 1; i <= count; i++ {
+		ports = append(ports, TemplatePort{
+			Idx:  i,
+			Name: fmt.Sprintf("K%02d", i),
+			Kind: "keystone",
+		})
+	}
+	return ports
+}
+
+func makePDUPorts(count int) []TemplatePort {
+	ports := make([]TemplatePort, 0, count)
+	for i := 1; i <= count; i++ {
+		ports = append(ports, TemplatePort{
+			Idx:  i,
+			Name: fmt.Sprintf("Outlet %d", i),
+			Kind: "power",
+		})
+	}
+	return ports
+}
+
+func makeServerPorts(nics int, sfp int, ipmi bool) []TemplatePort {
+	var ports []TemplatePort
+	idx := 1
+	for i := 1; i <= nics; i++ {
+		ports = append(ports, TemplatePort{Idx: idx, Name: fmt.Sprintf("NIC %d", i), Kind: "rj45"})
+		idx++
+	}
+	for i := 1; i <= sfp; i++ {
+		ports = append(ports, TemplatePort{Idx: idx, Name: fmt.Sprintf("SFP+ %d", i), Kind: "sfp_plus"})
+		idx++
+	}
+	if ipmi {
+		ports = append(ports, TemplatePort{Idx: idx, Name: "IPMI / BMC", Kind: "rj45"})
+	}
+	return ports
+}
+
+// SeedBuiltins populates the built-in device template catalog and default site if empty.
+func (s *Store) SeedBuiltins(ctx context.Context) error {
+	templates := []DeviceTemplate{
+		{
+			Manufacturer: "Ubiquiti", Model: "UDM Pro / SE", Category: "gateway",
+			UHeight: 1, DepthMM: 286, WeightKG: 4.95, WattageW: 50, FaceStyle: "unifi_silver",
+			Ports: makeUDMPorts(), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USW Pro Max 24 PoE", Category: "switch",
+			UHeight: 1, DepthMM: 325, WeightKG: 5.1, WattageW: 450, FaceStyle: "unifi_silver",
+			Ports: makeSwitchPorts(24, true, 2, "sfp_plus"), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USW Pro Max 48 PoE", Category: "switch",
+			UHeight: 1, DepthMM: 400, WeightKG: 6.2, WattageW: 720, FaceStyle: "unifi_silver",
+			Ports: makeSwitchPorts(48, true, 4, "sfp_plus"), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USW Aggregation (8-Port SFP+)", Category: "switch",
+			UHeight: 1, DepthMM: 120, WeightKG: 2.65, WattageW: 30, FaceStyle: "unifi_silver",
+			Ports: makeSwitchPorts(0, false, 8, "sfp_plus"), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USW Pro 24", Category: "switch",
+			UHeight: 1, DepthMM: 285, WeightKG: 4.3, WattageW: 25, FaceStyle: "unifi_silver",
+			Ports: makeSwitchPorts(24, false, 2, "sfp_plus"), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USP PDU Pro", Category: "pdu",
+			UHeight: 2, DepthMM: 221, WeightKG: 3.4, WattageW: 15, FaceStyle: "pdu",
+			Ports: makePDUPorts(16), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Generic", Model: "24-Port Keystone Patch Panel", Category: "patch_panel",
+			UHeight: 1, DepthMM: 40, WeightKG: 0.7, WattageW: 0, FaceStyle: "patch_panel",
+			Ports: makePatchPanelPorts(24), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Generic", Model: "48-Port Keystone Patch Panel", Category: "patch_panel",
+			UHeight: 2, DepthMM: 50, WeightKG: 1.2, WattageW: 0, FaceStyle: "patch_panel",
+			Ports: makePatchPanelPorts(48), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Generic", Model: "1U Compute Server", Category: "server",
+			UHeight: 1, DepthMM: 650, WeightKG: 14.0, WattageW: 140, FaceStyle: "server_dark",
+			Ports: makeServerPorts(2, 2, true), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Generic", Model: "2U Hypervisor Server", Category: "server",
+			UHeight: 2, DepthMM: 680, WeightKG: 21.0, WattageW: 220, FaceStyle: "server_dark",
+			Ports: makeServerPorts(2, 2, true), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Generic", Model: "4U Storage NAS (12-Bay)", Category: "nas",
+			UHeight: 4, DepthMM: 650, WeightKG: 28.5, WattageW: 190, FaceStyle: "server_dark",
+			Ports: makeServerPorts(2, 2, true), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "APC", Model: "Smart-UPS 1500VA (2U)", Category: "ups",
+			UHeight: 2, DepthMM: 457, WeightKG: 26.0, WattageW: 20, FaceStyle: "ups",
+			Ports: makePDUPorts(8), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Generic", Model: "1U Brush / Cable Manager", Category: "blank",
+			UHeight: 1, DepthMM: 80, WeightKG: 0.5, WattageW: 0, FaceStyle: "blank",
+			Ports: nil, IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Generic", Model: "1U Vented Cantilever Shelf", Category: "shelf",
+			UHeight: 1, DepthMM: 300, WeightKG: 2.2, WattageW: 0, FaceStyle: "shelf",
+			Ports: nil, IsBuiltin: true,
+		},
+	}
+
+	for _, t := range templates {
+		b, _ := json.Marshal(t.Ports)
+		_, err := s.db.ExecContext(ctx,
+			`INSERT OR IGNORE INTO device_templates
+				(manufacturer, model, category, u_height, depth_mm, weight_kg, wattage_w, face_style, ports_json, is_builtin)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+			t.Manufacturer, t.Model, t.Category, t.UHeight, t.DepthMM, t.WeightKG, t.WattageW, t.FaceStyle, string(b),
+		)
+		if err != nil {
+			return fmt.Errorf("seed template %s: %w", t.Model, err)
+		}
+	}
+
+	// Ensure at least one site exists.
+	sites, err := s.ListSites(ctx)
+	if err != nil {
+		return err
+	}
+	if len(sites) == 0 {
+		if _, err := s.CreateSite(ctx, "Homelab", "homelab", "Primary homelab rack & network site"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SeedDemoData populates a sample rack, simulated live UniFi/Proxmox/TrueNAS feed,
+// patch cables, IPAM subnets, health probes, and a public kiosk rack monitor dashboard
+// if the database has no racks yet. Uses RFC 5737 documentation IP space (192.0.2.0/24).
+func (s *Store) SeedDemoData(ctx context.Context) error {
+	racks, err := s.ListRacks(ctx)
+	if err != nil {
+		return err
+	}
+	if len(racks) > 0 {
+		return nil
+	}
+
+	sites, err := s.ListSites(ctx)
+	if err != nil || len(sites) == 0 {
+		return err
+	}
+	siteID := sites[0].ID
+
+	// Create built-in live simulator integration so the user immediately sees live LEDs & controls.
+	demoInt, err := s.CreateIntegration(ctx, Integration{
+		SiteID:          siteID,
+		Name:            "Homelab Simulator (Demo)",
+		Kind:            "demo",
+		BaseURL:         "sim://local",
+		SiteRef:         "default",
+		Enabled:         true,
+		PollIntervalSec: 10,
+	})
+	if err != nil {
+		return fmt.Errorf("seed demo integration: %w", err)
+	}
+
+	rack, err := s.CreateRack(ctx, Rack{
+		SiteID:        siteID,
+		Name:          "Core Rack 01",
+		Location:      "Lab Closet",
+		UHeight:       24,
+		WidthMM:       600,
+		DepthMM:       900,
+		PowerBudgetW:  1800,
+		WeightLimitKG: 350,
+		Numbering:     "bottom_up",
+		Notes:         "Sample 24U rack bound to the built-in live UniFi / Proxmox / TrueNAS simulator. Replace or add your real UniFi API key under Integrations.",
+	})
+	if err != nil {
+		return fmt.Errorf("seed demo rack: %w", err)
+	}
+
+	templates, err := s.ListDeviceTemplates(ctx)
+	if err != nil {
+		return err
+	}
+	byModel := make(map[string]DeviceTemplate, len(templates))
+	for _, t := range templates {
+		byModel[t.Model] = t
+	}
+
+	intID := demoInt.ID
+	mount := func(model, name string, uPos int, ip, mac, extID, notes string) (Device, error) {
+		t := byModel[model]
+		var tmplID *int64
+		if t.ID > 0 {
+			id := t.ID
+			tmplID = &id
+		}
+		var iID *int64
+		if extID != "" {
+			iID = &intID
+		}
+		return s.CreateDevice(ctx, Device{
+			RackID:        rack.ID,
+			TemplateID:    tmplID,
+			Name:          name,
+			Manufacturer:  t.Manufacturer,
+			Model:         t.Model,
+			Category:      t.Category,
+			UPosition:     uPos,
+			UHeight:       max(1, t.UHeight),
+			Face:          "front",
+			DepthMM:       t.DepthMM,
+			WeightKG:      t.WeightKG,
+			WattageW:      t.WattageW,
+			FaceStyle:     t.FaceStyle,
+			MgmtIP:        ip,
+			MAC:           mac,
+			Notes:         notes,
+			IntegrationID: iID,
+			ExternalID:    extID,
+		}, t.Ports)
+	}
+
+	udm, err := mount("UDM Pro / SE", "gw-core-01", 23, "192.0.2.1", "02:00:5e:10:00:01", "demo-udm-se", "Primary UniFi gateway")
+	if err != nil {
+		return err
+	}
+	patch, err := mount("24-Port Keystone Patch Panel", "patch-01", 22, "", "", "", "Cat6a wall drops & rack interconnects")
+	if err != nil {
+		return err
+	}
+	sw24, err := mount("USW Pro Max 24 PoE", "sw-core-24", 21, "192.0.2.2", "02:00:5e:10:00:02", "demo-sw-24", "Core PoE distribution switch")
+	if err != nil {
+		return err
+	}
+	agg, err := mount("USW Aggregation (8-Port SFP+)", "sw-agg-10g", 20, "192.0.2.3", "02:00:5e:10:00:03", "demo-sw-agg", "10GbE fiber/DAC backbone")
+	if err != nil {
+		return err
+	}
+	_, err = mount("1U Brush / Cable Manager", "brush-01", 19, "", "", "", "Horizontal cable pass-through")
+	if err != nil {
+		return err
+	}
+	pve, err := mount("2U Hypervisor Server", "pve-01", 15, "192.0.2.11", "02:00:5e:10:00:11", "demo-pve-01", "Proxmox VE hypervisor node")
+	if err != nil {
+		return err
+	}
+	appSrv, err := mount("1U Compute Server", "compute-01", 13, "192.0.2.12", "02:00:5e:10:00:12", "", "Dedicated Docker & game host")
+	if err != nil {
+		return err
+	}
+	nas, err := mount("4U Storage NAS (12-Bay)", "nas-01", 7, "192.0.2.10", "02:00:5e:10:00:10", "demo-nas-01", "TrueNAS ZFS storage array")
+	if err != nil {
+		return err
+	}
+	_, err = mount("USP PDU Pro", "pdu-01", 4, "192.0.2.4", "02:00:5e:10:00:04", "", "Rack switched power distribution")
+	if err != nil {
+		return err
+	}
+	_, err = mount("Smart-UPS 1500VA (2U)", "ups-01", 1, "192.0.2.5", "02:00:5e:10:00:05", "", "Battery backup")
+	if err != nil {
+		return err
+	}
+
+	// Patch cables between devices.
+	portID := func(devID int64, idx int) int64 {
+		ports, _ := s.ListDevicePorts(ctx, devID)
+		for _, p := range ports {
+			if p.PortIdx == idx {
+				return p.ID
+			}
+		}
+		return 0
+	}
+	demoCables := []Cable{
+		{RackID: rack.ID, PortAID: portID(udm.ID, 11), PortBID: portID(agg.ID, 1), CableType: "dac", Color: "#a855f7", LengthM: 0.5, Label: "10G Uplink GW→Agg"},
+		{RackID: rack.ID, PortAID: portID(agg.ID, 2), PortBID: portID(sw24.ID, 25), CableType: "dac", Color: "#a855f7", LengthM: 0.5, Label: "10G Agg→SW24"},
+		{RackID: rack.ID, PortAID: portID(agg.ID, 3), PortBID: portID(pve.ID, 3), CableType: "fiber_om4", Color: "#06b6d4", LengthM: 1.5, Label: "10G Agg→PVE01"},
+		{RackID: rack.ID, PortAID: portID(agg.ID, 4), PortBID: portID(nas.ID, 3), CableType: "fiber_om4", Color: "#06b6d4", LengthM: 2.0, Label: "10G Agg→NAS01"},
+		{RackID: rack.ID, PortAID: portID(patch.ID, 1), PortBID: portID(sw24.ID, 1), CableType: "cat6a", Color: "#3b82f6", LengthM: 0.3, Label: "AP Office (PoE)"},
+		{RackID: rack.ID, PortAID: portID(patch.ID, 2), PortBID: portID(sw24.ID, 2), CableType: "cat6a", Color: "#3b82f6", LengthM: 0.3, Label: "AP Hallway (PoE)"},
+		{RackID: rack.ID, PortAID: portID(sw24.ID, 5), PortBID: portID(appSrv.ID, 1), CableType: "cat6", Color: "#22c55e", LengthM: 1.0, Label: "Compute Mgmt"},
+		{RackID: rack.ID, PortAID: portID(sw24.ID, 6), PortBID: portID(pve.ID, 5), CableType: "cat6", Color: "#eab308", LengthM: 1.0, Label: "PVE01 IPMI"},
+	}
+	for _, c := range demoCables {
+		if c.PortAID > 0 && c.PortBID > 0 {
+			_, _ = s.CreateCable(ctx, c)
+		}
+	}
+
+	// Seed example RFC 5737 IPAM subnets.
+	mgmtNet, err := s.CreateNetwork(ctx, Network{
+		SiteID: siteID, Name: "Core LAN", CIDR: "192.0.2.0/24", VLANID: 1,
+		Gateway: "192.0.2.1", DNS: "192.0.2.53", Description: "Example RFC 5737 management & server LAN",
+	})
+	if err == nil {
+		for _, a := range []IPAllocation{
+			{NetworkID: mgmtNet.ID, IP: "192.0.2.1", Hostname: "gw-core-01", MAC: "02:00:5e:10:00:01", Status: "static", DeviceID: &udm.ID},
+			{NetworkID: mgmtNet.ID, IP: "192.0.2.2", Hostname: "sw-core-24", MAC: "02:00:5e:10:00:02", Status: "static", DeviceID: &sw24.ID},
+			{NetworkID: mgmtNet.ID, IP: "192.0.2.3", Hostname: "sw-agg-10g", MAC: "02:00:5e:10:00:03", Status: "static", DeviceID: &agg.ID},
+			{NetworkID: mgmtNet.ID, IP: "192.0.2.10", Hostname: "nas-01", MAC: "02:00:5e:10:00:10", Status: "static", DeviceID: &nas.ID},
+			{NetworkID: mgmtNet.ID, IP: "192.0.2.11", Hostname: "pve-01", MAC: "02:00:5e:10:00:11", Status: "static", DeviceID: &pve.ID},
+			{NetworkID: mgmtNet.ID, IP: "192.0.2.12", Hostname: "compute-01", MAC: "02:00:5e:10:00:12", Status: "static", DeviceID: &appSrv.ID},
+		} {
+			_ = s.UpsertIPAllocation(ctx, a)
+		}
+	}
+	_, _ = s.CreateNetwork(ctx, Network{
+		SiteID: siteID, Name: "IoT & Cameras", CIDR: "198.51.100.0/24", VLANID: 20,
+		Gateway: "198.51.100.1", DNS: "192.0.2.53", Description: "Isolated PoE cameras and IoT devices",
+	})
+
+	// Seed a couple of safe local/public probes (disabled or localhost healthcheck so demo doesn't spam unreachable RFC5737 IPs).
+	_, _ = s.CreateProbe(ctx, Probe{
+		Name: "Backplane Self", GroupName: "core", Kind: "http",
+		Target: "http://127.0.0.1:8080/healthz", IntervalSec: 30, TimeoutMS: 3000, ExpectedStatus: 200, Enabled: false,
+	})
+	_, _ = s.CreateProbe(ctx, Probe{
+		Name: "Cloudflare DNS", GroupName: "wan", Kind: "tcp",
+		Target: "1.1.1.1:53", IntervalSec: 30, TimeoutMS: 3000, Enabled: true,
+	})
+
+	// Seed a public kiosk Rack Monitor dashboard ready for a wall display.
+	dash, err := s.CreateDashboard(ctx, Dashboard{
+		Name:        "Rack Monitor",
+		Slug:        "rack-monitor",
+		Description: "Public read-only wall display for Core Rack 01, switch ports, power, and probes.",
+		IsPublic:    true,
+		RefreshSec:  10,
+		Columns:     12,
+	})
+	if err == nil {
+		rackCfg, _ := json.Marshal(map[string]any{"rack_id": rack.ID, "compact": true})
+		swCfg, _ := json.Marshal(map[string]any{"device_id": sw24.ID})
+		poeCfg, _ := json.Marshal(map[string]any{"metric": "rack_poe_w", "rack_id": rack.ID, "warn": 250, "danger": 380, "unit": "W"})
+		cpuCfg, _ := json.Marshal(map[string]any{"metric": "device_cpu", "device_id": pve.ID, "warn": 70, "danger": 90, "unit": "%"})
+		probeCfg, _ := json.Marshal(map[string]any{"group": ""})
+		linksCfg, _ := json.Marshal(map[string]any{
+			"links": []map[string]string{
+				{"label": "Core Rack View", "url": fmt.Sprintf("/racks/%d", rack.ID), "desc": "Interactive U elevation"},
+				{"label": "IPAM Subnets", "url": "/ipam", "desc": "VLANs & address map"},
+				{"label": "Integrations", "url": "/integrations", "desc": "UniFi, Proxmox & TrueNAS"},
+			},
+		})
+		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
+			DashboardID: dash.ID, Title: "Core Rack 01 (Live)", Kind: "rack_elevation",
+			ColStart: 1, ColSpan: 6, RowStart: 1, RowSpan: 4, ConfigJSON: string(rackCfg), SortOrder: 1,
+		})
+		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
+			DashboardID: dash.ID, Title: "sw-core-24 Live Ports", Kind: "device_ports",
+			ColStart: 7, ColSpan: 6, RowStart: 1, RowSpan: 2, ConfigJSON: string(swCfg), SortOrder: 2,
+		})
+		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
+			DashboardID: dash.ID, Title: "PoE Draw", Kind: "metric_tile",
+			ColStart: 7, ColSpan: 3, RowStart: 3, RowSpan: 1, ConfigJSON: string(poeCfg), SortOrder: 3,
+		})
+		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
+			DashboardID: dash.ID, Title: "PVE-01 CPU", Kind: "metric_tile",
+			ColStart: 10, ColSpan: 3, RowStart: 3, RowSpan: 1, ConfigJSON: string(cpuCfg), SortOrder: 4,
+		})
+		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
+			DashboardID: dash.ID, Title: "Health Probes", Kind: "probe_group",
+			ColStart: 7, ColSpan: 6, RowStart: 4, RowSpan: 2, ConfigJSON: string(probeCfg), SortOrder: 5,
+		})
+		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
+			DashboardID: dash.ID, Title: "Quick Links", Kind: "quick_links",
+			ColStart: 1, ColSpan: 6, RowStart: 5, RowSpan: 1, ConfigJSON: string(linksCfg), SortOrder: 6,
+		})
+	}
+
+	return nil
+}

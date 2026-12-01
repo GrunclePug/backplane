@@ -1,0 +1,383 @@
+package store
+
+import "time"
+
+// User represents an authenticated administrator account.
+type User struct {
+	ID           int64
+	Username     string
+	PasswordHash string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// Session represents a hashed active browser session.
+type Session struct {
+	TokenHash  string
+	UserID     int64
+	Username   string
+	ExpiresAt  time.Time
+	CreatedAt  time.Time
+	UserAgent  string
+	RemoteAddr string
+}
+
+// AuditEntry records a control action or administrative change.
+type AuditEntry struct {
+	ID         int64
+	Actor      string
+	Action     string
+	TargetType string
+	TargetName string
+	Detail     string
+	Status     string
+	CreatedAt  time.Time
+}
+
+// Site groups racks, integrations, and networks in a physical location.
+type Site struct {
+	ID          int64
+	Name        string
+	Slug        string
+	Description string
+	CreatedAt   time.Time
+}
+
+// Rack models a physical 19-inch equipment rack.
+type Rack struct {
+	ID            int64
+	SiteID        int64
+	SiteName      string
+	Name          string
+	Location      string
+	UHeight       int
+	WidthMM       int
+	DepthMM       int
+	PowerBudgetW  int
+	WeightLimitKG float64
+	Numbering     string // bottom_up | top_down
+	Notes         string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+// TemplatePort defines a single physical port on a DeviceTemplate.
+type TemplatePort struct {
+	Idx  int    `json:"idx"`
+	Name string `json:"name"`
+	Kind string `json:"kind"` // rj45, sfp, sfp_plus, sfp28, qsfp, power, console, keystone
+	PoE  bool   `json:"poe,omitempty"`
+}
+
+// DeviceTemplate is a reusable hardware blueprint.
+type DeviceTemplate struct {
+	ID           int64
+	Manufacturer string
+	Model        string
+	Category     string
+	UHeight      int
+	DepthMM      int
+	WeightKG     float64
+	WattageW     int
+	FaceStyle    string
+	Ports        []TemplatePort
+	IsBuiltin    bool
+	CreatedAt    time.Time
+}
+
+// Device is a piece of hardware mounted in a rack.
+type Device struct {
+	ID            int64
+	RackID        int64
+	TemplateID    *int64
+	Name          string
+	Manufacturer  string
+	Model         string
+	Category      string
+	UPosition     int
+	UHeight       int
+	Face          string // front, rear, full
+	DepthMM       int
+	WeightKG      float64
+	WattageW      int
+	FaceStyle     string
+	MgmtIP        string
+	MgmtURL       string
+	MAC           string
+	Serial        string
+	Notes         string
+	IntegrationID *int64
+	ExternalID    string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+// DevicePort is a physical port belonging to a Device.
+type DevicePort struct {
+	ID         int64
+	DeviceID   int64
+	PortIdx    int
+	Name       string
+	Kind       string
+	PoECapable bool
+	VLANTag    string
+	Notes      string
+}
+
+// Cable connects two DevicePorts within a rack.
+type Cable struct {
+	ID          int64
+	RackID      int64
+	PortAID     int64
+	PortBID     int64
+	DeviceAID   int64
+	DeviceAName string
+	PortAName   string
+	PortAIdx    int
+	DeviceBID   int64
+	DeviceBName string
+	PortBName   string
+	PortBIdx    int
+	CableType   string
+	Color       string
+	LengthM     float64
+	Label       string
+	Notes       string
+	CreatedAt   time.Time
+}
+
+// RackSummary holds computed capacity and telemetry rollups for a rack.
+type RackSummary struct {
+	UsedU        int
+	FreeU        int
+	DeviceCount  int
+	CableCount   int
+	RatedWatts   int
+	LivePoEWatts float64
+	TotalWeight  float64
+	OnlineCount  int
+	OfflineCount int
+}
+
+// Integration holds credentials and polling metadata for an external system.
+type Integration struct {
+	ID              int64
+	SiteID          int64
+	SiteName        string
+	Name            string
+	Kind            string // unifi, proxmox, truenas, demo
+	BaseURL         string
+	SiteRef         string
+	APIKey          string
+	Username        string
+	InsecureTLS     bool
+	Enabled         bool
+	PollIntervalSec int
+	LastSyncAt      *time.Time
+	LastError       string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// LiveDevice is a normalized live telemetry snapshot of an external device/host.
+type LiveDevice struct {
+	IntegrationID int64
+	ExternalID    string
+	Name          string
+	Model         string
+	Kind          string
+	MAC           string
+	IP            string
+	State         string // online, offline, adopting, degraded
+	Firmware      string
+	UptimeSec     int64
+	CPUPct        float64
+	MemPct        float64
+	TempC         float64
+	PoETotalW     float64
+	UplinkTxBps   int64
+	UplinkRxBps   int64
+	UpdatedAt     time.Time
+}
+
+// LivePort is a normalized live snapshot of a physical switch/gateway port.
+type LivePort struct {
+	IntegrationID       int64
+	DeviceExternalID    string
+	PortIdx             int
+	Name                string
+	Connector           string
+	State               string // UP, DOWN
+	SpeedMbps           int
+	MaxSpeedMbps        int
+	PoEEnabled          bool
+	PoEActive           bool
+	PoEPowerW           float64
+	PoEStandard         string
+	TxBps               int64
+	RxBps               int64
+	VLAN                string
+	ConnectedClientName string
+	ConnectedClientIP   string
+	ConnectedClientMAC  string
+	UpdatedAt           time.Time
+}
+
+// LiveClient is a discovered wired/wireless client from UniFi.
+type LiveClient struct {
+	IntegrationID  int64
+	ClientID       string
+	Name           string
+	Hostname       string
+	MAC            string
+	IP             string
+	ConnectionType string
+	UplinkDeviceID string
+	UplinkPortIdx  int
+	VLAN           string
+	TxBps          int64
+	RxBps          int64
+	UpdatedAt      time.Time
+}
+
+// LiveGuest is a Proxmox VM or LXC container running on a host node.
+type LiveGuest struct {
+	IntegrationID int64
+	NodeName      string
+	GuestType     string // qemu, lxc
+	VMID          int
+	Name          string
+	Status        string // running, stopped, paused
+	CPUPct        float64
+	MemUsedBytes  int64
+	MemMaxBytes   int64
+	UptimeSec     int64
+	IP            string
+	UpdatedAt     time.Time
+}
+
+// LivePool is a TrueNAS ZFS storage pool status snapshot.
+type LivePool struct {
+	IntegrationID int64
+	PoolName      string
+	Status        string
+	Healthy       bool
+	UsedBytes     int64
+	TotalBytes    int64
+	AlertsCount   int
+	UpdatedAt     time.Time
+}
+
+// Network models a subnet / VLAN in IPAM.
+type Network struct {
+	ID             int64
+	SiteID         int64
+	SiteName       string
+	Name           string
+	CIDR           string
+	VLANID         int
+	Gateway        string
+	DNS            string
+	Description    string
+	AllocatedCount int
+	UsableCount    int
+	CreatedAt      time.Time
+}
+
+// IPAllocation maps a single IP address inside a Network.
+type IPAllocation struct {
+	ID         int64
+	NetworkID  int64
+	IP         string
+	Hostname   string
+	MAC        string
+	Status     string // static, dhcp, reserved, discovered
+	DeviceID   *int64
+	DeviceName string
+	Notes      string
+	LastSeenAt *time.Time
+	CreatedAt  time.Time
+}
+
+// Probe defines an ICMP, TCP, or HTTP health check.
+type Probe struct {
+	ID             int64
+	Name           string
+	GroupName      string
+	Kind           string // icmp, tcp, http
+	Target         string
+	IntervalSec    int
+	TimeoutMS      int
+	ExpectedStatus int
+	DeviceID       *int64
+	DeviceName     string
+	Enabled        bool
+	LastStatus     string // up, down, degraded, unknown
+	LastRTTMS      float64
+	LastLossPct    float64
+	LastError      string
+	LastCheckedAt  *time.Time
+	Uptime24hPct   float64
+	CreatedAt      time.Time
+}
+
+// ProbeResult is a historical check sample for sparklines and uptime calculation.
+type ProbeResult struct {
+	ID        int64
+	ProbeID   int64
+	Status    string
+	RTTMS     float64
+	LossPct   float64
+	Error     string
+	CheckedAt time.Time
+}
+
+// AlertWebhook configures an outbound notification target.
+type AlertWebhook struct {
+	ID        int64
+	Name      string
+	Kind      string // discord, generic
+	URL       string
+	Enabled   bool
+	CreatedAt time.Time
+}
+
+// AlertEvent is an alert notification recorded by probes or integrations.
+type AlertEvent struct {
+	ID           int64
+	Severity     string // info, warning, critical
+	Source       string
+	Title        string
+	Message      string
+	Acknowledged bool
+	CreatedAt    time.Time
+}
+
+// Dashboard defines a custom composable grid view, optionally public/kiosk-accessible.
+type Dashboard struct {
+	ID          int64
+	Name        string
+	Slug        string
+	Description string
+	IsPublic    bool
+	AccessToken string
+	RefreshSec  int
+	Columns     int
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+// DashboardWidget is a tile placed on a Dashboard grid.
+type DashboardWidget struct {
+	ID          int64
+	DashboardID int64
+	Title       string
+	Kind        string // rack_elevation, device_ports, probe_group, metric_tile, quick_links, ipam_summary, alerts_feed
+	ColStart    int
+	ColSpan     int
+	RowStart    int
+	RowSpan     int
+	ConfigJSON  string
+	SortOrder   int
+	CreatedAt   time.Time
+}

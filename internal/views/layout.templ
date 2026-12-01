@@ -1,0 +1,120 @@
+package views
+
+func navClass(active, current string) string {
+	if active == current {
+		return "flex items-center gap-2.5 rounded-md bg-accent/15 border border-accent/35 px-3 py-2 text-sm font-medium text-accent"
+	}
+	return "flex items-center gap-2.5 rounded-md border border-transparent px-3 py-2 text-sm text-mute hover:bg-raised hover:text-ink transition-colors"
+}
+
+templ AppShell(meta PageMeta) {
+	<!DOCTYPE html>
+	<html lang="en" class="dark">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ meta.Title } · backplane</title>
+			<link rel="stylesheet" href="/assets/app.css"/>
+			<script src="/assets/htmx.min.js" defer></script>
+			<script src="/assets/app.js" defer></script>
+		</head>
+		<body class="min-h-screen bg-base text-ink antialiased" data-sse-url={ meta.SSEURL }>
+			<div class="flex min-h-screen">
+				<aside class="w-56 shrink-0 border-r border-line bg-panel flex flex-col justify-between">
+					<div>
+						<div class="flex items-center justify-between border-b border-line px-4 py-3.5">
+							<a href="/racks" class="flex items-center gap-2 font-mono text-sm font-bold tracking-wider text-ink">
+								<span class="inline-block h-2.5 w-2.5 rounded-sm bg-accent shadow-[0_0_8px_#38bdf8]"></span>
+								BACKPLANE
+							</a>
+							<span id="sse-status-dot" title="Live telemetry SSE stream" class="h-2 w-2 rounded-full bg-amber-400"></span>
+						</div>
+						<nav class="space-y-1 p-2.5">
+							<a href="/racks" class={ navClass(meta.Active, "racks") }>
+								<span class="font-mono text-xs opacity-70">01</span>
+								<span>Racks</span>
+							</a>
+							<a href="/dashboards" class={ navClass(meta.Active, "dashboards") }>
+								<span class="font-mono text-xs opacity-70">02</span>
+								<span>Dashboards</span>
+							</a>
+							<a href="/integrations" class={ navClass(meta.Active, "integrations") }>
+								<span class="font-mono text-xs opacity-70">03</span>
+								<span>Integrations</span>
+							</a>
+							<a href="/ipam" class={ navClass(meta.Active, "ipam") }>
+								<span class="font-mono text-xs opacity-70">04</span>
+								<span>IPAM &amp; VLANs</span>
+							</a>
+							<a href="/probes" class={ navClass(meta.Active, "probes") }>
+								<span class="font-mono text-xs opacity-70">05</span>
+								<span>Probes &amp; Alerts</span>
+							</a>
+							<a href="/audit" class={ navClass(meta.Active, "audit") }>
+								<span class="font-mono text-xs opacity-70">06</span>
+								<span>Audit Log</span>
+							</a>
+						</nav>
+					</div>
+					<div class="border-t border-line p-3 text-xs text-mute">
+						<div class="flex items-center justify-between mb-2">
+							<span class="font-mono truncate">{ meta.Username }</span>
+							<span class="font-mono text-[10px] opacity-60">{ meta.Version }</span>
+						</div>
+						<form method="POST" action="/logout">
+							<button type="submit" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 text-xs text-mute hover:border-bad/50 hover:text-bad transition-colors cursor-pointer">
+								Sign out
+							</button>
+						</form>
+					</div>
+				</aside>
+				<main class="flex-1 min-w-0 flex flex-col">
+					if meta.Flash != "" {
+						<div class="mx-6 mt-4 rounded border border-good/40 bg-good/10 px-4 py-2 text-sm text-emerald-200 font-mono">
+							{ meta.Flash }
+						</div>
+					}
+					if meta.FlashErr != "" {
+						<div class="mx-6 mt-4 rounded border border-bad/50 bg-bad/15 px-4 py-2 text-sm text-red-200 font-mono">
+							{ meta.FlashErr }
+						</div>
+					}
+					<div class="flex-1 p-6">
+						{ children... }
+					</div>
+				</main>
+			</div>
+		</body>
+	</html>
+}
+
+templ KioskShell(title string, sseURL string) {
+	<!DOCTYPE html>
+	<html lang="en" class="dark">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ title } · backplane display</title>
+			<link rel="stylesheet" href="/assets/app.css"/>
+			<script src="/assets/htmx.min.js" defer></script>
+			<script src="/assets/app.js" defer></script>
+		</head>
+		<body class="min-h-screen bg-base text-ink antialiased" data-sse-url={ sseURL }>
+			<header class="flex items-center justify-between border-b border-line bg-panel/90 px-4 py-2">
+				<div class="flex items-center gap-2.5">
+					<span id="sse-status-dot" class="h-2 w-2 rounded-full bg-amber-400"></span>
+					<span class="font-mono text-xs font-bold tracking-wider text-accent">BACKPLANE</span>
+					<span class="text-mute">/</span>
+					<h1 class="text-sm font-semibold text-ink">{ title }</h1>
+				</div>
+				<div class="flex items-center gap-3 font-mono text-xs text-mute">
+					<span class="rounded bg-raised border border-line px-2 py-0.5 text-[11px] text-emerald-300">KIOSK · READ-ONLY</span>
+					<span id="kiosk-clock">--:--:--</span>
+				</div>
+			</header>
+			<main class="p-4">
+				{ children... }
+			</main>
+		</body>
+	</html>
+}

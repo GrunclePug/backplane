@@ -1,0 +1,208 @@
+@import "tailwindcss";
+@source "../internal/views";
+
+@theme {
+  --color-base: #0b0e13;
+  --color-panel: #131820;
+  --color-raised: #1a212d;
+  --color-line: #273142;
+  --color-ink: #e7edf5;
+  --color-mute: #8896ab;
+  --color-accent: #38bdf8;
+  --color-good: #22c55e;
+  --color-fast: #06b6d4;
+  --color-warn: #f59e0b;
+  --color-bad: #ef4444;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+html {
+  color-scheme: dark;
+  background-color: var(--color-base);
+  color: var(--color-ink);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.htmx-request {
+  opacity: 0.7;
+  transition: opacity 150ms ease;
+}
+
+/* 19-inch rack rails & cage-nut holes */
+.rack-rail {
+  background:
+    radial-gradient(circle at center, #090c10 2px, transparent 2.5px) center / 100% 13px repeat-y,
+    linear-gradient(90deg, #1b2230, #252f42 50%, #1b2230);
+  border-color: #2f3b50;
+}
+
+.rack-slot-empty {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.012),
+    rgba(255, 255, 255, 0.012) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+}
+
+.rack-slot-empty.drop-valid {
+  background: rgba(34, 197, 94, 0.18) !important;
+  outline: 1px dashed #22c55e;
+}
+
+.rack-slot-empty.drop-invalid {
+  background: rgba(239, 68, 68, 0.18) !important;
+  outline: 1px dashed #ef4444;
+}
+
+/* Hardware faceplate finishes */
+.face-unifi_silver {
+  background: linear-gradient(180deg, #d7dde6 0%, #bec7d4 52%, #adb7c5 100%);
+  color: #0f172a;
+  border-color: #94a3b8;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), inset 0 -1px 0 rgba(15, 23, 42, 0.25);
+}
+
+.face-server_dark {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.03) 0 2px, transparent 2px 10px),
+    linear-gradient(180deg, #1f2735 0%, #141a24 100%);
+  color: #e7edf5;
+  border-color: #364359;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.face-patch_panel {
+  background: linear-gradient(180deg, #191f2a 0%, #10141c 100%);
+  color: #cbd5e1;
+  border-color: #2f3a4f;
+}
+
+.face-pdu {
+  background: linear-gradient(180deg, #251c22 0%, #171216 100%);
+  color: #f1e4eb;
+  border-color: #4d2c3b;
+}
+
+.face-ups {
+  background: linear-gradient(180deg, #1b232a 0%, #0f1419 100%);
+  color: #e2e8f0;
+  border-color: #334155;
+}
+
+.face-blank {
+  background:
+    repeating-linear-gradient(180deg, #12161e 0 3px, #1c222e 3px 6px);
+  color: #64748b;
+  border-color: #242d3d;
+}
+
+.face-shelf {
+  background: linear-gradient(180deg, #1d2430 0%, #161c26 85%, #334155 100%);
+  color: #cbd5e1;
+  border-color: #334155;
+}
+
+/* Physical port buttons */
+.port-jack {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 15px;
+  border-radius: 2px;
+  background: #0d1117;
+  border: 1px solid #334155;
+  font-size: 8px;
+  font-family: var(--font-mono);
+  color: #94a3b8;
+  cursor: pointer;
+  transition: transform 100ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.port-jack:hover {
+  transform: scale(1.18);
+  border-color: #38bdf8;
+  z-index: 20;
+}
+
+.port-jack.port-sfp {
+  width: 21px;
+  border-color: #475569;
+  background: #090d14;
+}
+
+.port-jack.port-power {
+  width: 20px;
+  height: 16px;
+  border-radius: 3px;
+  border-color: #6b384d;
+  background: #1a1116;
+}
+
+.port-jack.port-selected {
+  border-color: #38bdf8 !important;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.55);
+}
+
+.port-led {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: #334155;
+}
+
+.port-up-10g .port-led {
+  background: #06b6d4;
+  box-shadow: 0 0 6px #06b6d4;
+}
+
+.port-up-1g .port-led {
+  background: #22c55e;
+  box-shadow: 0 0 6px #22c55e;
+}
+
+.port-up-fe .port-led {
+  background: #f59e0b;
+  box-shadow: 0 0 6px #f59e0b;
+}
+
+.port-poe-dot {
+  position: absolute;
+  bottom: 1px;
+  left: 1px;
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: #f59e0b;
+}
+
+.port-cabled {
+  box-shadow: inset 0 -2px 0 var(--cable-color, #38bdf8);
+}
+
+/* Cable SVG overlay */
+.cable-path {
+  fill: none;
+  stroke-linecap: round;
+  transition: opacity 150ms ease, stroke-width 150ms ease;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.cable-overlay.dimmed .cable-path {
+  opacity: 0.16;
+}
+
+.cable-overlay.dimmed .cable-path.highlighted {
+  opacity: 1;
+  stroke-width: 4 !important;
+}

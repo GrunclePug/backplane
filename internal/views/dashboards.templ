@@ -1,0 +1,338 @@
+package views
+
+import (
+	"fmt"
+	"github.com/grunclepug/backplane/internal/store"
+	"strconv"
+	"strings"
+)
+
+templ DashboardsIndexPage(meta PageMeta, dashboards []store.Dashboard) {
+	@AppShell(meta) {
+		<div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+			<div>
+				<h1 class="text-xl font-semibold">Custom &amp; Kiosk Dashboards</h1>
+				<p class="text-sm text-mute">Compose live rack displays, switch port strips, probes, KPI tiles, and quick links — toggle Public Kiosk for credential-free wall monitors.</p>
+			</div>
+			<details class="relative">
+				<summary class="list-none cursor-pointer rounded bg-accent px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-300">
+					+ New Dashboard
+				</summary>
+				<div class="absolute right-0 mt-2 w-80 z-30 rounded-lg border border-line bg-panel p-4 shadow-2xl">
+					<form method="POST" action="/dashboards" class="space-y-3 text-xs">
+						<h3 class="font-semibold uppercase tracking-wider text-mute">Create Dashboard</h3>
+						<input type="text" name="name" required placeholder="Rack Wall Display" class="w-full rounded border border-line bg-raised px-2.5 py-1.5"/>
+						<input type="text" name="slug" placeholder="url-slug (auto if blank)" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 font-mono"/>
+						<input type="text" name="description" placeholder="Short description" class="w-full rounded border border-line bg-raised px-2.5 py-1.5"/>
+						<label class="flex items-center gap-2 text-mute cursor-pointer">
+							<input type="checkbox" name="is_public" value="1" checked/>
+							<span>Public Kiosk (no login required at /d/&lt;slug&gt;)</span>
+						</label>
+						<input type="text" name="access_token" placeholder="Optional share token (?token=...)" class="w-full rounded border border-line bg-raised px-2.5 py-1.5 font-mono"/>
+						<button type="submit" class="w-full rounded bg-accent px-3 py-1.5 font-semibold text-slate-950 cursor-pointer">Create</button>
+					</form>
+				</div>
+			</details>
+		</div>
+		<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+			for _, d := range dashboards {
+				<div class="rounded-lg border border-line bg-panel p-5 flex flex-col justify-between gap-3">
+					<div>
+						<div class="flex items-center justify-between gap-2 mb-1">
+							<a href={ templ.SafeURL(fmt.Sprintf("/dashboards/%d", d.ID)) } class="text-base font-semibold text-ink hover:text-accent">{ d.Name }</a>
+							if d.IsPublic {
+								<span class="rounded border border-good/40 bg-good/15 px-2 py-0.5 font-mono text-[10px] text-good">PUBLIC KIOSK</span>
+							} else {
+								<span class="rounded border border-line bg-raised px-2 py-0.5 font-mono text-[10px] text-mute">PRIVATE</span>
+							}
+						</div>
+						<div class="font-mono text-xs text-accent mb-2">/d/{ d.Slug }</div>
+						<p class="text-xs text-mute">{ d.Description }</p>
+					</div>
+					<div class="flex items-center justify-between border-t border-line pt-3 text-xs font-mono">
+						<a href={ templ.SafeURL(fmt.Sprintf("/dashboards/%d", d.ID)) } class="text-ink hover:text-accent">Configure →</a>
+						if d.IsPublic {
+							<a href={ templ.SafeURL(kioskHref(d)) } target="_blank" class="rounded border border-accent/40 bg-accent/10 px-2.5 py-1 text-accent hover:bg-accent hover:text-slate-950">
+								Open Kiosk ↗
+							</a>
+						}
+					</div>
+				</div>
+			}
+		</div>
+	}
+}
+
+templ DashboardEditorPage(meta PageMeta, data DashboardViewData) {
+	@AppShell(meta) {
+		<div class="flex flex-wrap items-center justify-between gap-3 mb-5">
+			<div>
+				<div class="text-xs font-mono text-mute"><a href="/dashboards" class="hover:text-accent">Dashboards</a> / { data.Dashboard.Slug }</div>
+				<div class="flex items-center gap-2.5 mt-0.5">
+					<h1 class="text-xl font-semibold">{ data.Dashboard.Name }</h1>
+					if data.Dashboard.IsPublic {
+						<span class="rounded border border-good/40 bg-good/15 px-2 py-0.5 font-mono text-[10px] text-good">PUBLIC KIOSK</span>
+					} else {
+						<span class="rounded border border-line bg-raised px-2 py-0.5 font-mono text-[10px] text-mute">PRIVATE</span>
+					}
+				</div>
+			</div>
+			<div class="flex flex-wrap items-center gap-2 font-mono text-xs">
+				if data.Dashboard.IsPublic {
+					<a href={ templ.SafeURL(kioskHref(data.Dashboard)) } target="_blank" class="rounded bg-accent px-3 py-1.5 font-semibold text-slate-950 hover:bg-sky-300">
+						Open Kiosk Display ↗
+					</a>
+				}
+				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/delete", data.Dashboard.ID)) } data-confirm={ fmt.Sprintf("Delete dashboard %q?", data.Dashboard.Name) }>
+					<button type="submit" class="rounded border border-bad/40 bg-bad/10 px-2.5 py-1.5 text-bad cursor-pointer">Delete</button>
+				</form>
+			</div>
+		</div>
+		<!-- Settings + Add Widget Row -->
+		<div class="grid grid-cols-1 lg:grid-cols-12 gap-4 mb-6">
+			<div class="lg:col-span-5 rounded-lg border border-line bg-panel p-4">
+				<h2 class="text-xs font-mono uppercase tracking-wider text-mute mb-3">Dashboard &amp; Public Kiosk Access</h2>
+				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/update", data.Dashboard.ID)) } class="space-y-2.5 text-xs">
+					<div class="grid grid-cols-2 gap-2">
+						<input type="text" name="name" value={ data.Dashboard.Name } required class="rounded border border-line bg-raised px-2 py-1.5"/>
+						<input type="text" name="slug" value={ data.Dashboard.Slug } required class="rounded border border-line bg-raised px-2 py-1.5 font-mono"/>
+					</div>
+					<input type="text" name="description" value={ data.Dashboard.Description } placeholder="Description" class="w-full rounded border border-line bg-raised px-2 py-1.5"/>
+					<label class="flex items-center gap-2 text-ink cursor-pointer">
+						<input type="checkbox" name="is_public" value="1" checked?={ data.Dashboard.IsPublic }/>
+						<span>Allow credential-free access at <code class="text-accent">{ kioskHref(data.Dashboard) }</code></span>
+					</label>
+					<div class="grid grid-cols-2 gap-2">
+						<div>
+							<label class="block text-[10px] text-mute mb-0.5">Optional Share Token</label>
+							<input type="text" name="access_token" value={ data.Dashboard.AccessToken } placeholder="Blank = open on LAN" class="w-full rounded border border-line bg-raised px-2 py-1 font-mono"/>
+						</div>
+						<div>
+							<label class="block text-[10px] text-mute mb-0.5">Fallback Refresh (sec)</label>
+							<input type="number" name="refresh_sec" value={ strconv.Itoa(data.Dashboard.RefreshSec) } min="2" class="w-full rounded border border-line bg-raised px-2 py-1 font-mono"/>
+						</div>
+					</div>
+					<button type="submit" class="rounded bg-accent px-3 py-1.5 font-semibold text-slate-950 cursor-pointer">Save Settings</button>
+				</form>
+			</div>
+			<div class="lg:col-span-7 rounded-lg border border-line bg-panel p-4">
+				<h2 class="text-xs font-mono uppercase tracking-wider text-mute mb-3">Add Widget Tile</h2>
+				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets", data.Dashboard.ID)) } class="grid grid-cols-2 md:grid-cols-6 gap-2.5 text-xs">
+					<input type="text" name="title" required placeholder="Widget Title" class="md:col-span-2 rounded border border-line bg-raised px-2 py-1.5"/>
+					<select name="kind" class="md:col-span-2 rounded border border-line bg-raised px-2 py-1.5 font-mono">
+						<option value="rack_elevation">Live Rack Elevation</option>
+						<option value="device_ports">Live Switch Port Strip</option>
+						<option value="metric_tile">Metric Tile (with thresholds)</option>
+						<option value="probe_group">Health Probes Group</option>
+						<option value="quick_links">Quick Links (Tabula-style)</option>
+						<option value="ipam_summary">IPAM Subnets</option>
+						<option value="alerts_feed">Recent Alerts</option>
+					</select>
+					<select name="col_span" class="rounded border border-line bg-raised px-2 py-1.5 font-mono">
+						<option value="3">Width 3/12</option>
+						<option value="4">Width 4/12</option>
+						<option value="6" selected>Width 6/12</option>
+						<option value="8">Width 8/12</option>
+						<option value="12">Full 12/12</option>
+					</select>
+					<select name="rack_id" class="rounded border border-line bg-raised px-2 py-1.5">
+						<option value="">Rack (if rack/PoE)</option>
+						for _, r := range data.Racks {
+							<option value={ strconv.FormatInt(r.ID, 10) }>{ r.Name }</option>
+						}
+					</select>
+					<select name="device_id" class="md:col-span-2 rounded border border-line bg-raised px-2 py-1.5">
+						<option value="">Device (if ports/CPU/RAM)</option>
+						for _, d := range data.Devices {
+							<option value={ strconv.FormatInt(d.ID, 10) }>{ d.Name }</option>
+						}
+					</select>
+					<select name="metric" class="md:col-span-2 rounded border border-line bg-raised px-2 py-1.5 font-mono">
+						<option value="rack_poe_w">Metric: Rack PoE Draw (W)</option>
+						<option value="device_cpu">Metric: Device CPU (%)</option>
+						<option value="device_mem">Metric: Device RAM (%)</option>
+						<option value="device_rx">Metric: Uplink Rx (Mbps)</option>
+						<option value="probes_up">Metric: Probes Online</option>
+					</select>
+					<input type="text" name="group" placeholder="Probe group (optional)" class="rounded border border-line bg-raised px-2 py-1.5 font-mono"/>
+					<button type="submit" class="rounded bg-accent px-3 py-1.5 font-semibold text-slate-950 cursor-pointer">+ Add</button>
+				</form>
+			</div>
+		</div>
+		<!-- Live Grid Preview -->
+		<div
+			id="dashboard-grid"
+			hx-get={ fmt.Sprintf("/dashboards/%d/fragment", data.Dashboard.ID) }
+			hx-trigger="backplane:refresh from:body"
+			hx-swap="innerHTML"
+		>
+			@DashboardGridFragment(data)
+		</div>
+	}
+}
+
+templ KioskDashboardPage(data DashboardViewData, sseURL string, fragmentURL string) {
+	@KioskShell(data.Dashboard.Name, sseURL) {
+		<div
+			id="dashboard-grid"
+			hx-get={ fragmentURL }
+			hx-trigger="backplane:refresh from:body"
+			hx-swap="innerHTML"
+		>
+			@DashboardGridFragment(data)
+		</div>
+	}
+}
+
+templ DashboardGridFragment(data DashboardViewData) {
+	if len(data.Widgets) == 0 {
+		<div class="rounded-lg border border-dashed border-line bg-panel/60 p-10 text-center text-sm text-mute">
+			No widgets on this dashboard yet.
+		</div>
+	} else {
+		<div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+			for _, w := range data.Widgets {
+				<section class={ fmt.Sprintf("rounded-lg border border-line bg-panel p-4 %s", ColSpanClass(w.Widget.ColSpan)) }>
+					<div class="flex items-center justify-between gap-2 mb-3">
+						<h3 class="text-xs font-mono uppercase tracking-wider text-mute">{ w.Widget.Title }</h3>
+						if !data.KioskMode {
+							<div class="flex items-center gap-1.5 font-mono text-[10px]">
+								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/resize", data.Dashboard.ID, w.Widget.ID)) } class="inline-flex items-center gap-1">
+									<select name="col_span" onchange="this.form.submit()" class="rounded border border-line bg-raised px-1 py-0.5 text-[10px]">
+										for _, sz := range []int{3, 4, 6, 8, 12} {
+											<option value={ strconv.Itoa(sz) } selected?={ w.Widget.ColSpan == sz }>{ fmt.Sprintf("%d/12", sz) }</option>
+										}
+									</select>
+								</form>
+								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/delete", data.Dashboard.ID, w.Widget.ID)) }>
+									<button type="submit" class="text-mute hover:text-bad px-1 cursor-pointer">×</button>
+								</form>
+							</div>
+						}
+					</div>
+					if w.ErrorMsg != "" {
+						<p class="text-xs font-mono text-bad">{ w.ErrorMsg }</p>
+					} else {
+						switch w.Widget.Kind {
+							case "rack_elevation":
+								if w.RackData != nil {
+									@RackElevationCanvas(*w.RackData)
+								}
+							case "device_ports":
+								if w.PortDevice != nil {
+									<div class="rounded border border-line bg-[#0b0f16] p-3">
+										<div class="flex items-center justify-between text-xs font-mono mb-2">
+											<span class="font-semibold text-ink">{ w.PortDevice.Name }</span>
+											<span class="text-mute">{ w.PortDevice.Model }</span>
+										</div>
+										<div class="flex flex-wrap gap-1.5">
+											for _, p := range w.PortList {
+												{{ lp, ok := w.LivePorts[p.PortIdx] }}
+												{{ var lpPtr *store.LivePort }}
+												if ok {
+													{{ lpPtr = &lp }}
+												}
+												<span
+													title={ PortTooltip(w.PortDevice.Name, p, lpPtr) }
+													class={ fmt.Sprintf("port-jack %s %s !w-7 !h-6 !text-[10px]", PortKindClass(p.Kind), PortLEDClass(lpPtr)) }
+												>
+													<span class="port-led"></span>
+													if ok && lp.PoEActive {
+														<span class="port-poe-dot"></span>
+													}
+													{ strconv.Itoa(p.PortIdx) }
+												</span>
+											}
+										</div>
+									</div>
+								}
+							case "metric_tile":
+								if w.Metric != nil {
+									<div class={ metricBoxClass(w.Metric.Status) }>
+										<div class="text-3xl font-mono font-bold tracking-tight">{ w.Metric.Value }</div>
+										<div class="text-xs font-mono opacity-80 mt-1">{ w.Metric.Sublabel }</div>
+									</div>
+								}
+							case "probe_group":
+								<div class="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-xs">
+									for _, p := range w.Probes {
+										<div class="flex items-center justify-between rounded border border-line bg-raised/70 px-2.5 py-2">
+											<span class="flex items-center gap-2 truncate">
+												<span class={ probeDotClass(p.LastStatus, p.Enabled) }></span>
+												<span class="truncate text-ink">{ p.Name }</span>
+											</span>
+											<span class="text-mute shrink-0 ml-2">
+												if p.LastStatus == "up" {
+													{ fmt.Sprintf("%.1fms", p.LastRTTMS) }
+												} else {
+													{ strings.ToUpper(p.LastStatus) }
+												}
+											</span>
+										</div>
+									}
+								</div>
+							case "quick_links":
+								<div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+									for _, l := range w.Links {
+										<a href={ templ.SafeURL(SafeHref(l.URL)) } class="rounded border border-line bg-raised/70 px-3 py-2 hover:border-accent/60 transition-colors">
+											<div class="text-xs font-semibold text-accent">{ l.Label }</div>
+											if l.Desc != "" {
+												<div class="text-[11px] text-mute truncate">{ l.Desc }</div>
+											}
+										</a>
+									}
+								</div>
+							case "ipam_summary":
+								<div class="space-y-2 font-mono text-xs">
+									for _, n := range w.Networks {
+										<div>
+											<div class="flex justify-between mb-0.5">
+												<span class="text-ink">{ n.Name } <span class="text-mute">({ n.CIDR })</span></span>
+												<span class="text-mute">{ fmt.Sprintf("%d/%d", n.AllocatedCount, n.UsableCount) }</span>
+											</div>
+											<div class="h-1.5 rounded bg-raised overflow-hidden">
+												<div class="h-full bg-accent" style={ fmt.Sprintf("width:%d%%", Pct(float64(n.AllocatedCount), float64(max(1, n.UsableCount)))) }></div>
+											</div>
+										</div>
+									}
+								</div>
+							case "alerts_feed":
+								if len(w.Alerts) == 0 {
+									<p class="text-xs font-mono text-good">All clear — no active alerts.</p>
+								} else {
+									<div class="space-y-1.5 font-mono text-xs">
+										for _, a := range w.Alerts {
+											<div class="rounded border border-line bg-raised/60 px-2.5 py-1.5">
+												<span class={ alertSeverityClass(a.Severity) }>{ a.Title }</span>
+												<span class="text-mute ml-2">{ a.Message }</span>
+											</div>
+										}
+									</div>
+								}
+						}
+					}
+				</section>
+			}
+		</div>
+	}
+}
+
+func kioskHref(d store.Dashboard) string {
+	if d.AccessToken != "" {
+		return fmt.Sprintf("/d/%s?token=%s", d.Slug, d.AccessToken)
+	}
+	return fmt.Sprintf("/d/%s", d.Slug)
+}
+
+func metricBoxClass(status string) string {
+	switch status {
+	case "danger":
+		return "rounded border border-bad/50 bg-bad/15 px-4 py-4 text-red-200"
+	case "warn":
+		return "rounded border border-warn/50 bg-warn/15 px-4 py-4 text-amber-200"
+	case "good":
+		return "rounded border border-good/40 bg-good/10 px-4 py-4 text-emerald-200"
+	default:
+		return "rounded border border-line bg-raised px-4 py-4 text-ink"
+	}
+}

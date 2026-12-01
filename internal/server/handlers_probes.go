@@ -1,0 +1,144 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+
+	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/views"
+)
+
+func (s *Server) loadProbeCards(ctx context.Context) ([]views.ProbeCardData, error) {
+	probes, err := s.store.ListProbes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]views.ProbeCardData, 0, len(probes))
+	for _, p := range probes {
+		samples, _ := s.store.ListProbeResults(ctx, p.ID, 30)
+		out = append(out, views.ProbeCardData{Probe: p, Samples: samples})
+	}
+	return out, nil
+}
+
+func (s *Server) handleProbesPage(w http.ResponseWriter, r *http.Request) {
+	cards, err := s.loadProbeCards(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	devices, _ := s.store.ListAllDevices(r.Context())
+	hooks, _ := s.store.ListAlertWebhooks(r.Context())
+	alerts, _ := s.store.ListAlerts(r.Context(), 30)
+
+	s.render(w, r, http.StatusOK, views.ProbesPage(
+		s.pageMeta(r, "Probes & Alerts", "probes"),
+		cards, devices, hooks, alerts,
+	))
+}
+
+func (s *Server) handleProbesFragment(w http.ResponseWriter, r *http.Request) {
+	cards, err := s.loadProbeCards(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, http.StatusOK, views.ProbesListFragment(cards))
+}
+
+func (s *Server) handleCreateProbe(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	intervalSec, _ := strconv.Atoi(r.FormValue("interval_sec"))
+	expectedStatus, _ := strconv.Atoi(r.FormValue("expected_status"))
+	var devID *int64
+	if raw := r.FormValue("device_id"); raw != "" {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
+			devID = &id
+		}
+	}
+	p, err := s.store.CreateProbe(r.Context(), store.Probe{
+		Name:           r.FormValue("name"),
+		GroupName:      r.FormValue("group_name"),
+		Kind:           r.FormValue("kind"),
+		Target:         r.FormValue("target"),
+		IntervalSec:    intervalSec,
+		TimeoutMS:      int(s.cfg.ProbeTimeout.Milliseconds()),
+		ExpectedStatus: expectedStatus,
+		DeviceID:       devID,
+		Enabled:        true,
+	})
+	if err != nil {
+		redirectWithMsg(w, r, "/probes", "err", err.Error())
+		return
+	}
+	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "create_probe", "probe", p.Name, p.Target, "ok")
+	go s.mon.CheckOne(context.Background(), p)
+	redirectWithMsg(w, r, "/probes", "ok", "Probe created: "+p.Name)
+}
+
+func (s *Server) handleRunAllProbes(w http.ResponseWriter, r *http.Request) {
+	s.mon.Tick(r.Context(), true)
+	redirectWithMsg(w, r, "/probes", "ok", "Executed all enabled probes")
+}
+
+func (s *Server) handleToggleProbe(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	p, err := s.store.GetProbe(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	_ = s.store.ToggleProbe(r.Context(), id, !p.Enabled)
+	http.Redirect(w, r, "/probes", http.StatusSeeOther)
+}
+
+func (s *Server) handleDeleteProbe(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	_ = s.store.DeleteProbe(r.Context(), id)
+	http.Redirect(w, r, "/probes", http.StatusSeeOther)
+}
+
+func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	if err := s.store.CreateAlertWebhook(r.Context(), r.FormValue("name"), r.FormValue("kind"), r.FormValue("url")); err != nil {
+		redirectWithMsg(w, r, "/probes", "err", err.Error())
+		return
+	}
+	_ = s.store.RecordAudit(r.Context(), currentSession(r).Username, "create_webhook", "alert", r.FormValue("name"), r.FormValue("kind"), "ok")
+	redirectWithMsg(w, r, "/probes", "ok", "Alert webhook added")
+}
+
+func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	_ = s.store.DeleteAlertWebhook(r.Context(), id)
+	http.Redirect(w, r, "/probes", http.StatusSeeOther)
+}
+
+func (s *Server) handleAckAlert(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	_ = s.store.AcknowledgeAlert(r.Context(), id)
+	http.Redirect(w, r, "/probes", http.StatusSeeOther)
+}
