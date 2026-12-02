@@ -195,7 +195,7 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 	if _, err := src.CreateDevice(ctx, Device{
 		RackID: srcRacks[0].ID, ParentDeviceID: &bkShelf.ID, Name: "Hosted Modem",
 		Model: "Cable Modem", Category: "gateway", FaceStyle: "server_dark",
-	}, []TemplatePort{{Idx: 1, Name: "LAN", Kind: "rj45", Face: "rear"}}); err != nil {
+	}, []TemplatePort{{Idx: 1, Name: "LAN", Kind: "rj45", Face: "rear", SpeedMbps: 2500}}); err != nil {
 		t.Fatalf("create hosted modem for backup: %v", err)
 	}
 
@@ -323,6 +323,10 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 	}
 	if importedShelfID == 0 || importedModem == nil || !importedModem.IsHosted() || *importedModem.ParentDeviceID != importedShelfID {
 		t.Fatalf("expected Hosted Modem attached to imported Backup Shelf (%d), got %+v", importedShelfID, importedModem)
+	}
+	impModemPorts, _ := dst.ListDevicePorts(ctx, importedModem.ID)
+	if len(impModemPorts) != 1 || impModemPorts[0].Face != "rear" || impModemPorts[0].SpeedMbps != 2500 {
+		t.Fatalf("expected imported Hosted Modem port face=rear speed=2500, got %+v", impModemPorts)
 	}
 	dstDashes, _ := dst.ListDashboards(ctx)
 	if len(dstDashes) != 1 {

@@ -858,4 +858,16 @@ func TestPatchPanelFrontAndRearAndPortSides(t *testing.T) {
 	if err := st.UpdateDevicePortFace(ctx, rk.ID, pp.ID, ppPorts[0].ID, "front"); err == nil {
 		t.Fatal("expected error switching dual-cabled keystone to single-sided")
 	}
+
+	// Update port speeds and labels (e.g. modem 1G + 2.5G ports) and verify persistence.
+	if err := st.UpdateDevicePortSpec(ctx, rk.ID, modem.ID, modemPorts[0].ID, "LAN 1", "", 1000); err != nil {
+		t.Fatalf("set modem port 1 speed to 1G: %v", err)
+	}
+	if err := st.UpdateDevicePortSpec(ctx, rk.ID, modem.ID, modemPorts[1].ID, "LAN 2.5G", "", 2500); err != nil {
+		t.Fatalf("set modem port 2 speed to 2.5G: %v", err)
+	}
+	modemPortsAfter, _ := st.ListDevicePorts(ctx, modem.ID)
+	if modemPortsAfter[0].SpeedMbps != 1000 || modemPortsAfter[0].Name != "LAN 1" || modemPortsAfter[1].SpeedMbps != 2500 || modemPortsAfter[1].Name != "LAN 2.5G" {
+		t.Fatalf("unexpected modem port specs after update: %+v", modemPortsAfter)
+	}
 }

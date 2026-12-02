@@ -563,9 +563,10 @@ func (s *Store) CreateDevice(ctx context.Context, d Device, ports []TemplatePort
 				pFace = "front"
 			}
 		}
+		speed := max(0, p.SpeedMbps)
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO device_ports (device_id, port_idx, name, kind, face, poe_capable) VALUES (?, ?, ?, ?, ?, ?)`,
-			devID, p.Idx, p.Name, p.Kind, pFace, boolToInt(p.PoE),
+			`INSERT INTO device_ports (device_id, port_idx, name, kind, face, speed_mbps, poe_capable) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			devID, p.Idx, p.Name, p.Kind, pFace, speed, boolToInt(p.PoE),
 		); err != nil {
 			return Device{}, fmt.Errorf("insert device port %d: %w", p.Idx, err)
 		}
@@ -1256,7 +1257,7 @@ func resolveCablePortSide(requested, portFace string) (string, error) {
 // ListDevicePorts returns all ports for a device ordered by port_idx.
 func (s *Store) ListDevicePorts(ctx context.Context, deviceID int64) ([]DevicePort, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, device_id, port_idx, name, kind, face, poe_capable, vlan_tag, notes
+		`SELECT id, device_id, port_idx, name, kind, face, speed_mbps, poe_capable, vlan_tag, notes
 		 FROM device_ports WHERE device_id = ? ORDER BY port_idx`,
 		deviceID,
 	)
@@ -1269,7 +1270,7 @@ func (s *Store) ListDevicePorts(ctx context.Context, deviceID int64) ([]DevicePo
 	for rows.Next() {
 		var p DevicePort
 		var poe int
-		if err := rows.Scan(&p.ID, &p.DeviceID, &p.PortIdx, &p.Name, &p.Kind, &p.Face, &poe, &p.VLANTag, &p.Notes); err != nil {
+		if err := rows.Scan(&p.ID, &p.DeviceID, &p.PortIdx, &p.Name, &p.Kind, &p.Face, &p.SpeedMbps, &poe, &p.VLANTag, &p.Notes); err != nil {
 			return nil, fmt.Errorf("scan port: %w", err)
 		}
 		p.Face = normalizePortFace(p.Face)
@@ -1282,7 +1283,7 @@ func (s *Store) ListDevicePorts(ctx context.Context, deviceID int64) ([]DevicePo
 // ListRackPorts returns a map of deviceID -> sorted DevicePorts for all devices in rackID.
 func (s *Store) ListRackPorts(ctx context.Context, rackID int64) (map[int64][]DevicePort, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT p.id, p.device_id, p.port_idx, p.name, p.kind, p.face, p.poe_capable, p.vlan_tag, p.notes
+		`SELECT p.id, p.device_id, p.port_idx, p.name, p.kind, p.face, p.speed_mbps, p.poe_capable, p.vlan_tag, p.notes
 		 FROM device_ports p
 		 JOIN devices d ON d.id = p.device_id
 		 WHERE d.rack_id = ?
@@ -1298,7 +1299,7 @@ func (s *Store) ListRackPorts(ctx context.Context, rackID int64) (map[int64][]De
 	for rows.Next() {
 		var p DevicePort
 		var poe int
-		if err := rows.Scan(&p.ID, &p.DeviceID, &p.PortIdx, &p.Name, &p.Kind, &p.Face, &poe, &p.VLANTag, &p.Notes); err != nil {
+		if err := rows.Scan(&p.ID, &p.DeviceID, &p.PortIdx, &p.Name, &p.Kind, &p.Face, &p.SpeedMbps, &poe, &p.VLANTag, &p.Notes); err != nil {
 			return nil, fmt.Errorf("scan rack port: %w", err)
 		}
 		p.Face = normalizePortFace(p.Face)
@@ -1333,6 +1334,46 @@ func updatePortFaceTx(ctx context.Context, tx *sql.Tx, portID int64, targetFace 
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE device_ports SET face = ? WHERE id = ?`, targetFace, portID)
 	return err
+}
+
+// UpdateDevicePortSpec updates a port's configured speed (when speedMbps >= 0), optional name, and optional face.
+func (s *Store) UpdateDevicePortSpec(ctx context.Context, rackID, deviceID, portID int64, name, face string, speedMbps int) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin port spec tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var curName string
+	var curSpeed int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT p.name, p.speed_mbps FROM device_ports p JOIN devices d ON d.id = p.device_id
+		 WHERE p.id = ? AND p.device_id = ? AND d.rack_id = ?`,
+		portID, deviceID, rackID,
+	).Scan(&curName, &curSpeed); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	if face != "" {
+		if err := updatePortFaceTx(ctx, tx, portID, face); err != nil {
+			return err
+		}
+	}
+	newName := strings.TrimSpace(name)
+	if newName == "" {
+		newName = curName
+	}
+	newSpeed := curSpeed
+	if speedMbps >= 0 {
+		newSpeed = speedMbps
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE device_ports SET name = ?, speed_mbps = ? WHERE id = ?`, newName, newSpeed, portID); err != nil {
+		return fmt.Errorf("update port %d: %w", portID, err)
+	}
+	return tx.Commit()
 }
 
 // UpdateDevicePortFace moves a single port to "front", "rear", or "both" (passthrough).

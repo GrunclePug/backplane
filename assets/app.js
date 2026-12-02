@@ -177,17 +177,35 @@
   let activeHoverPort = null;
   let lastPointerEvt = null;
 
+  function formatSpeedMbps(mbps) {
+    if (!mbps || mbps <= 0) return "";
+    if (mbps >= 1000 && mbps % 1000 === 0) return `${mbps / 1000}G`;
+    if (mbps >= 1000) return `${(mbps / 1000).toFixed(1)}G`;
+    return `${mbps}M`;
+  }
+
+  function speedColorClass(mbps) {
+    if (mbps >= 10000) return "text-fast";
+    if (mbps >= 2500) return "text-accent";
+    if (mbps >= 1000) return "text-good";
+    return "text-warn";
+  }
+
   function renderPortCardHTML(info) {
-    const stateColor = info.admin_disabled
-      ? "text-bad"
-      : info.up
-        ? info.speed >= 2500
-          ? "text-fast"
-          : info.speed >= 1000
-            ? "text-good"
-            : "text-warn"
-        : "text-mute";
-    const stateText = info.admin_disabled ? "Disabled" : info.up ? `${info.speed} Mbps` : "Down";
+    const hasLive = Boolean(info.live || info.up || info.admin_disabled || info.speed > 0);
+    let stateColor = "text-mute";
+    let stateText = "Static";
+    if (hasLive) {
+      stateColor = info.admin_disabled
+        ? "text-bad"
+        : info.up
+          ? speedColorClass(info.speed)
+          : "text-mute";
+      stateText = info.admin_disabled ? "Disabled" : info.up ? `${info.speed} Mbps` : "Down";
+    } else if (info.rated_speed > 0) {
+      stateColor = speedColorClass(info.rated_speed);
+      stateText = formatSpeedMbps(info.rated_speed);
+    }
 
     const lines = [
       `<div class="flex items-center justify-between gap-4 border-b border-line pb-1.5 mb-1.5">
@@ -197,6 +215,12 @@
       `<div class="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] font-mono">
          <span class="text-mute">Connector</span><span class="text-right text-ink">${escapeHTML(info.kind || "RJ45")}</span>`,
     ];
+
+    if (info.rated_speed > 0) {
+      lines.push(
+        `<span class="text-mute">Port speed</span><span class="text-right ${speedColorClass(info.rated_speed)}">${escapeHTML(formatSpeedMbps(info.rated_speed))}</span>`
+      );
+    }
 
     if (info.native_net || info.vlan) {
       const netLabel = info.native_net

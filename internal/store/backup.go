@@ -153,6 +153,7 @@ type BackupPort struct {
 	Name       string `json:"name"`
 	Kind       string `json:"kind"`
 	Face       string `json:"face,omitempty"`
+	SpeedMbps  int    `json:"speed_mbps,omitempty"`
 	PoECapable bool   `json:"poe_capable,omitempty"`
 	VLANTag    string `json:"vlan_tag,omitempty"`
 	Notes      string `json:"notes,omitempty"`
@@ -707,7 +708,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 
 		for _, dm := range devsMeta {
 			pRows, err := tx.QueryContext(ctx,
-				`SELECT id, port_idx, name, kind, face, poe_capable, vlan_tag, notes
+				`SELECT id, port_idx, name, kind, face, speed_mbps, poe_capable, vlan_tag, notes
 				 FROM device_ports WHERE device_id = ? ORDER BY port_idx`,
 				dm.id,
 			)
@@ -719,7 +720,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 				var pid int64
 				var poe int
 				var bp BackupPort
-				if err := pRows.Scan(&pid, &bp.PortIdx, &bp.Name, &bp.Kind, &bp.Face, &poe, &bp.VLANTag, &bp.Notes); err != nil {
+				if err := pRows.Scan(&pid, &bp.PortIdx, &bp.Name, &bp.Kind, &bp.Face, &bp.SpeedMbps, &poe, &bp.VLANTag, &bp.Notes); err != nil {
 					_ = pRows.Close()
 					return ConfigBundle{}, err
 				}
@@ -1489,9 +1490,9 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 					pFace = "both"
 				}
 				pRes, err := tx.ExecContext(ctx,
-					`INSERT INTO device_ports (device_id, port_idx, name, kind, face, poe_capable, vlan_tag, notes)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-					devID, bp.PortIdx, pName, pKind, pFace, boolToInt(bp.PoECapable), bp.VLANTag, bp.Notes,
+					`INSERT INTO device_ports (device_id, port_idx, name, kind, face, speed_mbps, poe_capable, vlan_tag, notes)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					devID, bp.PortIdx, pName, pKind, pFace, max(0, bp.SpeedMbps), boolToInt(bp.PoECapable), bp.VLANTag, bp.Notes,
 				)
 				if err != nil {
 					return ImportSummary{}, fmt.Errorf("insert port %s:%d: %w", bd.Name, bp.PortIdx, err)

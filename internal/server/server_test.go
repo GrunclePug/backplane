@@ -1056,4 +1056,41 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Passthrough connections") || !strings.Contains(rec.Body.String(), "Front-SW") || !strings.Contains(rec.Body.String(), "Rear-SRV") {
 		t.Fatalf("expected passthrough trace on K1 port inspector, got %d", rec.Code)
 	}
+
+	// 13. Cat5e cable option & configurable port speeds (1G + 2.5G) via HTTP!
+	speedForm := url.Values{"speed_mbps": {"2500"}, "name": {"WAN 2.5G"}, "view_face": {"split"}}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+ppRackID+"/devices/"+strconv.FormatInt(ppSrv.ID, 10)+"/ports/"+strconv.FormatInt(ppSrvList[0].ID, 10)+"/update", strings.NewReader(speedForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "2.5G") {
+		t.Fatalf("update port speed failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	ppSrvPortsAfter, _ := st.ListDevicePorts(ctx, ppSrv.ID)
+	if ppSrvPortsAfter[0].SpeedMbps != 2500 || ppSrvPortsAfter[0].Name != "WAN 2.5G" {
+		t.Fatalf("expected port speed 2500 & name WAN 2.5G, got %+v", ppSrvPortsAfter[0])
+	}
+
+	// Create a Cat5e cable and confirm Cat5e option renders in toolbar & cable inspector.
+	cat5eForm := url.Values{
+		"port_a_id": {strconv.FormatInt(pp24List[1].ID, 10)}, "port_a_side": {"front"},
+		"port_b_id": {strconv.FormatInt(pp24List[2].ID, 10)}, "port_b_side": {"front"},
+		"cable_type": {"cat5e"}, "color": {"#22c55e"},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+ppRackID+"/cables", strings.NewReader(cat5eForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create cat5e cable failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+ppRackID+"?face=split", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `value="cat5e"`) || !strings.Contains(rec.Body.String(), "port-rated-25g") {
+		t.Fatal("expected cat5e option and port-rated-25g class rendered on rack page")
+	}
 }

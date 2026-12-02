@@ -257,8 +257,8 @@ func (s *Store) SeedBuiltins(ctx context.Context) error {
 			Manufacturer: "Generic", Model: "ISP Cable / Fiber Modem", Category: "gateway",
 			UHeight: 1, DepthMM: 180, WeightKG: 0.5, WattageW: 12, FaceStyle: "server_dark",
 			Ports: []TemplatePort{
-				{Idx: 1, Name: "WAN", Kind: "rj45"},
-				{Idx: 2, Name: "LAN 2.5GbE", Kind: "rj45"},
+				{Idx: 1, Name: "WAN", Kind: "rj45", SpeedMbps: 2500},
+				{Idx: 2, Name: "LAN 2.5GbE", Kind: "rj45", SpeedMbps: 2500},
 			}, IsBuiltin: true,
 		},
 		{

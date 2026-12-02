@@ -1194,6 +1194,71 @@ func (s *Server) handleSetPortFace(w http.ResponseWriter, r *http.Request) {
 	redirectWithMsg(w, r, targetURL, "ok", msg)
 }
 
+func (s *Server) handleUpdatePort(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	devID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	portID, err := parseID(r.PathValue("portId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.RackID != rackID {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+
+	name := strings.TrimSpace(r.FormValue("name"))
+	portFace := strings.TrimSpace(r.FormValue("port_face"))
+	if portFace != "" && portFace != "front" && portFace != "rear" && portFace != "both" {
+		http.Error(w, "invalid port_face", http.StatusBadRequest)
+		return
+	}
+	speedMbps := -1
+	if r.Form.Has("speed_mbps") {
+		v, serr := strconv.Atoi(strings.TrimSpace(r.FormValue("speed_mbps")))
+		if serr != nil || v < 0 || v > 400000 {
+			redirectWithMsg(w, r, targetURL, "err", "invalid port speed")
+			return
+		}
+		speedMbps = v
+	}
+
+	if err := s.store.UpdateDevicePortSpec(r.Context(), rackID, devID, portID, name, portFace, speedMbps); err != nil {
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
+		return
+	}
+	detail := fmt.Sprintf("port:%d", portID)
+	if speedMbps >= 0 {
+		if speedMbps == 0 {
+			detail += " speed=auto"
+		} else {
+			detail += " speed=" + views.FormatPortSpeed(speedMbps)
+		}
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_port", "device", dev.Name, detail, "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	msg := "Updated port on " + dev.Name
+	if speedMbps > 0 {
+		msg = fmt.Sprintf("Set port speed on %s to %s", dev.Name, views.FormatPortSpeed(speedMbps))
+	}
+	redirectWithMsg(w, r, targetURL, "ok", msg)
+}
+
 func parsePortAndSide(raw, fallbackSide string) (int64, string) {
 	raw = strings.TrimSpace(raw)
 	if left, right, ok := strings.Cut(raw, "|"); ok {

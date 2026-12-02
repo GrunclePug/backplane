@@ -454,9 +454,11 @@ type PortHoverMeta struct {
 	Device        string   `json:"device"`
 	Port          string   `json:"port"`
 	Kind          string   `json:"kind"`
+	Live          bool     `json:"live"`
 	Up            bool     `json:"up"`
 	AdminDisabled bool     `json:"admin_disabled,omitempty"`
 	Speed         int      `json:"speed"`
+	RatedSpeed    int      `json:"rated_speed,omitempty"`
 	PoEEnabled    bool     `json:"poe_enabled"`
 	PoEActive     bool     `json:"poe_active"`
 	PoEW          float64  `json:"poe_w"`
@@ -485,10 +487,12 @@ func BuildPortHoverMeta(devName string, p store.DevicePort, lp *store.LivePort) 
 		Device:     devName,
 		Port:       p.Name,
 		Kind:       strings.ToUpper(strings.ReplaceAll(p.Kind, "_", "+")),
+		RatedSpeed: p.SpeedMbps,
 		PoEEnabled: p.PoECapable,
 		VLAN:       p.VLANTag,
 	}
 	if lp != nil {
+		m.Live = true
 		m.Up = strings.EqualFold(lp.State, "UP")
 		m.AdminDisabled = lp.AdminDisabled
 		m.Speed = lp.SpeedMbps
@@ -794,6 +798,66 @@ func PortLEDClass(lp *store.LivePort) string {
 		return "port-up-1g"
 	default:
 		return "port-up-fe"
+	}
+}
+
+// PortRatedClass returns a subtle static border tint for ports with a configured speed when no live link is bound.
+func PortRatedClass(p store.DevicePort, lp *store.LivePort) string {
+	if lp != nil || p.SpeedMbps <= 0 {
+		return ""
+	}
+	switch {
+	case p.SpeedMbps >= 10000:
+		return "port-rated-10g"
+	case p.SpeedMbps >= 2500:
+		return "port-rated-25g"
+	case p.SpeedMbps >= 1000:
+		return "port-rated-1g"
+	default:
+		return "port-rated-fe"
+	}
+}
+
+// FormatPortSpeed formats a port speed in Mbps concisely (e.g. "1G", "2.5G", "10G", "100M").
+func FormatPortSpeed(mbps int) string {
+	if mbps <= 0 {
+		return ""
+	}
+	switch {
+	case mbps >= 1000 && mbps%1000 == 0:
+		return fmt.Sprintf("%dG", mbps/1000)
+	case mbps >= 1000:
+		return fmt.Sprintf("%.1fG", float64(mbps)/1000.0)
+	default:
+		return fmt.Sprintf("%dM", mbps)
+	}
+}
+
+// FormatCableType formats a cable type code into a clean human-readable label.
+func FormatCableType(ct string) string {
+	switch strings.ToLower(strings.TrimSpace(ct)) {
+	case "cat5e":
+		return "Cat5e"
+	case "cat6":
+		return "Cat6"
+	case "cat6a":
+		return "Cat6a"
+	case "dac":
+		return "10G DAC"
+	case "fiber_om4":
+		return "Fiber OM4"
+	case "fiber_os2":
+		return "Fiber OS2"
+	case "coax":
+		return "Coax"
+	case "power":
+		return "Power"
+	case "console":
+		return "Console"
+	case "other":
+		return "Other"
+	default:
+		return strings.ToUpper(strings.ReplaceAll(ct, "_", " "))
 	}
 }
 

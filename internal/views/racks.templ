@@ -292,11 +292,15 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 				</div>
 				<div class="flex flex-wrap items-center gap-3">
 					<select id="patch-cable-type" class="rounded border border-line-strong bg-well px-2 py-1 text-xs font-mono text-ink">
-						<option value="cat6">Cat6</option>
+						<option value="cat5e">Cat5e</option>
+						<option value="cat6" selected>Cat6</option>
 						<option value="cat6a">Cat6a</option>
 						<option value="dac">10G DAC</option>
 						<option value="fiber_om4">Fiber OM4</option>
+						<option value="fiber_os2">Fiber OS2</option>
+						<option value="coax">Coax</option>
 						<option value="power">Power</option>
+						<option value="console">Console</option>
 					</select>
 					<input type="hidden" id="patch-cable-color" value="#2f7cf6"/>
 					<div class="flex items-center gap-1.5" role="radiogroup" aria-label="Cable color">
@@ -1037,7 +1041,7 @@ templ RackPortButton(data RackViewData, dev store.Device, p store.DevicePort, li
 			data-port-id={ strconv.FormatInt(p.ID, 10) }
 			data-port-side={ face }
 			data-port-meta={ PortMetaJSON(dev.Name, p, lpPtr) }
-			class={ fmt.Sprintf("port-jack %s %s", PortKindClass(p.Kind), PortLEDClass(lpPtr)) }
+			class={ fmt.Sprintf("port-jack %s %s %s", PortKindClass(p.Kind), PortRatedClass(p, lpPtr), PortLEDClass(lpPtr)) }
 		>
 			<span class="port-led"></span>
 			<span class="port-poe-dot" hidden?={ !(ok && lp.PoEActive) }></span>
@@ -1053,7 +1057,7 @@ templ RackPortButton(data RackViewData, dev store.Device, p store.DevicePort, li
 			hx-get={ fmt.Sprintf("/racks/%d/devices/%d/ports/%d/inspector?face=%s", data.Rack.ID, dev.ID, p.ID, data.Face) }
 			hx-target="#inspector-panel"
 			hx-swap="innerHTML"
-			class={ fmt.Sprintf("port-jack %s %s", PortKindClass(p.Kind), PortLEDClass(lpPtr)) }
+			class={ fmt.Sprintf("port-jack %s %s %s", PortKindClass(p.Kind), PortRatedClass(p, lpPtr), PortLEDClass(lpPtr)) }
 		>
 			<span class="port-led"></span>
 			<span class="port-poe-dot" hidden?={ !(ok && lp.PoEActive) }></span>
@@ -1836,27 +1840,46 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 					}
 				</div>
 				<details class="rounded border border-line bg-well/60 px-2.5 py-1.5">
-					<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Move individual ports ({ strconv.Itoa(len(data.Ports)) })</summary>
-					<div class="mt-2 max-h-52 overflow-y-auto divide-y divide-line/60 text-[11px]">
+					<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Configure individual ports ({ strconv.Itoa(len(data.Ports)) })</summary>
+					<div class="mt-2 max-h-56 overflow-y-auto divide-y divide-line/60 text-[11px]">
 						for _, p := range data.Ports {
-							<div class="py-1.5 flex items-center justify-between gap-2">
-								<span class="font-mono text-ink truncate">{ p.Name }</span>
+							<div class="py-1.5 flex items-center justify-between gap-1.5">
+								<span class="font-mono text-ink truncate min-w-0">{ p.Name }</span>
 								<div class="flex items-center gap-1 shrink-0 font-mono text-[10px]">
+									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/update", data.Rack.ID, data.Device.ID, p.ID)) }>
+										<input type="hidden" name="view_face" value={ curFace }/>
+										<select
+											name="speed_mbps"
+											data-auto-submit
+											title="Port speed"
+											class="rounded border border-line bg-panel px-1 py-0.5 text-[10px] text-ink cursor-pointer"
+										>
+											<option value="0" selected?={ p.SpeedMbps == 0 }>Auto</option>
+											<option value="100" selected?={ p.SpeedMbps == 100 }>100M</option>
+											<option value="1000" selected?={ p.SpeedMbps == 1000 }>1G</option>
+											<option value="2500" selected?={ p.SpeedMbps == 2500 }>2.5G</option>
+											<option value="5000" selected?={ p.SpeedMbps == 5000 }>5G</option>
+											<option value="10000" selected?={ p.SpeedMbps == 10000 }>10G</option>
+											<option value="25000" selected?={ p.SpeedMbps == 25000 }>25G</option>
+											<option value="40000" selected?={ p.SpeedMbps == 40000 }>40G</option>
+											<option value="100000" selected?={ p.SpeedMbps == 100000 }>100G</option>
+										</select>
+									</form>
 									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/face", data.Rack.ID, data.Device.ID, p.ID)) }>
 										<input type="hidden" name="port_face" value="front"/>
 										<input type="hidden" name="view_face" value={ curFace }/>
-										<button type="submit" class={ portFaceMiniBtnClass(p.Face == "front") }>Front</button>
+										<button type="submit" class={ portFaceMiniBtnClass(p.Face == "front") }>F</button>
 									</form>
 									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/face", data.Rack.ID, data.Device.ID, p.ID)) }>
 										<input type="hidden" name="port_face" value="rear"/>
 										<input type="hidden" name="view_face" value={ curFace }/>
-										<button type="submit" class={ portFaceMiniBtnClass(p.Face == "rear") }>Rear</button>
+										<button type="submit" class={ portFaceMiniBtnClass(p.Face == "rear") }>R</button>
 									</form>
 									if data.Device.Category == "patch_panel" || p.Face == "both" {
 										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/face", data.Rack.ID, data.Device.ID, p.ID)) }>
 											<input type="hidden" name="port_face" value="both"/>
 											<input type="hidden" name="view_face" value={ curFace }/>
-											<button type="submit" class={ portFaceMiniBtnClass(p.Face == "both") }>Both</button>
+											<button type="submit" class={ portFaceMiniBtnClass(p.Face == "both") }>F+R</button>
 										</form>
 									}
 								</div>
@@ -1949,6 +1972,10 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 				<h2 class="text-sm font-semibold text-ink">{ data.Device.Name } / { data.Port.Name }</h2>
 				<div class="font-mono text-[11px] text-mute mt-0.5">
 					{ strings.ToUpper(strings.ReplaceAll(data.Port.Kind, "_", "+")) }
+					if data.Port.SpeedMbps > 0 {
+						<span class="mx-1.5 text-faint">·</span>
+						<span class={ portSpeedTextClass(data.Port.SpeedMbps) }>{ FormatPortSpeed(data.Port.SpeedMbps) }</span>
+					}
 					<span class="mx-1.5 text-faint">·</span>
 					if data.Port.Face == "both" {
 						<span class="text-sky-300">Front &amp; Rear passthrough</span>
@@ -1966,26 +1993,52 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 				class="text-xs text-mute hover:text-ink cursor-pointer"
 			>Back to device</button>
 		</div>
-		<div class="rounded border border-line bg-well/70 p-2.5 flex items-center justify-between gap-2 text-xs">
-			<span class="text-[11px] text-mute">Port side</span>
-			<div class="flex items-center gap-1 font-mono text-[10px]">
-				{{ pViewFace := portViewFace(data.ViewFace, data.Device.Face) }}
-				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/face", data.Rack.ID, data.Device.ID, data.Port.ID)) }>
-					<input type="hidden" name="port_face" value="front"/>
-					<input type="hidden" name="view_face" value={ pViewFace }/>
-					<button type="submit" class={ portFaceMiniBtnClass(data.Port.Face == "front") }>Front</button>
-				</form>
-				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/face", data.Rack.ID, data.Device.ID, data.Port.ID)) }>
-					<input type="hidden" name="port_face" value="rear"/>
-					<input type="hidden" name="view_face" value={ pViewFace }/>
-					<button type="submit" class={ portFaceMiniBtnClass(data.Port.Face == "rear") }>Rear</button>
-				</form>
-				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/face", data.Rack.ID, data.Device.ID, data.Port.ID)) }>
-					<input type="hidden" name="port_face" value="both"/>
-					<input type="hidden" name="view_face" value={ pViewFace }/>
-					<button type="submit" class={ portFaceMiniBtnClass(data.Port.Face == "both") }>Both</button>
-				</form>
+		{{ pViewFace := portViewFace(data.ViewFace, data.Device.Face) }}
+		<div class="rounded border border-line bg-well/70 p-2.5 space-y-2.5 text-xs">
+			<div class="flex items-center justify-between gap-2">
+				<span class="text-[11px] text-mute">Port side</span>
+				<div class="flex items-center gap-1 font-mono text-[10px]">
+					<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/face", data.Rack.ID, data.Device.ID, data.Port.ID)) }>
+						<input type="hidden" name="port_face" value="front"/>
+						<input type="hidden" name="view_face" value={ pViewFace }/>
+						<button type="submit" class={ portFaceMiniBtnClass(data.Port.Face == "front") }>Front</button>
+					</form>
+					<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/face", data.Rack.ID, data.Device.ID, data.Port.ID)) }>
+						<input type="hidden" name="port_face" value="rear"/>
+						<input type="hidden" name="view_face" value={ pViewFace }/>
+						<button type="submit" class={ portFaceMiniBtnClass(data.Port.Face == "rear") }>Rear</button>
+					</form>
+					<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/face", data.Rack.ID, data.Device.ID, data.Port.ID)) }>
+						<input type="hidden" name="port_face" value="both"/>
+						<input type="hidden" name="view_face" value={ pViewFace }/>
+						<button type="submit" class={ portFaceMiniBtnClass(data.Port.Face == "both") }>Both</button>
+					</form>
+				</div>
 			</div>
+			<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/update", data.Rack.ID, data.Device.ID, data.Port.ID)) } class="space-y-2 border-t border-line/70 pt-2">
+				<input type="hidden" name="view_face" value={ pViewFace }/>
+				<div class="grid grid-cols-2 gap-2">
+					<div>
+						<label class="block text-[10px] text-mute mb-0.5">Port speed</label>
+						<select name="speed_mbps" class="w-full rounded border border-line bg-panel px-2 py-1 font-mono text-[11px] text-ink">
+							<option value="0" selected?={ data.Port.SpeedMbps == 0 }>Auto / unspecified</option>
+							<option value="100" selected?={ data.Port.SpeedMbps == 100 }>100 Mbps</option>
+							<option value="1000" selected?={ data.Port.SpeedMbps == 1000 }>1 Gbps</option>
+							<option value="2500" selected?={ data.Port.SpeedMbps == 2500 }>2.5 Gbps</option>
+							<option value="5000" selected?={ data.Port.SpeedMbps == 5000 }>5 Gbps</option>
+							<option value="10000" selected?={ data.Port.SpeedMbps == 10000 }>10 Gbps</option>
+							<option value="25000" selected?={ data.Port.SpeedMbps == 25000 }>25 Gbps</option>
+							<option value="40000" selected?={ data.Port.SpeedMbps == 40000 }>40 Gbps</option>
+							<option value="100000" selected?={ data.Port.SpeedMbps == 100000 }>100 Gbps</option>
+						</select>
+					</div>
+					<div>
+						<label class="block text-[10px] text-mute mb-0.5">Port label</label>
+						<input type="text" name="name" value={ data.Port.Name } class="w-full rounded border border-line bg-panel px-2 py-1 font-mono text-[11px] text-ink"/>
+					</div>
+				</div>
+				<button type="submit" class="w-full rounded border border-line-strong bg-raised px-2.5 py-1 text-[11px] font-medium text-ink hover:border-accent cursor-pointer">Save port settings</button>
+			</form>
 		</div>
 		if actionErr != "" {
 			<div class="rounded border border-bad/50 bg-bad/15 px-3 py-2 text-xs text-red-200 font-mono break-words overflow-x-auto">{ actionErr }</div>
@@ -2217,7 +2270,7 @@ templ PortCableCard(rackID int64, c store.Cable, viewFace string) {
 				<span class="h-2.5 w-2.5 rounded-full shrink-0" style={ fmt.Sprintf("background:%s", c.Color) }></span>
 				<span class="truncate">{ c.DeviceAName }:{ c.PortAName } — { c.DeviceBName }:{ c.PortBName }</span>
 			</div>
-			<span class="font-mono text-[10px] text-mute shrink-0">{ strings.ToUpper(c.CableType) } · { fmt.Sprintf("%.1fm", c.LengthM) }</span>
+			<span class="font-mono text-[10px] text-mute shrink-0">{ FormatCableType(c.CableType) } · { fmt.Sprintf("%.1fm", c.LengthM) }</span>
 		</div>
 		<div class="flex items-center gap-2">
 			<button
@@ -2247,7 +2300,7 @@ templ CableInspectorFragment(data CableInspectorData) {
 				<div class="flex items-center gap-2">
 					<span class="h-3 w-3 rounded-full shrink-0 border border-white/20" style={ fmt.Sprintf("background:%s", data.Cable.Color) }></span>
 					<h2 class="text-sm font-semibold text-ink">Patch Cable</h2>
-					<span class="rounded border border-line bg-well px-1.5 py-0.5 font-mono text-[10px] text-mute">{ strings.ToUpper(data.Cable.CableType) }</span>
+					<span class="rounded border border-line bg-well px-1.5 py-0.5 font-mono text-[10px] text-mute">{ FormatCableType(data.Cable.CableType) }</span>
 				</div>
 				<div class="font-mono text-[11px] text-mute mt-1.5 break-words">
 					<span class="text-ink">{ data.Cable.DeviceAName }:{ data.Cable.PortAName }</span>
@@ -2338,11 +2391,15 @@ templ CableInspectorFragment(data CableInspectorData) {
 				<div>
 					<label class="block text-[11px] text-mute mb-1">Cable type</label>
 					<select name="cable_type" class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono text-xs text-ink">
+						<option value="cat5e" selected?={ data.Cable.CableType == "cat5e" }>Cat5e</option>
 						<option value="cat6" selected?={ data.Cable.CableType == "cat6" }>Cat6</option>
 						<option value="cat6a" selected?={ data.Cable.CableType == "cat6a" }>Cat6a</option>
 						<option value="dac" selected?={ data.Cable.CableType == "dac" }>10G DAC</option>
 						<option value="fiber_om4" selected?={ data.Cable.CableType == "fiber_om4" }>Fiber OM4</option>
+						<option value="fiber_os2" selected?={ data.Cable.CableType == "fiber_os2" }>Fiber OS2</option>
+						<option value="coax" selected?={ data.Cable.CableType == "coax" }>Coax</option>
 						<option value="power" selected?={ data.Cable.CableType == "power" }>Power</option>
+						<option value="console" selected?={ data.Cable.CableType == "console" }>Console</option>
 						<option value="other" selected?={ data.Cable.CableType == "other" }>Other</option>
 					</select>
 				</div>
@@ -2560,6 +2617,9 @@ func portSelectSides(p store.DevicePort) []string {
 
 func formatCableOptionLabel(p store.DevicePort, side string, inUseOther bool) string {
 	label := p.Name
+	if p.SpeedMbps > 0 {
+		label += " (" + FormatPortSpeed(p.SpeedMbps) + ")"
+	}
 	if p.Face == "both" || side == "rear" {
 		if side == "rear" {
 			label += " · Rear"
@@ -2571,6 +2631,19 @@ func formatCableOptionLabel(p store.DevicePort, side string, inUseOther bool) st
 		label += " (in use)"
 	}
 	return label
+}
+
+func portSpeedTextClass(mbps int) string {
+	switch {
+	case mbps >= 10000:
+		return "text-fast"
+	case mbps >= 2500:
+		return "text-accent"
+	case mbps >= 1000:
+		return "text-good"
+	default:
+		return "text-warn"
+	}
 }
 
 func cablePeerLabel(c store.Cable, portID int64) string {

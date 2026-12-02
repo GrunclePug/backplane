@@ -63,11 +63,12 @@ type Rack struct {
 
 // TemplatePort defines a single physical port on a DeviceTemplate.
 type TemplatePort struct {
-	Idx  int    `json:"idx"`
-	Name string `json:"name"`
-	Kind string `json:"kind"`           // rj45, sfp, sfp_plus, sfp28, qsfp, power, console, keystone
-	Face string `json:"face,omitempty"` // front, rear, both
-	PoE  bool   `json:"poe,omitempty"`
+	Idx       int    `json:"idx"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`                 // rj45, sfp, sfp_plus, sfp28, qsfp, power, console, keystone
+	Face      string `json:"face,omitempty"`       // front, rear, both
+	SpeedMbps int    `json:"speed_mbps,omitempty"` // 0 = unspecified, e.g. 100, 1000, 2500, 5000, 10000
+	PoE       bool   `json:"poe,omitempty"`
 }
 
 // DeviceTemplate is a reusable hardware blueprint.
@@ -133,6 +134,7 @@ type DevicePort struct {
 	Name       string
 	Kind       string
 	Face       string // front, rear, both
+	SpeedMbps  int    // 0 = unspecified/auto, else rated speed in Mbps (100, 1000, 2500, 5000, 10000, ...)
 	PoECapable bool
 	VLANTag    string
 	Notes      string

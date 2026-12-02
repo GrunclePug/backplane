@@ -1,0 +1,1 @@
+ALTER TABLE device_ports ADD COLUMN speed_mbps INTEGER NOT NULL DEFAULT 0;
