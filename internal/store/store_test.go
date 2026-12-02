@@ -378,3 +378,95 @@ func TestSmartRackSwapAndReflow(t *testing.T) {
 	}
 	assertPos("2U onto bottom U1", map[int64]int{srv.ID: 1, bottom.ID: 11})
 }
+
+func TestSmartRackResizeReflow(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	sites, _ := st.ListSites(ctx)
+	rk, err := st.CreateRack(ctx, Rack{
+		SiteID: sites[0].ID, Name: "Resize Rack", Location: "Lab", UHeight: 27, DepthMM: 1000,
+	})
+	if err != nil {
+		t.Fatalf("create rack: %v", err)
+	}
+
+	mkDev := func(name string, pos, h int) Device {
+		t.Helper()
+		d, err := st.CreateDevice(ctx, Device{
+			RackID: rk.ID, Name: name, Category: "server", UPosition: pos, UHeight: h, Face: "front",
+		}, nil)
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		return d
+	}
+	assertState := func(label string, want map[int64][2]int) {
+		t.Helper()
+		for id, exp := range want {
+			d, err := st.GetDevice(ctx, id)
+			if err != nil {
+				t.Fatalf("%s: get %d: %v", label, id, err)
+			}
+			if d.UPosition != exp[0] || d.UHeight != exp[1] {
+				t.Fatalf("%s: %s at U%d (%dU), want U%d (%dU)", label, d.Name, d.UPosition, d.UHeight, exp[0], exp[1])
+			}
+		}
+	}
+
+	// Layout: U25 gw, U24 srv1, U23 srv2, gap U20-22, U18-19 pve, U14-17 nas.
+	gw := mkDev("gw-01", 25, 1)
+	srv1 := mkDev("srv-01", 24, 1)
+	srv2 := mkDev("srv-02", 23, 1)
+	pve := mkDev("pve-01", 18, 2)
+	nas := mkDev("nas-01", 14, 4)
+
+	// 1. Grow srv2 from 1U -> 3U in place: expands downward into U21-23 without colliding with U24/U25!
+	srv2Cur, _ := st.GetDevice(ctx, srv2.ID)
+	srv2Cur.UHeight = 3
+	if err := st.UpdateDevice(ctx, srv2Cur); err != nil {
+		t.Fatalf("grow srv2 1U->3U: %v", err)
+	}
+	assertState("grow srv2 1U->3U", map[int64][2]int{
+		gw.ID: {25, 1}, srv1.ID: {24, 1}, srv2.ID: {21, 3}, pve.ID: {18, 2}, nas.ID: {14, 4},
+	})
+
+	// 2. Grow srv1 1U -> 2U: expands downward to U23-24, pushing srv2 down to U20-22 (no gap, touches pve at U19).
+	srv1Cur, _ := st.GetDevice(ctx, srv1.ID)
+	srv1Cur.UHeight = 2
+	if err := st.UpdateDevice(ctx, srv1Cur); err != nil {
+		t.Fatalf("grow srv1 1U->2U: %v", err)
+	}
+	assertState("grow srv1 1U->2U", map[int64][2]int{
+		gw.ID: {25, 1}, srv1.ID: {23, 2}, srv2.ID: {20, 3}, pve.ID: {18, 2}, nas.ID: {14, 4},
+	})
+
+	// 3. Grow srv1 2U -> 4U: cascades past srv2 AND pushes pve & nas downward cleanly!
+	srv1Cur, _ = st.GetDevice(ctx, srv1.ID)
+	srv1Cur.UHeight = 4
+	if err := st.UpdateDevice(ctx, srv1Cur); err != nil {
+		t.Fatalf("grow srv1 2U->4U cascade: %v", err)
+	}
+	assertState("grow srv1 2U->4U cascade", map[int64][2]int{
+		gw.ID: {25, 1}, srv1.ID: {21, 4}, srv2.ID: {18, 3}, pve.ID: {16, 2}, nas.ID: {12, 4},
+	})
+
+	// 4. Shrink srv1 4U -> 1U: pulls contiguous lower units (srv2, pve, nas) UP snugly!
+	srv1Cur, _ = st.GetDevice(ctx, srv1.ID)
+	srv1Cur.UHeight = 1
+	if err := st.UpdateDevice(ctx, srv1Cur); err != nil {
+		t.Fatalf("shrink srv1 4U->1U: %v", err)
+	}
+	assertState("shrink srv1 4U->1U", map[int64][2]int{
+		gw.ID: {25, 1}, srv1.ID: {24, 1}, srv2.ID: {21, 3}, pve.ID: {19, 2}, nas.ID: {15, 4},
+	})
+
+	// 5. Bottom-edge grow: 1U unit at U1 grown to 3U bounces cleanly to U1-3.
+	bot := mkDev("bottom-ups", 1, 1)
+	botCur, _ := st.GetDevice(ctx, bot.ID)
+	botCur.UHeight = 3
+	if err := st.UpdateDevice(ctx, botCur); err != nil {
+		t.Fatalf("grow bottom 1U->3U: %v", err)
+	}
+	assertState("grow bottom 1U->3U", map[int64][2]int{bot.ID: {1, 3}})
+}

@@ -777,6 +777,90 @@ func planSmartRackSwap(rackUHeight int, all []rackSlotItem, movingID, targetID i
 		ordered = append(ordered, rail[targetIdxInRail:]...)
 	}
 
+	return cascadeAndValidateRackLayout(rackUHeight, all, ordered, "swap")
+}
+
+// planSmartRackResize grows or shrinks deviceID in-place (anchored at its current top U),
+// shifting contiguous units below it down when growing or pulling them up snugly when shrinking,
+// cascading any downstream overlaps and bouncing off U1 if needed.
+func planSmartRackResize(rackUHeight int, all []rackSlotItem, deviceID int64, newHeight int, newFace string) ([]rackSlotItem, error) {
+	if newHeight < 1 || newHeight > rackUHeight {
+		return nil, fmt.Errorf("%w: invalid device height %dU for %dU rack", ErrUCollision, newHeight, rackUHeight)
+	}
+	var target rackSlotItem
+	found := false
+	for _, d := range all {
+		if d.ID == deviceID {
+			target = d
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, ErrNotFound
+	}
+
+	var rail []rackSlotItem
+	for _, d := range all {
+		if d.ID == deviceID {
+			item := d
+			item.Face = newFace
+			rail = append(rail, item)
+			continue
+		}
+		if facesOverlap(d.Face, newFace) {
+			rail = append(rail, d)
+		}
+	}
+	slices.SortFunc(rail, func(a, b rackSlotItem) int {
+		if c := cmp.Compare(b.top(), a.top()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+
+	// Partition conflicting rail into contiguous top-down stacks before resizing.
+	var stacks [][]rackSlotItem
+	for _, d := range rail {
+		if len(stacks) == 0 {
+			stacks = append(stacks, []rackSlotItem{d})
+			continue
+		}
+		cur := stacks[len(stacks)-1]
+		prev := cur[len(cur)-1]
+		if prev.UPosition == d.top()+1 {
+			stacks[len(stacks)-1] = append(cur, d)
+		} else {
+			stacks = append(stacks, []rackSlotItem{d})
+		}
+	}
+
+	// Anchor target at its original top U, resize it, and pack everything below it in its stack snugly.
+	origTop := target.top()
+	for si, st := range stacks {
+		for di, d := range st {
+			if d.ID == deviceID {
+				st[di].UHeight = newHeight
+				st[di].Face = newFace
+				cursorTop := origTop
+				for i := di; i < len(st); i++ {
+					st[i].UPosition = cursorTop - st[i].UHeight + 1
+					cursorTop = st[i].UPosition - 1
+				}
+				stacks[si] = st
+				break
+			}
+		}
+	}
+
+	var ordered []rackSlotItem
+	for _, st := range stacks {
+		ordered = append(ordered, st...)
+	}
+	return cascadeAndValidateRackLayout(rackUHeight, all, ordered, "resize")
+}
+
+func cascadeAndValidateRackLayout(rackUHeight int, all, ordered []rackSlotItem, verb string) ([]rackSlotItem, error) {
 	// Pass 1: cascade any downward overlaps top-to-bottom.
 	for i := 0; i < len(ordered)-1; i++ {
 		if ordered[i+1].top() >= ordered[i].UPosition {
@@ -809,19 +893,21 @@ func planSmartRackSwap(rackUHeight int, all []rackSlotItem, movingID, targetID i
 
 	for i, a := range finalAll {
 		if a.UPosition < 1 || a.top() > rackUHeight {
-			return nil, fmt.Errorf("%w: not enough space in rack to swap devices", ErrUCollision)
+			return nil, fmt.Errorf("%w: not enough space in rack to %s device", ErrUCollision, verb)
 		}
 		for j := i + 1; j < len(finalAll); j++ {
 			b := finalAll[j]
 			if facesOverlap(a.Face, b.Face) && rangesOverlap(a.UPosition, a.UHeight, b.UPosition, b.UHeight) {
-				return nil, fmt.Errorf("%w: swap conflicts with device on opposite rail", ErrUCollision)
+				return nil, fmt.Errorf("%w: %s conflicts with device on opposite rail", ErrUCollision, verb)
 			}
 		}
 	}
 	return finalAll, nil
 }
 
-// UpdateDevice updates a device's editable attributes and checks U-collisions if size/position changed.
+// UpdateDevice updates a device's editable attributes. When resizing height in-place
+// (u_height changed without explicitly changing u_position), neighboring units below
+// automatically shift down (growing) or up (shrinking) to keep the rack snug.
 func (s *Store) UpdateDevice(ctx context.Context, d Device) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -832,9 +918,73 @@ func (s *Store) UpdateDevice(ctx context.Context, d Device) error {
 	if d.Face != "rear" && d.Face != "full" {
 		d.Face = "front"
 	}
-	if err := s.checkCollisionTx(ctx, tx, d.RackID, d.ID, d.UPosition, d.UHeight, d.Face); err != nil {
-		return err
+
+	var origPos, origHeight int
+	var origFace string
+	if err := tx.QueryRowContext(ctx, `SELECT u_position, u_height, face FROM devices WHERE id = ? AND rack_id = ?`, d.ID, d.RackID).
+		Scan(&origPos, &origHeight, &origFace); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("load device %d: %w", d.ID, err)
 	}
+
+	// Smart top-anchored reflow when resizing height in-place.
+	if d.UHeight != origHeight && d.UPosition == origPos && (d.Face == origFace || facesOverlap(d.Face, origFace)) {
+		var rackUHeight int
+		if err := tx.QueryRowContext(ctx, `SELECT u_height FROM racks WHERE id = ?`, d.RackID).Scan(&rackUHeight); err != nil {
+			return fmt.Errorf("load rack %d: %w", d.RackID, err)
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id, u_position, u_height, face FROM devices WHERE rack_id = ?`, d.RackID)
+		if err != nil {
+			return fmt.Errorf("list rack devices: %w", err)
+		}
+		var all []rackSlotItem
+		for rows.Next() {
+			var item rackSlotItem
+			if err := rows.Scan(&item.ID, &item.UPosition, &item.UHeight, &item.Face); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan rack device: %w", err)
+			}
+			all = append(all, item)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+
+		updated, err := planSmartRackResize(rackUHeight, all, d.ID, d.UHeight, d.Face)
+		if err != nil {
+			return err
+		}
+
+		origByID := make(map[int64]rackSlotItem, len(all))
+		for _, item := range all {
+			origByID[item.ID] = item
+		}
+		for _, item := range updated {
+			if item.ID == d.ID {
+				d.UPosition = item.UPosition
+				continue
+			}
+			orig := origByID[item.ID]
+			if item.UPosition == orig.UPosition && item.Face == orig.Face {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE devices SET u_position = ?, face = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+				item.UPosition, item.Face, item.ID,
+			); err != nil {
+				return fmt.Errorf("reflow neighbor device %d: %w", item.ID, err)
+			}
+		}
+	} else {
+		if err := s.checkCollisionTx(ctx, tx, d.RackID, d.ID, d.UPosition, d.UHeight, d.Face); err != nil {
+			return err
+		}
+	}
+
 	_, err = tx.ExecContext(ctx,
 		`UPDATE devices
 		 SET name = ?, manufacturer = ?, model = ?, category = ?, u_position = ?, u_height = ?,
