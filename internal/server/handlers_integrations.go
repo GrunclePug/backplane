@@ -29,10 +29,18 @@ func (s *Server) handleIntegrationsPage(w http.ResponseWriter, r *http.Request) 
 		rackNameByID[rk.ID] = rk.Name
 	}
 	allDevs, _ := s.store.ListAllDevices(r.Context())
+	devNameByID := make(map[int64]string, len(allDevs))
+	for _, d := range allDevs {
+		devNameByID[d.ID] = d.Name
+	}
 	mounted := make(map[string]views.MountedDeviceRef)
 	for _, d := range allDevs {
 		if d.IntegrationID == nil || d.ExternalID == "" {
 			continue
+		}
+		parentName := ""
+		if d.ParentDeviceID != nil {
+			parentName = devNameByID[*d.ParentDeviceID]
 		}
 		key := views.MountedBindingKey(*d.IntegrationID, d.ExternalID)
 		mounted[key] = views.MountedDeviceRef{
@@ -40,6 +48,7 @@ func (s *Server) handleIntegrationsPage(w http.ResponseWriter, r *http.Request) 
 			RackName:   rackNameByID[d.RackID],
 			DeviceID:   d.ID,
 			DeviceName: d.Name,
+			ParentName: parentName,
 			UPosition:  d.UPosition,
 			UHeight:    d.UHeight,
 		}

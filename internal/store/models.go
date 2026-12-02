@@ -85,31 +85,43 @@ type DeviceTemplate struct {
 	CreatedAt    time.Time
 }
 
-// Device is a piece of hardware mounted in a rack.
+// Device is a piece of hardware mounted in a rack (or hosted inside a shelf/monitor container).
 type Device struct {
-	ID            int64
-	RackID        int64
-	TemplateID    *int64
-	Name          string
-	Manufacturer  string
-	Model         string
-	Category      string
-	UPosition     int
-	UHeight       int
-	Face          string // front, rear, full
-	DepthMM       int
-	WeightKG      float64
-	WattageW      int
-	FaceStyle     string
-	MgmtIP        string
-	MgmtURL       string
-	MAC           string
-	Serial        string
-	Notes         string
-	IntegrationID *int64
-	ExternalID    string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID             int64
+	RackID         int64
+	ParentDeviceID *int64
+	SlotOrder      int
+	TemplateID     *int64
+	Name           string
+	Manufacturer   string
+	Model          string
+	Category       string
+	UPosition      int
+	UHeight        int
+	Face           string // front, rear, full
+	DepthMM        int
+	WeightKG       float64
+	WattageW       int
+	FaceStyle      string
+	MgmtIP         string
+	MgmtURL        string
+	MAC            string
+	Serial         string
+	Notes          string
+	IntegrationID  *int64
+	ExternalID     string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// IsContainer reports whether d can host child devices (rack shelves and rack monitors).
+func (d Device) IsContainer() bool {
+	return d.Category == "shelf" || d.Category == "monitor"
+}
+
+// IsHosted reports whether d is mounted on/inside a parent rack shelf or monitor.
+func (d Device) IsHosted() bool {
+	return d.ParentDeviceID != nil && *d.ParentDeviceID > 0
 }
 
 // DevicePort is a physical port belonging to a Device.

@@ -731,4 +731,112 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "linux-node") {
 		t.Fatalf("expected discovered prometheus host linux-node on /integrations")
 	}
+
+	// 10. Rack monitors & rack shelves: mount, attach hosted devices, resize, render, and detach via HTTP.
+	containerRack, err := st.CreateRack(ctx, store.Rack{
+		SiteID: sites[0].ID, Name: "Container Test Rack", Location: "Lab", UHeight: 24, DepthMM: 900,
+	})
+	if err != nil {
+		t.Fatalf("create container rack: %v", err)
+	}
+	rackIDStr := strconv.FormatInt(containerRack.ID, 10)
+	mon, err := st.CreateDevice(ctx, store.Device{
+		RackID: containerRack.ID, Name: "KVM Monitor", Model: "6U Rackmount LCD Monitor",
+		Category: "monitor", FaceStyle: "monitor", UPosition: 18, UHeight: 4, Face: "front",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create monitor: %v", err)
+	}
+	shelf, err := st.CreateDevice(ctx, store.Device{
+		RackID: containerRack.ID, Name: "Modem Shelf", Model: "1U Vented Cantilever Shelf",
+		Category: "shelf", FaceStyle: "shelf", UPosition: 17, UHeight: 1, Face: "front",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create shelf: %v", err)
+	}
+
+	// Quick-add a Raspberry Pi onto the monitor and an ISP Modem onto the shelf.
+	addPi := url.Values{
+		"mode": {"custom"}, "name": {"Pi Behind Monitor"}, "model": {"Raspberry Pi 5"},
+		"category": {"server"}, "rj45_count": {"1"}, "wattage_w": {"8"},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+rackIDStr+"/devices/"+strconv.FormatInt(mon.ID, 10)+"/children", strings.NewReader(addPi.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=") {
+		t.Fatalf("mount child on monitor failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	addModem := url.Values{
+		"mode": {"custom"}, "name": {"Cable Modem"}, "model": {"DOCSIS 3.1"},
+		"category": {"gateway"}, "rj45_count": {"2"}, "wattage_w": {"12"},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+rackIDStr+"/devices/"+strconv.FormatInt(shelf.ID, 10)+"/children", strings.NewReader(addModem.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=") {
+		t.Fatalf("mount child on shelf failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// Resize monitor +1U via /resize endpoint.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+rackIDStr+"/devices/"+strconv.FormatInt(mon.ID, 10)+"/resize", strings.NewReader("delta=1&view_face=front"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Resized") {
+		t.Fatalf("resize monitor failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	monResized, _ := st.GetDevice(ctx, mon.ID)
+	if monResized.UHeight != 5 {
+		t.Fatalf("expected monitor height 5U after +1U resize, got %dU", monResized.UHeight)
+	}
+
+	// Rack detail page renders both the monitor screen, shelf tray, and hosted child cards.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+rackIDStr, nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	bodyHTML := rec.Body.String()
+	for _, needle := range []string{"face-monitor", "monitor-screen", "face-shelf", "Pi Behind Monitor", "Cable Modem", "data-child-device-id"} {
+		if !strings.Contains(bodyHTML, needle) {
+			t.Fatalf("rack page missing expected container element %q", needle)
+		}
+	}
+
+	// Inspector for monitor lists its attached Pi and resize controls; detaching Pi moves it to a U slot.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+rackIDStr+"/devices/"+strconv.FormatInt(mon.ID, 10)+"/inspector", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Pi Behind Monitor") || !strings.Contains(rec.Body.String(), "+1U") {
+		t.Fatalf("monitor inspector missing attached child or resize buttons")
+	}
+
+	rackDevs, _ := st.ListRackDevices(ctx, containerRack.ID)
+	var piID int64
+	for _, d := range rackDevs {
+		if d.Name == "Pi Behind Monitor" {
+			piID = d.ID
+		}
+	}
+	if piID == 0 {
+		t.Fatal("expected Pi Behind Monitor in rack devices")
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+rackIDStr+"/devices/"+strconv.FormatInt(piID, 10)+"/detach", strings.NewReader("view_face=front"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Detached") {
+		t.Fatalf("detach child failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	piDetached, _ := st.GetDevice(ctx, piID)
+	if piDetached.IsHosted() {
+		t.Fatal("expected Pi Behind Monitor detached from parent")
+	}
 }

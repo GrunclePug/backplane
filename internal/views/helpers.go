@@ -44,6 +44,9 @@ func BuildRackRows(rack store.Rack, devices []store.Device, face string) []RackR
 
 	for i := range devices {
 		d := &devices[i]
+		if d.IsHosted() {
+			continue
+		}
 		if d.Face != "full" && d.Face != face {
 			continue
 		}
@@ -108,23 +111,24 @@ type SuggestedCable struct {
 
 // RackViewData holds everything needed to render the interactive rack workspace.
 type RackViewData struct {
-	Rack            store.Rack
-	Face            string // front | rear | split
-	Devices         []store.Device
-	Rows            []RackRow
-	RearRows        []RackRow
-	PortsByDev      map[int64][]store.DevicePort
-	Cables          []store.Cable
-	SuggestedCables []SuggestedCable
-	Live            store.RackLiveState
-	Summary         store.RackSummary
-	Templates       []store.DeviceTemplate
-	Integrations    []store.Integration
-	LiveDevices     []store.LiveDevice
-	HighlightPortID int64
-	WarmingUp       bool
-	ReadOnly        bool
-	Compact         bool
+	Rack             store.Rack
+	Face             string // front | rear | split
+	Devices          []store.Device
+	ChildrenByParent map[int64][]store.Device
+	Rows             []RackRow
+	RearRows         []RackRow
+	PortsByDev       map[int64][]store.DevicePort
+	Cables           []store.Cable
+	SuggestedCables  []SuggestedCable
+	Live             store.RackLiveState
+	Summary          store.RackSummary
+	Templates        []store.DeviceTemplate
+	Integrations     []store.Integration
+	LiveDevices      []store.LiveDevice
+	HighlightPortID  int64
+	WarmingUp        bool
+	ReadOnly         bool
+	Compact          bool
 }
 
 // IntegrationStatusView summarizes live runtime health for one integration card.
@@ -147,22 +151,27 @@ type SlotPickerData struct {
 
 // DeviceInspectorData holds details for the right-hand device inspector drawer.
 type DeviceInspectorData struct {
-	Rack         store.Rack
-	Device       store.Device
-	Ports        []store.DevicePort
-	LiveDevice   *store.LiveDevice
-	LivePorts    map[int]store.LivePort
-	Outlets      []store.LiveOutlet
-	Radios       []store.LiveRadio
-	Guests       []store.LiveGuest
-	Pools        []store.LivePool
-	Probes       []store.Probe
-	Integrations []store.Integration
-	LiveDevices  []store.LiveDevice
-	Integration  *store.Integration
-	WarmingUp    bool
-	ActionResult string
-	ActionError  string
+	Rack              store.Rack
+	Device            store.Device
+	ParentDevice      *store.Device
+	Children          []store.Device
+	ChildLive         map[int64]store.LiveDevice
+	AttachableDevices []store.Device
+	Templates         []store.DeviceTemplate
+	Ports             []store.DevicePort
+	LiveDevice        *store.LiveDevice
+	LivePorts         map[int]store.LivePort
+	Outlets           []store.LiveOutlet
+	Radios            []store.LiveRadio
+	Guests            []store.LiveGuest
+	Pools             []store.LivePool
+	Probes            []store.Probe
+	Integrations      []store.Integration
+	LiveDevices       []store.LiveDevice
+	Integration       *store.Integration
+	WarmingUp         bool
+	ActionResult      string
+	ActionError       string
 }
 
 // PortInspectorData holds details for a clicked port (live client, SFP DOM, PoE & admin controls, cable).
@@ -183,6 +192,7 @@ type MountedDeviceRef struct {
 	RackName   string
 	DeviceID   int64
 	DeviceName string
+	ParentName string
 	UPosition  int
 	UHeight    int
 }

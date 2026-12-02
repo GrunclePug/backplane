@@ -197,6 +197,13 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 		liveDevs = s.ints.Live().ListDevices(0)
 	}
 
+	childrenByParent := make(map[int64][]store.Device)
+	for _, d := range devs {
+		if d.IsHosted() {
+			childrenByParent[*d.ParentDeviceID] = append(childrenByParent[*d.ParentDeviceID], d)
+		}
+	}
+
 	var primaryRows, rearRows []views.RackRow
 	if face == "split" {
 		primaryRows = views.BuildRackRows(rk, devs, "front")
@@ -211,22 +218,23 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 	}
 
 	return views.RackViewData{
-		Rack:            rk,
-		Face:            face,
-		Devices:         devs,
-		Rows:            primaryRows,
-		RearRows:        rearRows,
-		PortsByDev:      portsByDev,
-		Cables:          cables,
-		SuggestedCables: suggested,
-		Live:            live,
-		Summary:         store.SummarizeRack(rk, devs, cables, live.Devices),
-		Templates:       templates,
-		Integrations:    ints,
-		LiveDevices:     liveDevs,
-		WarmingUp:       s.isAnyIntegrationWarmingUp(ctx, devs),
-		ReadOnly:        readOnly,
-		Compact:         compact,
+		Rack:             rk,
+		Face:             face,
+		Devices:          devs,
+		ChildrenByParent: childrenByParent,
+		Rows:             primaryRows,
+		RearRows:         rearRows,
+		PortsByDev:       portsByDev,
+		Cables:           cables,
+		SuggestedCables:  suggested,
+		Live:             live,
+		Summary:          store.SummarizeRack(rk, devs, cables, live.Devices),
+		Templates:        templates,
+		Integrations:     ints,
+		LiveDevices:      liveDevs,
+		WarmingUp:        s.isAnyIntegrationWarmingUp(ctx, devs),
+		ReadOnly:         readOnly,
+		Compact:          compact,
 	}, nil
 }
 
@@ -696,10 +704,40 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		return views.DeviceInspectorData{}, err
 	}
 	ports, _ := s.store.ListDevicePorts(ctx, dev.ID)
+	rackDevs, _ := s.store.ListRackDevices(ctx, dev.RackID)
 	probesByDev, _ := s.store.ListProbesByRack(ctx, dev.RackID)
-	liveState := s.ints.Live().LoadRackLiveState([]store.Device{dev}, probesByDev)
+	liveState := s.ints.Live().LoadRackLiveState(rackDevs, probesByDev)
 	liveDevs := s.ints.Live().ListDevices(0)
 	ints, _ := s.store.ListIntegrations(ctx)
+
+	var parentPtr *store.Device
+	var children []store.Device
+	var attachable []store.Device
+	var templates []store.DeviceTemplate
+	childLive := make(map[int64]store.LiveDevice)
+
+	if dev.IsHosted() {
+		for i := range rackDevs {
+			if rackDevs[i].ID == *dev.ParentDeviceID {
+				cp := rackDevs[i]
+				parentPtr = &cp
+				break
+			}
+		}
+	}
+	if dev.IsContainer() {
+		templates, _ = s.store.ListDeviceTemplates(ctx)
+		for _, rd := range rackDevs {
+			if rd.IsHosted() && *rd.ParentDeviceID == dev.ID {
+				children = append(children, rd)
+				if cld, ok := liveState.Devices[rd.ID]; ok {
+					childLive[rd.ID] = cld
+				}
+			} else if !rd.IsHosted() && rd.ID != dev.ID && !rd.IsContainer() {
+				attachable = append(attachable, rd)
+			}
+		}
+	}
 
 	var ldPtr *store.LiveDevice
 	if ld, ok := liveState.Devices[dev.ID]; ok {
@@ -713,23 +751,238 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 	}
 
 	return views.DeviceInspectorData{
-		Rack:         rk,
-		Device:       dev,
-		Ports:        ports,
-		LiveDevice:   ldPtr,
-		LivePorts:    liveState.Ports[dev.ID],
-		Outlets:      liveState.Outlets[dev.ID],
-		Radios:       liveState.Radios[dev.ID],
-		Guests:       liveState.Guests[dev.ID],
-		Pools:        liveState.Pools[dev.ID],
-		Probes:       liveState.ProbesByDev[dev.ID],
-		Integrations: ints,
-		LiveDevices:  liveDevs,
-		Integration:  intPtr,
-		WarmingUp:    s.isAnyIntegrationWarmingUp(ctx, []store.Device{dev}),
-		ActionResult: actionMsg,
-		ActionError:  actionErr,
+		Rack:              rk,
+		Device:            dev,
+		ParentDevice:      parentPtr,
+		Children:          children,
+		ChildLive:         childLive,
+		AttachableDevices: attachable,
+		Templates:         templates,
+		Ports:             ports,
+		LiveDevice:        ldPtr,
+		LivePorts:         liveState.Ports[dev.ID],
+		Outlets:           liveState.Outlets[dev.ID],
+		Radios:            liveState.Radios[dev.ID],
+		Guests:            liveState.Guests[dev.ID],
+		Pools:             liveState.Pools[dev.ID],
+		Probes:            liveState.ProbesByDev[dev.ID],
+		Integrations:      ints,
+		LiveDevices:       liveDevs,
+		Integration:       intPtr,
+		WarmingUp:         s.isAnyIntegrationWarmingUp(ctx, []store.Device{dev}),
+		ActionResult:      actionMsg,
+		ActionError:       actionErr,
 	}, nil
+}
+
+func (s *Server) handleResizeDevice(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	devID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.RackID != rackID {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+
+	newH := dev.UHeight
+	if delta, derr := strconv.Atoi(r.FormValue("delta")); derr == nil && delta != 0 {
+		newH = dev.UHeight + delta
+	} else if explicit, herr := strconv.Atoi(r.FormValue("u_height")); herr == nil && explicit > 0 {
+		newH = explicit
+	}
+	if newH < 1 {
+		redirectWithMsg(w, r, targetURL, "err", "device height must be at least 1U")
+		return
+	}
+	dev.UHeight = newH
+	if err := s.store.UpdateDevice(r.Context(), dev); err != nil {
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "resize_device", "device", dev.Name, fmt.Sprintf("%dU", dev.UHeight), "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	redirectWithMsg(w, r, targetURL, "ok", fmt.Sprintf("Resized %s to %dU", dev.Name, dev.UHeight))
+}
+
+func (s *Server) handleMountChildDevice(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	parentID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	parent, err := s.store.GetDevice(r.Context(), parentID)
+	if err != nil || parent.RackID != rackID {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+
+	mode := strings.TrimSpace(r.FormValue("mode"))
+	switch mode {
+	case "attach":
+		childID, cerr := strconv.ParseInt(r.FormValue("child_device_id"), 10, 64)
+		if cerr != nil || childID <= 0 {
+			redirectWithMsg(w, r, targetURL, "err", "select an existing device to attach")
+			return
+		}
+		if err := s.store.AttachDeviceToParent(r.Context(), rackID, childID, parentID); err != nil {
+			redirectWithMsg(w, r, targetURL, "err", err.Error())
+			return
+		}
+		s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "attach_device", "device", parent.Name, fmt.Sprintf("child:%d", childID), "ok")
+		s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+		redirectWithMsg(w, r, targetURL, "ok", "Attached device to "+parent.Name)
+
+	case "template":
+		tmplID, terr := strconv.ParseInt(r.FormValue("template_id"), 10, 64)
+		if terr != nil || tmplID <= 0 {
+			redirectWithMsg(w, r, targetURL, "err", "select a hardware template")
+			return
+		}
+		tmpl, err := s.store.GetDeviceTemplate(r.Context(), tmplID)
+		if err != nil {
+			redirectWithMsg(w, r, targetURL, "err", "template not found")
+			return
+		}
+		if tmpl.Category == "shelf" || tmpl.Category == "monitor" {
+			redirectWithMsg(w, r, targetURL, "err", "cannot nest a shelf or monitor inside another container")
+			return
+		}
+		name := strings.TrimSpace(r.FormValue("name"))
+		if name == "" {
+			name = tmpl.Model
+		}
+		pID := parentID
+		tid := tmpl.ID
+		dev, err := s.store.CreateDevice(r.Context(), store.Device{
+			RackID:         rackID,
+			ParentDeviceID: &pID,
+			TemplateID:     &tid,
+			Name:           name,
+			Manufacturer:   tmpl.Manufacturer,
+			Model:          tmpl.Model,
+			Category:       tmpl.Category,
+			DepthMM:        tmpl.DepthMM,
+			WeightKG:       tmpl.WeightKG,
+			WattageW:       tmpl.WattageW,
+			FaceStyle:      tmpl.FaceStyle,
+			MgmtIP:         strings.TrimSpace(r.FormValue("mgmt_ip")),
+		}, tmpl.Ports)
+		if err != nil {
+			redirectWithMsg(w, r, targetURL, "err", err.Error())
+			return
+		}
+		s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "mount_hosted_device", "device", dev.Name, "on:"+parent.Name, "ok")
+		s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+		redirectWithMsg(w, r, targetURL, "ok", fmt.Sprintf("Mounted %s on %s", dev.Name, parent.Name))
+
+	default: // "custom" quick-add (e.g. ISP Modem, Raspberry Pi)
+		name := strings.TrimSpace(r.FormValue("name"))
+		if name == "" {
+			redirectWithMsg(w, r, targetURL, "err", "device name is required")
+			return
+		}
+		model := strings.TrimSpace(r.FormValue("model"))
+		if model == "" {
+			model = "Mounted Device"
+		}
+		cat := strings.TrimSpace(r.FormValue("category"))
+		if cat == "" || cat == "shelf" || cat == "monitor" {
+			cat = "server"
+		}
+		rj45Count, _ := strconv.Atoi(r.FormValue("rj45_count"))
+		if rj45Count < 0 {
+			rj45Count = 0
+		}
+		if rj45Count > 24 {
+			rj45Count = 24
+		}
+		wattageW, _ := strconv.Atoi(r.FormValue("wattage_w"))
+		if wattageW < 0 {
+			wattageW = 0
+		}
+		ports := make([]store.TemplatePort, 0, rj45Count)
+		for i := 1; i <= rj45Count; i++ {
+			ports = append(ports, store.TemplatePort{
+				Idx:  i,
+				Name: fmt.Sprintf("Port %d", i),
+				Kind: "rj45",
+			})
+		}
+		pID := parentID
+		dev, err := s.store.CreateDevice(r.Context(), store.Device{
+			RackID:         rackID,
+			ParentDeviceID: &pID,
+			Name:           name,
+			Manufacturer:   "Custom",
+			Model:          model,
+			Category:       cat,
+			DepthMM:        150,
+			WeightKG:       0.5,
+			WattageW:       wattageW,
+			FaceStyle:      "server_dark",
+			MgmtIP:         strings.TrimSpace(r.FormValue("mgmt_ip")),
+		}, ports)
+		if err != nil {
+			redirectWithMsg(w, r, targetURL, "err", err.Error())
+			return
+		}
+		s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "mount_hosted_device", "device", dev.Name, "on:"+parent.Name, "ok")
+		s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+		redirectWithMsg(w, r, targetURL, "ok", fmt.Sprintf("Mounted %s on %s", dev.Name, parent.Name))
+	}
+}
+
+func (s *Server) handleDetachChildDevice(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	devID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.RackID != rackID {
+		http.NotFound(w, r)
+		return
+	}
+	_ = r.ParseForm()
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+	if err := s.store.DetachDeviceFromParent(r.Context(), rackID, devID); err != nil {
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "detach_device", "device", dev.Name, "", "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	redirectWithMsg(w, r, targetURL, "ok", fmt.Sprintf("Detached %s to its own U slot", dev.Name))
 }
 
 func (s *Server) handleDeviceInspector(w http.ResponseWriter, r *http.Request) {

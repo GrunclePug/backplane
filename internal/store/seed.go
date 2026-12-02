@@ -237,6 +237,39 @@ func (s *Store) SeedBuiltins(ctx context.Context) error {
 			UHeight: 1, DepthMM: 300, WeightKG: 2.2, WattageW: 0, FaceStyle: "shelf",
 			Ports: nil, IsBuiltin: true,
 		},
+		{
+			Manufacturer: "Generic", Model: "2U Vented Cantilever Shelf", Category: "shelf",
+			UHeight: 2, DepthMM: 350, WeightKG: 3.1, WattageW: 0, FaceStyle: "shelf",
+			Ports: nil, IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Generic", Model: "6U Rackmount LCD Monitor", Category: "monitor",
+			UHeight: 6, DepthMM: 120, WeightKG: 5.4, WattageW: 25, FaceStyle: "monitor",
+			Ports: nil, IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Generic", Model: "1U Pull-Out Rack KVM Console", Category: "monitor",
+			UHeight: 1, DepthMM: 550, WeightKG: 11.0, WattageW: 18, FaceStyle: "monitor",
+			Ports: nil, IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Generic", Model: "ISP Cable / Fiber Modem", Category: "gateway",
+			UHeight: 1, DepthMM: 180, WeightKG: 0.5, WattageW: 12, FaceStyle: "server_dark",
+			Ports: []TemplatePort{
+				{Idx: 1, Name: "WAN", Kind: "rj45"},
+				{Idx: 2, Name: "LAN 2.5GbE", Kind: "rj45"},
+			}, IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Raspberry Pi", Model: "Raspberry Pi 5 / SBC", Category: "server",
+			UHeight: 1, DepthMM: 85, WeightKG: 0.1, WattageW: 8, FaceStyle: "server_dark",
+			Ports: []TemplatePort{{Idx: 1, Name: "GbE", Kind: "rj45"}}, IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Generic", Model: "Mini PC (1L NUC / Tiny)", Category: "server",
+			UHeight: 1, DepthMM: 180, WeightKG: 1.3, WattageW: 25, FaceStyle: "server_dark",
+			Ports: makeServerPorts(2, 0, false), IsBuiltin: true,
+		},
 	}
 
 	for _, t := range templates {

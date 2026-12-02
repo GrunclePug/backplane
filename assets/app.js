@@ -91,20 +91,34 @@
   });
 
   let lastPortClickTs = 0;
+  let lastChildClickTs = 0;
 
-  // Prevent device inspector HTMX request when clicking a nested port button or while in Patch Mode.
+  // Prevent parent device inspector HTMX requests when clicking a nested port, hosted child device, or while in Patch Mode.
   document.addEventListener("htmx:beforeRequest", (e) => {
     const elt = e.target;
     if (!elt || !elt.closest) return;
-    if (patchState.active && (elt.matches("[data-port-id]") || elt.classList.contains("rack-device-unit"))) {
+    if (
+      patchState.active &&
+      (elt.matches("[data-port-id]") || elt.classList.contains("rack-device-unit") || elt.matches("[data-child-device-id]"))
+    ) {
       e.preventDefault();
       return;
     }
-    if (elt.classList.contains("rack-device-unit")) {
-      const origTarget = e.detail?.triggeringEvent?.target || e.detail?.requestConfig?.triggeringEvent?.target;
+    const origTarget = e.detail?.triggeringEvent?.target || e.detail?.requestConfig?.triggeringEvent?.target;
+    if (elt.matches("[data-child-device-id]")) {
       if (
         (origTarget && origTarget.closest && origTarget.closest("[data-port-id]")) ||
         performance.now() - lastPortClickTs < 250
+      ) {
+        e.preventDefault();
+      }
+      return;
+    }
+    if (elt.classList.contains("rack-device-unit")) {
+      if (
+        (origTarget && origTarget.closest && (origTarget.closest("[data-port-id]") || origTarget.closest("[data-child-device-id]"))) ||
+        performance.now() - lastPortClickTs < 250 ||
+        performance.now() - lastChildClickTs < 250
       ) {
         e.preventDefault();
       }
@@ -520,12 +534,22 @@
     }
   }
 
-  // --- Capture-phase Port Click Handler (works cleanly with HTMX & strict CSP) ---
+  // --- Capture-phase Port & Hosted-Child Click Handler (works cleanly with HTMX & strict CSP) ---
   document.addEventListener(
     "click",
     (e) => {
       const portBtn = e.target.closest("[data-port-id]");
-      if (!portBtn) return;
+      if (!portBtn) {
+        const childCard = e.target.closest("[data-child-device-id]");
+        if (childCard && !patchState.active) {
+          lastChildClickTs = performance.now();
+          document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
+            el.classList.remove("port-selected", "device-selected");
+          });
+          childCard.classList.add("device-selected");
+        }
+        return;
+      }
 
       if (patchState.active) {
         e.preventDefault();
@@ -646,7 +670,7 @@
     }
 
     const devUnit = e.target.closest(".rack-device-unit");
-    if (devUnit && !e.target.closest("[data-port-id]") && !patchState.active) {
+    if (devUnit && !e.target.closest("[data-port-id]") && !e.target.closest("[data-child-device-id]") && !patchState.active) {
       document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
         el.classList.remove("port-selected", "device-selected");
       });
@@ -962,10 +986,17 @@
         }
 
         // 2. Patch per-device status dots, LCM screens, CPU/RAM meters, and probe dots
+        const ownTele = (unit, sel) => {
+          const nodes = unit.querySelectorAll(sel);
+          for (const el of nodes) {
+            if (el.closest("[data-device-id]") === unit) return el;
+          }
+          return null;
+        };
         if (data.devices) {
           Object.entries(data.devices).forEach(([devId, dt]) => {
             document.querySelectorAll(`[data-device-id="${devId}"]`).forEach((unit) => {
-              const dot = unit.querySelector("[data-tele-dot]");
+              const dot = ownTele(unit, "[data-tele-dot]");
               if (dot && dt.state) {
                 dot.className =
                   dt.state === "online"
@@ -974,7 +1005,7 @@
                       ? "h-2 w-2 rounded-full bg-warn shadow-[0_0_6px_#f59e0b] shrink-0"
                       : "h-2 w-2 rounded-full bg-bad shadow-[0_0_6px_#ef4444] shrink-0";
               }
-              const lcm = unit.querySelector("[data-tele-lcm]");
+              const lcm = ownTele(unit, "[data-tele-lcm]");
               if (lcm && dt.state) {
                 if (dt.poe_w_known && dt.poe_total_w > 0) {
                   lcm.innerHTML = `<span class="text-amber-300 font-medium">${Math.round(dt.poe_total_w)}W</span>`;
@@ -984,7 +1015,7 @@
                   lcm.innerHTML = `<span class="text-faint">--</span>`;
                 }
               }
-              const cpuWrap = unit.querySelector("[data-tele-cpu]");
+              const cpuWrap = ownTele(unit, "[data-tele-cpu]");
               if (cpuWrap && typeof dt.cpu_pct === "number") {
                 const pct = Math.max(0, Math.min(100, Math.round(dt.cpu_pct)));
                 const val = cpuWrap.querySelector("[data-tele-val]");
@@ -992,7 +1023,7 @@
                 if (val) val.textContent = `${pct}%`;
                 if (bar) bar.style.width = `${pct}%`;
               }
-              const ramWrap = unit.querySelector("[data-tele-ram]");
+              const ramWrap = ownTele(unit, "[data-tele-ram]");
               if (ramWrap && typeof dt.mem_pct === "number") {
                 const pct = Math.max(0, Math.min(100, Math.round(dt.mem_pct)));
                 const val = ramWrap.querySelector("[data-tele-val]");
@@ -1000,7 +1031,7 @@
                 if (val) val.textContent = `${pct}%`;
                 if (bar) bar.style.width = `${pct}%`;
               }
-              const probeDot = unit.querySelector("[data-tele-probe]");
+              const probeDot = ownTele(unit, "[data-tele-probe]");
               if (probeDot && dt.probe_status) {
                 probeDot.className =
                   dt.probe_status === "up"

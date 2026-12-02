@@ -200,9 +200,62 @@ body {
 }
 
 .face-shelf {
-  background: linear-gradient(180deg, #1d222b 0%, #151920 84%, #384152 100%);
+  background: linear-gradient(180deg, #101318 0%, #151a23 84%, #222936 100%);
   color: #cbd3df;
-  border-color: #303744;
+  border-color: #323a48;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    inset 0 -4px 0 #3d4759,
+    inset 0 -5px 0 rgba(255, 255, 255, 0.14);
+}
+
+.face-monitor {
+  background: linear-gradient(180deg, #1e242e 0%, #141820 55%, #101319 100%);
+  color: #e6edf5;
+  border-color: #364154;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.55);
+}
+
+.monitor-screen {
+  background:
+    radial-gradient(ellipse at 50% 18%, rgba(47, 124, 246, 0.16) 0%, rgba(11, 20, 34, 0.94) 62%, #070b12 100%);
+  border: 1px solid #2d3a4f;
+  box-shadow:
+    inset 0 1px 0 rgba(147, 197, 253, 0.14),
+    inset 0 0 18px rgba(0, 0, 0, 0.65);
+}
+
+.hosted-device-card {
+  background: linear-gradient(180deg, #242a35 0%, #181c24 100%);
+  border: 1px solid #3c4658;
+  border-radius: 3px;
+  color: #eef1f5;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 1px 2px rgba(0, 0, 0, 0.45);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.hosted-device-card:hover {
+  border-color: #5e708c;
+}
+
+.hosted-device-card.hosted-on-monitor {
+  background: rgba(15, 22, 34, 0.9);
+  border-color: rgba(96, 165, 250, 0.42);
+}
+
+.hosted-device-card.hosted-on-monitor:hover {
+  border-color: rgba(147, 197, 253, 0.75);
+}
+
+.hosted-device-card.device-selected {
+  border-color: var(--color-accent);
+  box-shadow:
+    inset 0 0 0 1.5px var(--color-accent),
+    0 0 0 1px rgba(47, 124, 246, 0.45);
 }
 
 .rack-device-unit {

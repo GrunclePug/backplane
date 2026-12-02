@@ -169,7 +169,7 @@ func (s *Store) UpdateRack(ctx context.Context, r Rack) error {
 
 	var maxTop sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT MAX(u_position + u_height - 1) FROM devices WHERE rack_id = ?`, r.ID,
+		`SELECT MAX(u_position + u_height - 1) FROM devices WHERE rack_id = ? AND parent_device_id IS NULL`, r.ID,
 	).Scan(&maxTop); err != nil {
 		return fmt.Errorf("check mounted bounds: %w", err)
 	}
@@ -332,13 +332,13 @@ func (s *Store) DeleteDeviceTemplate(ctx context.Context, id int64) error {
 	return nil
 }
 
-// ListRackDevices returns all devices mounted in rackID, sorted top-down by u_position.
+// ListRackDevices returns all devices mounted in rackID (top-level and hosted), sorted top-down.
 func (s *Store) ListRackDevices(ctx context.Context, rackID int64) ([]Device, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, rack_id, template_id, name, manufacturer, model, category, u_position, u_height,
+		`SELECT id, rack_id, parent_device_id, slot_order, template_id, name, manufacturer, model, category, u_position, u_height,
 		        face, depth_mm, weight_kg, wattage_w, face_style, mgmt_ip, mgmt_url, mac, serial,
 		        notes, integration_id, external_id, created_at, updated_at
-		 FROM devices WHERE rack_id = ? ORDER BY u_position DESC, id`,
+		 FROM devices WHERE rack_id = ? ORDER BY u_position DESC, slot_order ASC, id`,
 		rackID,
 	)
 	if err != nil {
@@ -360,10 +360,10 @@ func (s *Store) ListRackDevices(ctx context.Context, rackID int64) ([]Device, er
 // ListAllDevices returns every mounted device across all racks.
 func (s *Store) ListAllDevices(ctx context.Context) ([]Device, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, rack_id, template_id, name, manufacturer, model, category, u_position, u_height,
+		`SELECT id, rack_id, parent_device_id, slot_order, template_id, name, manufacturer, model, category, u_position, u_height,
 		        face, depth_mm, weight_kg, wattage_w, face_style, mgmt_ip, mgmt_url, mac, serial,
 		        notes, integration_id, external_id, created_at, updated_at
-		 FROM devices ORDER BY rack_id, u_position DESC`,
+		 FROM devices ORDER BY rack_id, u_position DESC, slot_order ASC, id`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list all devices: %w", err)
@@ -384,7 +384,7 @@ func (s *Store) ListAllDevices(ctx context.Context) ([]Device, error) {
 // GetDevice returns a single device by ID.
 func (s *Store) GetDevice(ctx context.Context, id int64) (Device, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, rack_id, template_id, name, manufacturer, model, category, u_position, u_height,
+		`SELECT id, rack_id, parent_device_id, slot_order, template_id, name, manufacturer, model, category, u_position, u_height,
 		        face, depth_mm, weight_kg, wattage_w, face_style, mgmt_ip, mgmt_url, mac, serial,
 		        notes, integration_id, external_id, created_at, updated_at
 		 FROM devices WHERE id = ?`,
@@ -403,15 +403,19 @@ type scanner interface {
 
 func scanDevice(sc scanner) (Device, error) {
 	var d Device
-	var tmplID, intID sql.NullInt64
+	var parentID, tmplID, intID sql.NullInt64
 	err := sc.Scan(
-		&d.ID, &d.RackID, &tmplID, &d.Name, &d.Manufacturer, &d.Model, &d.Category,
+		&d.ID, &d.RackID, &parentID, &d.SlotOrder, &tmplID, &d.Name, &d.Manufacturer, &d.Model, &d.Category,
 		&d.UPosition, &d.UHeight, &d.Face, &d.DepthMM, &d.WeightKG, &d.WattageW,
 		&d.FaceStyle, &d.MgmtIP, &d.MgmtURL, &d.MAC, &d.Serial, &d.Notes,
 		&intID, &d.ExternalID, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {
 		return Device{}, err
+	}
+	if parentID.Valid && parentID.Int64 > 0 {
+		v := parentID.Int64
+		d.ParentDeviceID = &v
 	}
 	if tmplID.Valid {
 		v := tmplID.Int64
@@ -447,7 +451,7 @@ func (s *Store) checkCollisionTx(ctx context.Context, tx *sql.Tx, rackID, exclud
 	}
 
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, name, u_position, u_height, face FROM devices WHERE rack_id = ? AND id != ?`,
+		`SELECT id, name, u_position, u_height, face FROM devices WHERE rack_id = ? AND id != ? AND parent_device_id IS NULL`,
 		rackID, excludeDeviceID,
 	)
 	if err != nil {
@@ -491,17 +495,54 @@ func (s *Store) CreateDevice(ctx context.Context, d Device, ports []TemplatePort
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := s.checkCollisionTx(ctx, tx, d.RackID, 0, d.UPosition, d.UHeight, d.Face); err != nil {
-		return Device{}, err
+	if d.ParentDeviceID != nil && *d.ParentDeviceID > 0 {
+		var pRackID int64
+		var pParent sql.NullInt64
+		var pCat, pFace string
+		var pPos int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT rack_id, parent_device_id, category, u_position, face FROM devices WHERE id = ?`,
+			*d.ParentDeviceID,
+		).Scan(&pRackID, &pParent, &pCat, &pPos, &pFace); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return Device{}, ErrNotFound
+			}
+			return Device{}, fmt.Errorf("load parent container: %w", err)
+		}
+		if pRackID != d.RackID {
+			return Device{}, errors.New("parent container belongs to a different rack")
+		}
+		if pParent.Valid && pParent.Int64 > 0 {
+			return Device{}, errors.New("cannot nest a device inside another hosted device")
+		}
+		if pCat != "shelf" && pCat != "monitor" {
+			return Device{}, errors.New("only rack shelves and rack monitors can host mounted devices")
+		}
+		if d.Category == "shelf" || d.Category == "monitor" {
+			return Device{}, errors.New("cannot nest a shelf or monitor inside another container")
+		}
+		d.UPosition = pPos
+		d.UHeight = 1
+		d.Face = pFace
+		if d.SlotOrder <= 0 {
+			var maxOrd int
+			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(slot_order), 0) FROM devices WHERE parent_device_id = ?`, *d.ParentDeviceID).Scan(&maxOrd)
+			d.SlotOrder = maxOrd + 1
+		}
+	} else {
+		d.ParentDeviceID = nil
+		if err := s.checkCollisionTx(ctx, tx, d.RackID, 0, d.UPosition, d.UHeight, d.Face); err != nil {
+			return Device{}, err
+		}
 	}
 
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO devices (
-			rack_id, template_id, name, manufacturer, model, category, u_position, u_height,
+			rack_id, parent_device_id, slot_order, template_id, name, manufacturer, model, category, u_position, u_height,
 			face, depth_mm, weight_kg, wattage_w, face_style, mgmt_ip, mgmt_url, mac, serial,
 			notes, integration_id, external_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		d.RackID, d.TemplateID, d.Name, d.Manufacturer, d.Model, d.Category, d.UPosition, d.UHeight,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.RackID, d.ParentDeviceID, d.SlotOrder, d.TemplateID, d.Name, d.Manufacturer, d.Model, d.Category, d.UPosition, d.UHeight,
 		d.Face, d.DepthMM, d.WeightKG, d.WattageW, d.FaceStyle, d.MgmtIP, d.MgmtURL, strings.ToLower(d.MAC),
 		d.Serial, d.Notes, d.IntegrationID, d.ExternalID,
 	)
@@ -556,10 +597,11 @@ func (s *Store) SwapOrMoveDeviceInRack(ctx context.Context, expectedRackID, devi
 	defer func() { _ = tx.Rollback() }()
 
 	var rackID int64
+	var parentID sql.NullInt64
 	var uHeight int
 	var curFace string
-	if err := tx.QueryRowContext(ctx, `SELECT rack_id, u_height, face FROM devices WHERE id = ?`, deviceID).
-		Scan(&rackID, &uHeight, &curFace); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT rack_id, parent_device_id, u_height, face FROM devices WHERE id = ?`, deviceID).
+		Scan(&rackID, &parentID, &uHeight, &curFace); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -567,6 +609,9 @@ func (s *Store) SwapOrMoveDeviceInRack(ctx context.Context, expectedRackID, devi
 	}
 	if expectedRackID > 0 && rackID != expectedRackID {
 		return ErrNotFound
+	}
+	if parentID.Valid && parentID.Int64 > 0 {
+		return errors.New("detach hosted device from its shelf or monitor before moving it to a U slot")
 	}
 	// Preserve "full" depth mounting when dragging in Front, Rear, or Split views.
 	if curFace == "full" || face == "" {
@@ -586,6 +631,12 @@ func (s *Store) SwapOrMoveDeviceInRack(ctx context.Context, expectedRackID, devi
 		); err != nil {
 			return fmt.Errorf("move device: %w", err)
 		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE devices SET u_position = ?, face = ?, updated_at = CURRENT_TIMESTAMP WHERE parent_device_id = ?`,
+			uPos, face, deviceID,
+		); err != nil {
+			return fmt.Errorf("sync hosted children after move: %w", err)
+		}
 		return tx.Commit()
 	}
 
@@ -598,7 +649,7 @@ func (s *Store) SwapOrMoveDeviceInRack(ctx context.Context, expectedRackID, devi
 	}
 
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, u_position, u_height, face FROM devices WHERE rack_id = ?`,
+		`SELECT id, u_position, u_height, face FROM devices WHERE rack_id = ? AND parent_device_id IS NULL`,
 		rackID,
 	)
 	if err != nil {
@@ -638,6 +689,12 @@ func (s *Store) SwapOrMoveDeviceInRack(ctx context.Context, expectedRackID, devi
 			d.UPosition, d.Face, d.ID,
 		); err != nil {
 			return fmt.Errorf("update swapped device %d: %w", d.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE devices SET u_position = ?, face = ?, updated_at = CURRENT_TIMESTAMP WHERE parent_device_id = ?`,
+			d.UPosition, d.Face, d.ID,
+		); err != nil {
+			return fmt.Errorf("sync hosted children for %d: %w", d.ID, err)
 		}
 	}
 	return tx.Commit()
@@ -921,21 +978,28 @@ func (s *Store) UpdateDevice(ctx context.Context, d Device) error {
 
 	var origPos, origHeight int
 	var origFace string
-	if err := tx.QueryRowContext(ctx, `SELECT u_position, u_height, face FROM devices WHERE id = ? AND rack_id = ?`, d.ID, d.RackID).
-		Scan(&origPos, &origHeight, &origFace); err != nil {
+	var origParent sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT u_position, u_height, face, parent_device_id FROM devices WHERE id = ? AND rack_id = ?`, d.ID, d.RackID).
+		Scan(&origPos, &origHeight, &origFace, &origParent); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		return fmt.Errorf("load device %d: %w", d.ID, err)
 	}
 
-	// Smart top-anchored reflow when resizing height in-place.
-	if d.UHeight != origHeight && d.UPosition == origPos && (d.Face == origFace || facesOverlap(d.Face, origFace)) {
+	isHosted := origParent.Valid && origParent.Int64 > 0
+	if isHosted {
+		// Hosted child devices inherit their U slot & rail from their parent shelf/monitor.
+		d.UPosition = origPos
+		d.UHeight = 1
+		d.Face = origFace
+	} else if d.UHeight != origHeight && d.UPosition == origPos && (d.Face == origFace || facesOverlap(d.Face, origFace)) {
+		// Smart top-anchored reflow when resizing height in-place.
 		var rackUHeight int
 		if err := tx.QueryRowContext(ctx, `SELECT u_height FROM racks WHERE id = ?`, d.RackID).Scan(&rackUHeight); err != nil {
 			return fmt.Errorf("load rack %d: %w", d.RackID, err)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT id, u_position, u_height, face FROM devices WHERE rack_id = ?`, d.RackID)
+		rows, err := tx.QueryContext(ctx, `SELECT id, u_position, u_height, face FROM devices WHERE rack_id = ? AND parent_device_id IS NULL`, d.RackID)
 		if err != nil {
 			return fmt.Errorf("list rack devices: %w", err)
 		}
@@ -978,6 +1042,12 @@ func (s *Store) UpdateDevice(ctx context.Context, d Device) error {
 			); err != nil {
 				return fmt.Errorf("reflow neighbor device %d: %w", item.ID, err)
 			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE devices SET u_position = ?, face = ?, updated_at = CURRENT_TIMESTAMP WHERE parent_device_id = ?`,
+				item.UPosition, item.Face, item.ID,
+			); err != nil {
+				return fmt.Errorf("sync neighbor hosted children %d: %w", item.ID, err)
+			}
 		}
 	} else {
 		if err := s.checkCollisionTx(ctx, tx, d.RackID, d.ID, d.UPosition, d.UHeight, d.Face); err != nil {
@@ -999,6 +1069,125 @@ func (s *Store) UpdateDevice(ctx context.Context, d Device) error {
 	)
 	if err != nil {
 		return fmt.Errorf("update device %d: %w", d.ID, err)
+	}
+	if !isHosted {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE devices SET u_position = ?, face = ?, updated_at = CURRENT_TIMESTAMP WHERE parent_device_id = ?`,
+			d.UPosition, d.Face, d.ID,
+		); err != nil {
+			return fmt.Errorf("sync hosted children for %d: %w", d.ID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// AttachDeviceToParent moves an existing top-level rack device onto a rack shelf or rack monitor.
+func (s *Store) AttachDeviceToParent(ctx context.Context, rackID, deviceID, parentID int64) error {
+	if deviceID == parentID {
+		return errors.New("cannot attach a device to itself")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var devRackID int64
+	var devCat string
+	if err := tx.QueryRowContext(ctx, `SELECT rack_id, category FROM devices WHERE id = ?`, deviceID).Scan(&devRackID, &devCat); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if devRackID != rackID {
+		return ErrNotFound
+	}
+	if devCat == "shelf" || devCat == "monitor" {
+		return errors.New("cannot nest a shelf or monitor inside another container")
+	}
+	var childCount int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM devices WHERE parent_device_id = ?`, deviceID).Scan(&childCount); err != nil {
+		return err
+	}
+	if childCount > 0 {
+		return errors.New("cannot attach a shelf or monitor that already holds devices")
+	}
+
+	var pRackID int64
+	var pParent sql.NullInt64
+	var pCat, pFace string
+	var pPos int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT rack_id, parent_device_id, category, u_position, face FROM devices WHERE id = ?`,
+		parentID,
+	).Scan(&pRackID, &pParent, &pCat, &pPos, &pFace); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if pRackID != rackID {
+		return ErrNotFound
+	}
+	if pParent.Valid && pParent.Int64 > 0 {
+		return errors.New("cannot attach inside another hosted device")
+	}
+	if pCat != "shelf" && pCat != "monitor" {
+		return errors.New("only rack shelves and rack monitors can host mounted devices")
+	}
+
+	var maxOrd int
+	_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(slot_order), 0) FROM devices WHERE parent_device_id = ?`, parentID).Scan(&maxOrd)
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE devices
+		 SET parent_device_id = ?, slot_order = ?, u_position = ?, u_height = 1, face = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ? AND rack_id = ?`,
+		parentID, maxOrd+1, pPos, pFace, deviceID, rackID,
+	); err != nil {
+		return fmt.Errorf("attach device %d to %d: %w", deviceID, parentID, err)
+	}
+	return tx.Commit()
+}
+
+// DetachDeviceFromParent moves a hosted child device off its shelf/monitor into the first free rack U slot.
+func (s *Store) DetachDeviceFromParent(ctx context.Context, rackID, deviceID int64) error {
+	dev, err := s.GetDevice(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	if dev.RackID != rackID {
+		return ErrNotFound
+	}
+	if !dev.IsHosted() {
+		return nil
+	}
+	face := dev.Face
+	if face != "rear" && face != "full" {
+		face = "front"
+	}
+	uPos, err := s.FindFreeSlot(ctx, rackID, 1, face)
+	if err != nil {
+		return err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := s.checkCollisionTx(ctx, tx, rackID, deviceID, uPos, 1, face); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE devices
+		 SET parent_device_id = NULL, slot_order = 0, u_position = ?, u_height = 1, face = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ? AND rack_id = ?`,
+		uPos, face, deviceID, rackID,
+	); err != nil {
+		return fmt.Errorf("detach device %d: %w", deviceID, err)
 	}
 	return tx.Commit()
 }
@@ -1216,6 +1405,9 @@ func (s *Store) FindFreeSlot(ctx context.Context, rackID int64, uHeight int, fac
 	for u := rack.UHeight - uHeight + 1; u >= 1; u-- {
 		conflict := false
 		for _, d := range devs {
+			if d.IsHosted() {
+				continue
+			}
 			if facesOverlap(face, d.Face) && rangesOverlap(u, uHeight, d.UPosition, d.UHeight) {
 				conflict = true
 				break
@@ -1236,8 +1428,10 @@ func SummarizeRack(rack Rack, devices []Device, cables []Cable, liveByDev map[in
 	sum.CableCount = len(cables)
 
 	for _, d := range devices {
-		for u := d.UPosition; u < d.UPosition+d.UHeight; u++ {
-			usedSet[u] = true
+		if !d.IsHosted() {
+			for u := d.UPosition; u < d.UPosition+d.UHeight; u++ {
+				usedSet[u] = true
+			}
 		}
 		sum.RatedWatts += d.WattageW
 		sum.TotalWeight += d.WeightKG

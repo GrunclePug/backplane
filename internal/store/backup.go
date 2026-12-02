@@ -122,6 +122,8 @@ type BackupRack struct {
 // BackupDevice represents a rack-mounted device and its physical ports.
 type BackupDevice struct {
 	Ref                  string       `json:"ref"`
+	ParentRef            string       `json:"parent_ref,omitempty"`
+	SlotOrder            int          `json:"slot_order,omitempty"`
 	TemplateManufacturer string       `json:"template_manufacturer,omitempty"`
 	TemplateModel        string       `json:"template_model,omitempty"`
 	Name                 string       `json:"name"`
@@ -650,10 +652,10 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 
 	for _, rm := range racksMeta {
 		devRows, err := tx.QueryContext(ctx,
-			`SELECT id, template_id, name, manufacturer, model, category, u_position, u_height, face,
+			`SELECT id, parent_device_id, slot_order, template_id, name, manufacturer, model, category, u_position, u_height, face,
 			        depth_mm, weight_kg, wattage_w, face_style, mgmt_ip, mgmt_url, mac, serial, notes,
 			        integration_id, external_id
-			 FROM devices WHERE rack_id = ? ORDER BY u_position, id`,
+			 FROM devices WHERE rack_id = ? ORDER BY parent_device_id IS NOT NULL, u_position, slot_order, id`,
 			rm.id,
 		)
 		if err != nil {
@@ -666,10 +668,10 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 		var devsMeta []devMeta
 		for devRows.Next() {
 			var id int64
-			var tmplID, intID sql.NullInt64
+			var parentID, tmplID, intID sql.NullInt64
 			var bd BackupDevice
 			if err := devRows.Scan(
-				&id, &tmplID, &bd.Name, &bd.Manufacturer, &bd.Model, &bd.Category,
+				&id, &parentID, &bd.SlotOrder, &tmplID, &bd.Name, &bd.Manufacturer, &bd.Model, &bd.Category,
 				&bd.UPosition, &bd.UHeight, &bd.Face, &bd.DepthMM, &bd.WeightKG, &bd.WattageW,
 				&bd.FaceStyle, &bd.MgmtIP, &bd.MgmtURL, &bd.MAC, &bd.Serial, &bd.Notes,
 				&intID, &bd.ExternalID,
@@ -678,6 +680,9 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 				return ConfigBundle{}, err
 			}
 			bd.Ref = fmt.Sprintf("dev-%d", id)
+			if parentID.Valid && parentID.Int64 > 0 {
+				bd.ParentRef = fmt.Sprintf("dev-%d", parentID.Int64)
+			}
 			if tmplID.Valid {
 				if tk, ok := tmplByID[tmplID.Int64]; ok {
 					bd.TemplateManufacturer = tk.Manufacturer
@@ -1012,15 +1017,20 @@ func ValidateConfigBundle(b ConfigBundle) error {
 			if strings.TrimSpace(d.Name) == "" {
 				return fmt.Errorf("racks[%d].devices[%d]: name is required", ri, di)
 			}
-			if d.UHeight < 1 || d.UPosition < 1 || d.UPosition+d.UHeight-1 > rk.UHeight {
-				return fmt.Errorf("racks[%d].devices[%d] (%s): U%d (%dU) exceeds rack height %dU", ri, di, d.Name, d.UPosition, d.UHeight, rk.UHeight)
-			}
-			face := normalizeBackupFace(d.Face)
-			for prevIdx := 0; prevIdx < di; prevIdx++ {
-				prev := rk.Devices[prevIdx]
-				if facesOverlap(face, normalizeBackupFace(prev.Face)) && rangesOverlap(d.UPosition, d.UHeight, prev.UPosition, prev.UHeight) {
-					return fmt.Errorf("racks[%d]: device %q (U%d %dU %s) overlaps %q (U%d %dU %s)",
-						ri, d.Name, d.UPosition, d.UHeight, face, prev.Name, prev.UPosition, prev.UHeight, normalizeBackupFace(prev.Face))
+			if d.ParentRef == "" {
+				if d.UHeight < 1 || d.UPosition < 1 || d.UPosition+d.UHeight-1 > rk.UHeight {
+					return fmt.Errorf("racks[%d].devices[%d] (%s): U%d (%dU) exceeds rack height %dU", ri, di, d.Name, d.UPosition, d.UHeight, rk.UHeight)
+				}
+				face := normalizeBackupFace(d.Face)
+				for prevIdx := 0; prevIdx < di; prevIdx++ {
+					prev := rk.Devices[prevIdx]
+					if prev.ParentRef != "" {
+						continue
+					}
+					if facesOverlap(face, normalizeBackupFace(prev.Face)) && rangesOverlap(d.UPosition, d.UHeight, prev.UPosition, prev.UHeight) {
+						return fmt.Errorf("racks[%d]: device %q (U%d %dU %s) overlaps %q (U%d %dU %s)",
+							ri, d.Name, d.UPosition, d.UHeight, face, prev.Name, prev.UPosition, prev.UHeight, normalizeBackupFace(prev.Face))
+					}
 				}
 			}
 			if d.IntegrationRef != "" && !intRefs[d.IntegrationRef] {
@@ -1424,13 +1434,19 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 			if faceStyle == "" {
 				faceStyle = "server_dark"
 			}
+			var parentID sql.NullInt64
+			if bd.ParentRef != "" {
+				if pid, ok := devIDByRef[bd.ParentRef]; ok {
+					parentID = sql.NullInt64{Int64: pid, Valid: true}
+				}
+			}
 			dRes, err := tx.ExecContext(ctx,
 				`INSERT INTO devices (
-					rack_id, template_id, name, manufacturer, model, category,
+					rack_id, parent_device_id, slot_order, template_id, name, manufacturer, model, category,
 					u_position, u_height, face, depth_mm, weight_kg, wattage_w, face_style,
 					mgmt_ip, mgmt_url, mac, serial, notes, integration_id, external_id
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				rackID, tmplID, strings.TrimSpace(bd.Name), bd.Manufacturer, bd.Model, cat,
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				rackID, parentID, bd.SlotOrder, tmplID, strings.TrimSpace(bd.Name), bd.Manufacturer, bd.Model, cat,
 				bd.UPosition, bd.UHeight, face, bd.DepthMM, bd.WeightKG, bd.WattageW, faceStyle,
 				strings.TrimSpace(bd.MgmtIP), sanitizeSafeURL(bd.MgmtURL, false),
 				strings.ToLower(strings.TrimSpace(bd.MAC)), strings.TrimSpace(bd.Serial), bd.Notes,

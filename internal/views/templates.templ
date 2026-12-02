@@ -16,7 +16,7 @@ templ TemplatesPage(meta PageMeta, templates []store.DeviceTemplate) {
 					<span>Hardware templates</span>
 				</div>
 				<h1 class="text-xl font-semibold tracking-tight text-ink">Hardware Templates</h1>
-				<p class="text-sm text-mute mt-1">Create reusable custom switches, servers, shelves, and patch panels for your rack palette.</p>
+				<p class="text-sm text-mute mt-1">Create reusable custom switches, servers, rack monitors, shelves, and patch panels for your rack palette.</p>
 			</div>
 		</div>
 		<div class="grid grid-cols-1 lg:grid-cols-12 border border-line rounded-md bg-panel overflow-hidden">
@@ -109,7 +109,9 @@ templ TemplatesPage(meta PageMeta, templates []store.DeviceTemplate) {
 								<option value="patch_panel">Patch Panel</option>
 								<option value="pdu">PDU</option>
 								<option value="ups">UPS</option>
-								<option value="shelf">Shelf / Blank</option>
+								<option value="shelf">Rack Shelf</option>
+								<option value="monitor">Rack Monitor / KVM</option>
+								<option value="blank">Brush / Blank Panel</option>
 							</select>
 						</div>
 						<div>
@@ -120,7 +122,8 @@ templ TemplatesPage(meta PageMeta, templates []store.DeviceTemplate) {
 								<option value="patch_panel">Patch panel</option>
 								<option value="pdu">PDU chassis</option>
 								<option value="ups">UPS chassis</option>
-								<option value="shelf">Shelf</option>
+								<option value="shelf">Rack shelf</option>
+								<option value="monitor">Rack monitor bezel</option>
 								<option value="blank">Brush / blank</option>
 							</select>
 						</div>

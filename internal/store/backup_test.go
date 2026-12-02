@@ -179,7 +179,27 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 		t.Fatalf("create quick_links widget: %v", err)
 	}
 
-	bundle, err := src.ExportConfig(ctx, "0.4.0")
+	// Add a rack shelf with a hosted modem inside the seeded rack to verify container export/import round-trip.
+	srcRacks, _ := src.ListRacks(ctx)
+	shelfPos, err := src.FindFreeSlot(ctx, srcRacks[0].ID, 2, "front")
+	if err != nil {
+		t.Fatalf("find slot for backup shelf: %v", err)
+	}
+	bkShelf, err := src.CreateDevice(ctx, Device{
+		RackID: srcRacks[0].ID, Name: "Backup Shelf", Category: "shelf", FaceStyle: "shelf",
+		UPosition: shelfPos, UHeight: 2, Face: "front",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create backup shelf: %v", err)
+	}
+	if _, err := src.CreateDevice(ctx, Device{
+		RackID: srcRacks[0].ID, ParentDeviceID: &bkShelf.ID, Name: "Hosted Modem",
+		Model: "Cable Modem", Category: "gateway", FaceStyle: "server_dark",
+	}, []TemplatePort{{Idx: 1, Name: "LAN", Kind: "rj45"}}); err != nil {
+		t.Fatalf("create hosted modem for backup: %v", err)
+	}
+
+	bundle, err := src.ExportConfig(ctx, "0.7.0")
 	if err != nil {
 		t.Fatalf("export config: %v", err)
 	}
@@ -264,6 +284,21 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 	dstRacks, _ := dst.ListRacks(ctx)
 	if len(dstRacks) != 1 {
 		t.Fatalf("expected 1 rack in dst, got %d", len(dstRacks))
+	}
+	// Verify hosted child device reattached cleanly to its imported parent shelf.
+	dstDevs, _ := dst.ListRackDevices(ctx, dstRacks[0].ID)
+	var importedShelfID int64
+	var importedModem *Device
+	for i := range dstDevs {
+		if dstDevs[i].Name == "Backup Shelf" {
+			importedShelfID = dstDevs[i].ID
+		}
+		if dstDevs[i].Name == "Hosted Modem" {
+			importedModem = &dstDevs[i]
+		}
+	}
+	if importedShelfID == 0 || importedModem == nil || !importedModem.IsHosted() || *importedModem.ParentDeviceID != importedShelfID {
+		t.Fatalf("expected Hosted Modem attached to imported Backup Shelf (%d), got %+v", importedShelfID, importedModem)
 	}
 	dstDashes, _ := dst.ListDashboards(ctx)
 	if len(dstDashes) != 1 {

@@ -421,7 +421,11 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 											<a href={ templ.SafeURL(fmt.Sprintf("/racks/%d", ref.RackID)) } class="inline-flex items-center gap-1.5 rounded border border-good/30 bg-good/10 px-2 py-0.5 text-emerald-200 hover:border-accent hover:text-accent">
 												<span>{ ref.RackName }</span>
 												<span class="text-faint">·</span>
-												<span>U{ strconv.Itoa(ref.UPosition) }</span>
+												if ref.ParentName != "" {
+													<span>on { ref.ParentName } (U{ strconv.Itoa(ref.UPosition) })</span>
+												} else {
+													<span>U{ strconv.Itoa(ref.UPosition) }</span>
+												}
 											</a>
 										</td>
 									</tr>

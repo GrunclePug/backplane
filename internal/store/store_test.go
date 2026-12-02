@@ -470,3 +470,184 @@ func TestSmartRackResizeReflow(t *testing.T) {
 	}
 	assertState("grow bottom 1U->3U", map[int64][2]int{bot.ID: {1, 3}})
 }
+
+func TestRackMonitorsShelvesAndHostedDevices(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	sites, _ := st.ListSites(ctx)
+	rk, err := st.CreateRack(ctx, Rack{
+		SiteID: sites[0].ID, Name: "Container Rack", Location: "Lab", UHeight: 24, DepthMM: 900,
+	})
+	if err != nil {
+		t.Fatalf("create rack: %v", err)
+	}
+
+	// Verify built-in monitor & shelf templates were seeded.
+	tmpls, err := st.ListDeviceTemplates(ctx)
+	if err != nil {
+		t.Fatalf("list templates: %v", err)
+	}
+	foundMonitorTmpl, foundShelf2U := false, false
+	for _, tm := range tmpls {
+		if tm.Category == "monitor" && tm.UHeight == 6 {
+			foundMonitorTmpl = true
+		}
+		if tm.Category == "shelf" && tm.UHeight == 2 {
+			foundShelf2U = true
+		}
+	}
+	if !foundMonitorTmpl || !foundShelf2U {
+		t.Fatalf("expected built-in 6U monitor (%v) and 2U shelf (%v) templates", foundMonitorTmpl, foundShelf2U)
+	}
+
+	// Mount a 6U monitor at U18-23, a 2U shelf at U16-17, and a 1U switch at U15.
+	mon, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, Name: "rack-monitor", Category: "monitor", FaceStyle: "monitor",
+		UPosition: 18, UHeight: 6, Face: "front", WattageW: 25, WeightKG: 5.4,
+	}, nil)
+	if err != nil {
+		t.Fatalf("create monitor: %v", err)
+	}
+	shelf, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, Name: "modem-shelf", Category: "shelf", FaceStyle: "shelf",
+		UPosition: 16, UHeight: 2, Face: "front", WattageW: 0, WeightKG: 3.1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("create shelf: %v", err)
+	}
+	sw, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, Name: "sw-01", Category: "switch", FaceStyle: "unifi_silver",
+		UPosition: 15, UHeight: 1, Face: "front", WattageW: 30, WeightKG: 2.0,
+	}, []TemplatePort{{Idx: 1, Name: "Port 1", Kind: "rj45"}, {Idx: 2, Name: "Port 2", Kind: "rj45"}})
+	if err != nil {
+		t.Fatalf("create switch: %v", err)
+	}
+
+	// Attach a Raspberry Pi to the monitor and an ISP Modem + Smart Plug onto the shelf.
+	pi, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, ParentDeviceID: &mon.ID, Name: "rpi-01", Model: "Raspberry Pi 5",
+		Category: "server", FaceStyle: "server_dark", WattageW: 8, WeightKG: 0.1,
+	}, []TemplatePort{{Idx: 1, Name: "GbE", Kind: "rj45"}})
+	if err != nil {
+		t.Fatalf("create pi on monitor: %v", err)
+	}
+	modem, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, ParentDeviceID: &shelf.ID, Name: "isp-modem", Model: "Cable Modem",
+		Category: "gateway", FaceStyle: "server_dark", WattageW: 12, WeightKG: 0.5,
+	}, []TemplatePort{{Idx: 1, Name: "WAN", Kind: "rj45"}, {Idx: 2, Name: "LAN", Kind: "rj45"}})
+	if err != nil {
+		t.Fatalf("create modem on shelf: %v", err)
+	}
+	if !pi.IsHosted() || !modem.IsHosted() {
+		t.Fatalf("expected pi and modem to report IsHosted=true")
+	}
+
+	// Nesting a shelf inside a monitor or inside a hosted child must be rejected.
+	if _, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, ParentDeviceID: &mon.ID, Name: "bad-shelf", Category: "shelf",
+	}, nil); err == nil {
+		t.Fatal("expected error nesting shelf inside monitor")
+	}
+	if _, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, ParentDeviceID: &pi.ID, Name: "bad-nested", Category: "server",
+	}, nil); err == nil {
+		t.Fatal("expected error nesting device inside hosted child")
+	}
+	if _, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, ParentDeviceID: &sw.ID, Name: "bad-on-switch", Category: "server",
+	}, nil); err == nil {
+		t.Fatal("expected error hosting device on non-container switch")
+	}
+
+	// Verify rack summary rolls up hosted wattage/weight without double-counting U slots.
+	devs, _ := st.ListRackDevices(ctx, rk.ID)
+	sum := SummarizeRack(rk, devs, nil, nil)
+	if sum.UsedU != 9 { // 6U monitor + 2U shelf + 1U switch
+		t.Fatalf("expected UsedU=9 (no double-count for hosted children), got %d", sum.UsedU)
+	}
+	if sum.RatedWatts != 75 { // 25 + 0 + 30 + 8 + 12
+		t.Fatalf("expected RatedWatts=75, got %d", sum.RatedWatts)
+	}
+
+	// Patch a cable directly between the hosted modem on the shelf and the top-level switch.
+	modemPorts, _ := st.ListDevicePorts(ctx, modem.ID)
+	swPorts, _ := st.ListDevicePorts(ctx, sw.ID)
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: modemPorts[1].ID, PortBID: swPorts[0].ID, CableType: "cat6", Color: "#2f7cf6",
+	}); err != nil {
+		t.Fatalf("create cable from hosted modem to switch: %v", err)
+	}
+
+	// Resize monitor 6U -> 7U: expands downward to U17-23, pushing shelf to U15-16 (syncing modem!) and switch to U14.
+	monCur, _ := st.GetDevice(ctx, mon.ID)
+	monCur.UHeight = 7
+	if err := st.UpdateDevice(ctx, monCur); err != nil {
+		t.Fatalf("grow monitor 6U->7U: %v", err)
+	}
+	monAfter, _ := st.GetDevice(ctx, mon.ID)
+	piAfter, _ := st.GetDevice(ctx, pi.ID)
+	shelfAfter, _ := st.GetDevice(ctx, shelf.ID)
+	modemAfter, _ := st.GetDevice(ctx, modem.ID)
+	swAfter, _ := st.GetDevice(ctx, sw.ID)
+	if monAfter.UPosition != 17 || monAfter.UHeight != 7 {
+		t.Fatalf("monitor expected U17 (7U), got U%d (%dU)", monAfter.UPosition, monAfter.UHeight)
+	}
+	if piAfter.UPosition != monAfter.UPosition || !piAfter.IsHosted() {
+		t.Fatalf("pi should remain hosted and sync U%d, got U%d hosted=%v", monAfter.UPosition, piAfter.UPosition, piAfter.IsHosted())
+	}
+	if shelfAfter.UPosition != 15 || modemAfter.UPosition != 15 || swAfter.UPosition != 14 {
+		t.Fatalf("expected shelf=U15 modem=U15 sw=U14, got shelf=U%d modem=U%d sw=U%d", shelfAfter.UPosition, modemAfter.UPosition, swAfter.UPosition)
+	}
+
+	// Resize shelf 2U -> 3U -> 1U and verify children stay attached and switch reflows.
+	shelfAfter.UHeight = 3
+	if err := st.UpdateDevice(ctx, shelfAfter); err != nil {
+		t.Fatalf("grow shelf 2U->3U: %v", err)
+	}
+	swAfter, _ = st.GetDevice(ctx, sw.ID)
+	if swAfter.UPosition != 13 {
+		t.Fatalf("expected switch pushed to U13 after shelf 2U->3U, got U%d", swAfter.UPosition)
+	}
+	shelfAfter, _ = st.GetDevice(ctx, shelf.ID)
+	shelfAfter.UHeight = 1
+	if err := st.UpdateDevice(ctx, shelfAfter); err != nil {
+		t.Fatalf("shrink shelf 3U->1U: %v", err)
+	}
+	swAfter, _ = st.GetDevice(ctx, sw.ID)
+	if swAfter.UPosition != 15 {
+		t.Fatalf("expected switch pulled up to U15 after shelf 3U->1U, got U%d", swAfter.UPosition)
+	}
+
+	// Swap shelf with switch: modem moves with shelf!
+	if err := st.SwapOrMoveDeviceInRack(ctx, rk.ID, shelf.ID, swAfter.UPosition, sw.ID, "front"); err != nil {
+		t.Fatalf("swap shelf with switch: %v", err)
+	}
+	shelfSwapped, _ := st.GetDevice(ctx, shelf.ID)
+	modemSwapped, _ := st.GetDevice(ctx, modem.ID)
+	if modemSwapped.UPosition != shelfSwapped.UPosition {
+		t.Fatalf("expected modem U%d to follow swapped shelf U%d", modemSwapped.UPosition, shelfSwapped.UPosition)
+	}
+
+	// Attach an existing top-level rack device onto the shelf, then detach it back to a free U slot.
+	mini, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, Name: "mini-pc", Category: "server", UPosition: 10, UHeight: 1, Face: "front",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create mini-pc: %v", err)
+	}
+	if err := st.AttachDeviceToParent(ctx, rk.ID, mini.ID, shelf.ID); err != nil {
+		t.Fatalf("attach mini-pc to shelf: %v", err)
+	}
+	miniHosted, _ := st.GetDevice(ctx, mini.ID)
+	if !miniHosted.IsHosted() || *miniHosted.ParentDeviceID != shelf.ID {
+		t.Fatalf("expected mini-pc hosted on shelf %d, got parent=%v", shelf.ID, miniHosted.ParentDeviceID)
+	}
+	if err := st.DetachDeviceFromParent(ctx, rk.ID, mini.ID); err != nil {
+		t.Fatalf("detach mini-pc: %v", err)
+	}
+	miniDetached, _ := st.GetDevice(ctx, mini.ID)
+	if miniDetached.IsHosted() || miniDetached.UPosition < 1 {
+		t.Fatalf("expected mini-pc detached to valid U slot, got hosted=%v U%d", miniDetached.IsHosted(), miniDetached.UPosition)
+	}
+}
