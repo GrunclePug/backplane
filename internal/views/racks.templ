@@ -102,14 +102,13 @@ templ RacksIndexPage(meta PageMeta, sites []store.Site, items []RackCardItem) {
 						<div class="w-24 shrink-0 border-r border-line bg-well p-2.5 flex flex-col justify-between">
 							<div class="relative flex-1 min-h-[152px] border border-line-strong/80 bg-[#080a0c] rounded-[2px] overflow-hidden">
 								for _, d := range item.Devices {
-									if d.IsHosted() {
-										continue
+									if !d.IsHosted() {
+										<div
+											class={ miniDeviceClass(d.FaceStyle) }
+											style={ miniDeviceStyle(item.Rack.UHeight, d.UPosition, d.UHeight) }
+											title={ d.Name }
+										></div>
 									}
-									<div
-										class={ miniDeviceClass(d.FaceStyle) }
-										style={ miniDeviceStyle(item.Rack.UHeight, d.UPosition, d.UHeight) }
-										title={ d.Name }
-									></div>
 								}
 							</div>
 							<div class="text-center font-mono text-[10px] text-faint mt-1.5 tabular">{ fmt.Sprintf("%dU", item.Rack.UHeight) }</div>
@@ -1500,54 +1499,53 @@ templ RackOverviewInspector(data RackViewData) {
 				</div>
 				<div class="divide-y divide-line/60 rounded border border-line bg-well/60">
 					for _, d := range data.Devices {
-						if d.IsHosted() {
-							continue
-						}
-						{{ ld, hasLive := data.Live.Devices[d.ID] }}
-						<button
-							type="button"
-							hx-get={ fmt.Sprintf("/racks/%d/devices/%d/inspector", data.Rack.ID, d.ID) }
-							hx-target="#inspector-panel"
-							hx-swap="innerHTML"
-							class="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-raised/70 transition-colors cursor-pointer"
-						>
-							<div class="flex items-center gap-2 min-w-0">
-								if hasLive {
-									<span class={ liveStateDotClass(ld.State) }></span>
-								} else if d.Category == "monitor" {
-									<span class="h-1.5 w-1.5 rounded-full bg-sky-400 shrink-0"></span>
-								} else {
-									<span class="h-1.5 w-1.5 rounded-full bg-faint shrink-0"></span>
-								}
-								<span class="text-xs font-medium text-ink truncate">{ d.Name }</span>
-							</div>
-							<span class="font-mono text-[10px] text-mute tabular shrink-0">
-								U{ strconv.Itoa(d.UPosition) }
-								if d.UHeight > 1 {
-									–{ strconv.Itoa(d.UPosition + d.UHeight - 1) }
-								}
-							</span>
-						</button>
-						for _, ch := range data.ChildrenByParent[d.ID] {
-							{{ cld, hasChildLive := data.Live.Devices[ch.ID] }}
+						if !d.IsHosted() {
+							{{ ld, hasLive := data.Live.Devices[d.ID] }}
 							<button
 								type="button"
-								hx-get={ fmt.Sprintf("/racks/%d/devices/%d/inspector", data.Rack.ID, ch.ID) }
+								hx-get={ fmt.Sprintf("/racks/%d/devices/%d/inspector", data.Rack.ID, d.ID) }
 								hx-target="#inspector-panel"
 								hx-swap="innerHTML"
-								class="w-full pl-5 pr-2.5 py-1.5 flex items-center justify-between gap-2 text-left bg-well/80 hover:bg-raised/70 transition-colors cursor-pointer"
+								class="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-raised/70 transition-colors cursor-pointer"
 							>
-								<div class="flex items-center gap-1.5 min-w-0">
-									<span class="font-mono text-[10px] text-faint">↳</span>
-									if hasChildLive {
-										<span class={ liveStateDotClass(cld.State) }></span>
+								<div class="flex items-center gap-2 min-w-0">
+									if hasLive {
+										<span class={ liveStateDotClass(ld.State) }></span>
+									} else if d.Category == "monitor" {
+										<span class="h-1.5 w-1.5 rounded-full bg-sky-400 shrink-0"></span>
 									} else {
 										<span class="h-1.5 w-1.5 rounded-full bg-faint shrink-0"></span>
 									}
-									<span class="text-[11px] font-medium text-ink/90 truncate">{ ch.Name }</span>
+									<span class="text-xs font-medium text-ink truncate">{ d.Name }</span>
 								</div>
-								<span class="font-mono text-[9px] text-faint shrink-0">on { d.Category }</span>
+								<span class="font-mono text-[10px] text-mute tabular shrink-0">
+									U{ strconv.Itoa(d.UPosition) }
+									if d.UHeight > 1 {
+										–{ strconv.Itoa(d.UPosition + d.UHeight - 1) }
+									}
+								</span>
 							</button>
+							for _, ch := range data.ChildrenByParent[d.ID] {
+								{{ cld, hasChildLive := data.Live.Devices[ch.ID] }}
+								<button
+									type="button"
+									hx-get={ fmt.Sprintf("/racks/%d/devices/%d/inspector", data.Rack.ID, ch.ID) }
+									hx-target="#inspector-panel"
+									hx-swap="innerHTML"
+									class="w-full pl-5 pr-2.5 py-1.5 flex items-center justify-between gap-2 text-left bg-well/80 hover:bg-raised/70 transition-colors cursor-pointer"
+								>
+									<div class="flex items-center gap-1.5 min-w-0">
+										<span class="font-mono text-[10px] text-faint">↳</span>
+										if hasChildLive {
+											<span class={ liveStateDotClass(cld.State) }></span>
+										} else {
+											<span class="h-1.5 w-1.5 rounded-full bg-faint shrink-0"></span>
+										}
+										<span class="text-[11px] font-medium text-ink/90 truncate">{ ch.Name }</span>
+									</div>
+									<span class="font-mono text-[9px] text-faint shrink-0">on { d.Category }</span>
+								</button>
+							}
 						}
 					}
 				</div>
@@ -1790,10 +1788,9 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 						<input type="hidden" name="view_face" value={ defaultMountFace(data.Device.Face) }/>
 						<select name="template_id" required class="w-full rounded border border-line bg-panel px-2 py-1.5 text-xs text-ink">
 							for _, t := range data.Templates {
-								if t.Category == "shelf" || t.Category == "monitor" || t.Category == "blank" {
-									continue
+								if t.Category != "shelf" && t.Category != "monitor" && t.Category != "blank" {
+									<option value={ strconv.FormatInt(t.ID, 10) }>{ fmt.Sprintf("%s %s (%dp, %dW)", t.Manufacturer, t.Model, len(t.Ports), t.WattageW) }</option>
 								}
-								<option value={ strconv.FormatInt(t.ID, 10) }>{ fmt.Sprintf("%s %s (%dp, %dW)", t.Manufacturer, t.Model, len(t.Ports), t.WattageW) }</option>
 							}
 						</select>
 						<div class="grid grid-cols-2 gap-2">
@@ -2826,24 +2823,23 @@ templ CableInspectorFragment(data CableInspectorData) {
 				<select name="port_a_id" required class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono text-xs text-ink">
 					for _, dev := range data.Devices {
 						{{ devPorts := data.PortsByDev[dev.ID] }}
-						if len(devPorts) == 0 {
-							continue
-						}
-						<optgroup label={ dev.Name }>
-							for _, p := range devPorts {
-								for _, side := range portSelectSides(p) {
-									{{ occBy, occ := data.OccupiedPortSides[PortSideKey(p.ID, side)] }}
-									{{ inUseOther := occ && occBy != data.Cable.ID }}
-									<option
-										value={ fmt.Sprintf("%d|%s", p.ID, side) }
-										selected?={ p.ID == data.Cable.PortAID && side == data.Cable.PortASide }
-										disabled?={ inUseOther }
-									>
-										{ formatCableOptionLabel(p, side, inUseOther) }
-									</option>
+						if len(devPorts) > 0 {
+							<optgroup label={ dev.Name }>
+								for _, p := range devPorts {
+									for _, side := range portSelectSides(p) {
+										{{ occBy, occ := data.OccupiedPortSides[PortSideKey(p.ID, side)] }}
+										{{ inUseOther := occ && occBy != data.Cable.ID }}
+										<option
+											value={ fmt.Sprintf("%d|%s", p.ID, side) }
+											selected?={ p.ID == data.Cable.PortAID && side == data.Cable.PortASide }
+											disabled?={ inUseOther }
+										>
+											{ formatCableOptionLabel(p, side, inUseOther) }
+										</option>
+									}
 								}
-							}
-						</optgroup>
+							</optgroup>
+						}
 					}
 				</select>
 			</div>
@@ -2852,24 +2848,23 @@ templ CableInspectorFragment(data CableInspectorData) {
 				<select name="port_b_id" required class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono text-xs text-ink">
 					for _, dev := range data.Devices {
 						{{ devPorts := data.PortsByDev[dev.ID] }}
-						if len(devPorts) == 0 {
-							continue
-						}
-						<optgroup label={ dev.Name }>
-							for _, p := range devPorts {
-								for _, side := range portSelectSides(p) {
-									{{ occBy, occ := data.OccupiedPortSides[PortSideKey(p.ID, side)] }}
-									{{ inUseOther := occ && occBy != data.Cable.ID }}
-									<option
-										value={ fmt.Sprintf("%d|%s", p.ID, side) }
-										selected?={ p.ID == data.Cable.PortBID && side == data.Cable.PortBSide }
-										disabled?={ inUseOther }
-									>
-										{ formatCableOptionLabel(p, side, inUseOther) }
-									</option>
+						if len(devPorts) > 0 {
+							<optgroup label={ dev.Name }>
+								for _, p := range devPorts {
+									for _, side := range portSelectSides(p) {
+										{{ occBy, occ := data.OccupiedPortSides[PortSideKey(p.ID, side)] }}
+										{{ inUseOther := occ && occBy != data.Cable.ID }}
+										<option
+											value={ fmt.Sprintf("%d|%s", p.ID, side) }
+											selected?={ p.ID == data.Cable.PortBID && side == data.Cable.PortBSide }
+											disabled?={ inUseOther }
+										>
+											{ formatCableOptionLabel(p, side, inUseOther) }
+										</option>
+									}
 								}
-							}
-						</optgroup>
+							</optgroup>
+						}
 					}
 				</select>
 			</div>
