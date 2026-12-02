@@ -145,6 +145,12 @@ body {
   box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.85);
 }
 
+.rack-device-unit.drop-swap {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+  filter: brightness(1.12);
+}
+
 /* Authentic hardware faceplate materials */
 .face-unifi_silver {
   background:

@@ -371,7 +371,7 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 	}
 
 	var snap store.SnapshotPayload
-	snap.Capabilities = []string{"v1", "locate", "client_control"}
+	snap.Capabilities = []string{"v1", "client_control"}
 
 	clients, cerr := fetchAllUniFiPages[unifiClient](ctx, u, client, cfg, apiBase, "/sites/"+escSite+"/clients")
 	if cerr != nil {
@@ -607,7 +607,7 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 				rxBps = prevDev.UplinkRxBps
 			}
 
-			caps := []string{"restart", "locate"}
+			caps := []string{"restart"}
 			if hasPoEPort {
 				caps = append(caps, "poe_cycle")
 			}
@@ -662,7 +662,7 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 		if err := u.enrichFromClassic(ctx, client, cfg, siteInternalRef, &snap); err != nil {
 			snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("classic enrichment: %v", err))
 		} else {
-			snap.Capabilities = append(snap.Capabilities, "classic_enrichment", "sfp_dom", "lldp_links", "outlets", "port_overrides", "realtime_ws")
+			snap.Capabilities = append(snap.Capabilities, "classic_enrichment", "locate", "sfp_dom", "lldp_links", "outlets", "port_overrides", "realtime_ws")
 		}
 	}
 
@@ -1131,6 +1131,7 @@ func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Clie
 		if pl := productLineFromClassicType(cd.Type, cd.Model); pl != "" {
 			dev.ProductLine = pl
 		}
+		dev.Capabilities = appendUniqueStr(dev.Capabilities, "locate")
 		if len(cd.PortTable) > 0 {
 			dev.Capabilities = appendUniqueStr(dev.Capabilities, "port_toggle", "poe_toggle")
 		}
@@ -1462,34 +1463,31 @@ func (u *UniFiProvider) ExecuteAction(ctx context.Context, client *http.Client, 
 		}, nil
 
 	case "locate_device":
-		// Use classic set-locate/unset-locate when local credentials are available so toggling OFF works cleanly too.
-		if hasUniFiLocalCreds(cfg) && strings.TrimSpace(req.MAC) != "" {
-			cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
-			if err != nil {
-				return ActionResult{Status: "error"}, err
-			}
-			cmd := "set-locate"
-			msg := "Locate LED enabled"
-			if !req.Enable {
-				cmd = "unset-locate"
-				msg = "Locate LED disabled"
-			}
-			if err := cs.do(ctx, client, http.MethodPost, "/cmd/devmgr", map[string]string{
-				"cmd": cmd,
-				"mac": strings.ToLower(strings.TrimSpace(req.MAC)),
-			}, nil); err != nil {
-				return ActionResult{Status: "error"}, err
-			}
-			return ActionResult{Status: "ok", Message: msg}, nil
+		// Official UniFi Network v1 /devices/{id}/actions only supports RESTART;
+		// Locate LED uses classic /cmd/devmgr set-locate / unset-locate.
+		if !hasUniFiLocalCreds(cfg) {
+			return ActionResult{Status: "error"}, errors.New("locate LED requires optional UniFi local admin credentials (UniFi v1 API only supports RESTART)")
 		}
-		if req.ExternalID == "" {
-			return ActionResult{Status: "error"}, errors.New("device ID is required for locate")
+		if strings.TrimSpace(req.MAC) == "" {
+			return ActionResult{Status: "error"}, errors.New("device MAC address is required for locate LED")
 		}
-		path := fmt.Sprintf("/sites/%s/devices/%s/actions", escSite, escDev)
-		if _, err := u.doJSON(ctx, client, cfg, apiBase, http.MethodPost, path, map[string]string{"action": "LOCATE"}, nil); err != nil {
+		cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
+		if err != nil {
 			return ActionResult{Status: "error"}, err
 		}
-		return ActionResult{Status: "ok", Message: "Locate LED triggered via UniFi API"}, nil
+		cmd := "set-locate"
+		msg := "Locate LED enabled"
+		if !req.Enable {
+			cmd = "unset-locate"
+			msg = "Locate LED disabled"
+		}
+		if err := cs.do(ctx, client, http.MethodPost, "/cmd/devmgr", map[string]string{
+			"cmd": cmd,
+			"mac": strings.ToLower(strings.TrimSpace(req.MAC)),
+		}, nil); err != nil {
+			return ActionResult{Status: "error"}, err
+		}
+		return ActionResult{Status: "ok", Message: msg}, nil
 
 	case "toggle_poe_port":
 		if req.PortIdx < 1 || strings.TrimSpace(req.MAC) == "" {

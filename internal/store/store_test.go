@@ -288,3 +288,93 @@ func TestDemoSeedIdempotentAndSafe(t *testing.T) {
 		}
 	}
 }
+
+func TestSmartRackSwapAndReflow(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	sites, _ := st.ListSites(ctx)
+	rk, err := st.CreateRack(ctx, Rack{
+		SiteID: sites[0].ID, Name: "Swap Rack", Location: "Lab", UHeight: 27, DepthMM: 1000,
+	})
+	if err != nil {
+		t.Fatalf("create rack: %v", err)
+	}
+
+	mkDev := func(name string, pos, h int) Device {
+		t.Helper()
+		d, err := st.CreateDevice(ctx, Device{
+			RackID: rk.ID, Name: name, Category: "switch", UPosition: pos, UHeight: h, Face: "front",
+		}, nil)
+		if err != nil {
+			t.Fatalf("create %s at U%d (%dU): %v", name, pos, h, err)
+		}
+		return d
+	}
+	assertPos := func(label string, want map[int64]int) {
+		t.Helper()
+		for id, exp := range want {
+			d, err := st.GetDevice(ctx, id)
+			if err != nil {
+				t.Fatalf("%s: get device %d: %v", label, id, err)
+			}
+			if d.UPosition != exp {
+				t.Fatalf("%s: %s at U%d, want U%d", label, d.Name, d.UPosition, exp)
+			}
+		}
+	}
+
+	patch := mkDev("patch", 27, 1)
+	sw := mkDev("switch", 26, 1)
+	udm := mkDev("udm", 25, 1)
+	srv := mkDev("server", 23, 2) // contiguous stack: U27 patch, U26 sw, U25 udm, U23-24 srv
+
+	// 1. 1U <-> 1U adjacent swap in stack.
+	if err := st.SwapOrMoveDeviceInRack(ctx, rk.ID, sw.ID, udm.UPosition, udm.ID, "front"); err != nil {
+		t.Fatalf("1U swap: %v", err)
+	}
+	assertPos("1U swap", map[int64]int{patch.ID: 27, udm.ID: 26, sw.ID: 25, srv.ID: 23})
+
+	// Swap back to initial layout.
+	if err := st.SwapOrMoveDeviceInRack(ctx, rk.ID, sw.ID, 26, udm.ID, "front"); err != nil {
+		t.Fatalf("1U swap back: %v", err)
+	}
+	assertPos("1U swap back", map[int64]int{patch.ID: 27, sw.ID: 26, udm.ID: 25, srv.ID: 23})
+
+	// 2. 2U (server, U23-24) dragged onto 1U (switch, U26) in same stack:
+	//    server -> U25-26, udm shifts DOWN -> U24, switch -> U23 (snug, zero gaps).
+	if err := st.SwapOrMoveDeviceInRack(ctx, rk.ID, srv.ID, 26, sw.ID, "front"); err != nil {
+		t.Fatalf("2U onto 1U in stack: %v", err)
+	}
+	assertPos("2U onto 1U in stack", map[int64]int{patch.ID: 27, srv.ID: 25, udm.ID: 24, sw.ID: 23})
+
+	// 3. 1U (switch, U23) dragged back onto 2U (server, U25-26):
+	//    switch -> U26, udm shifts UP -> U25 (snug!), server -> U23-24.
+	if err := st.SwapOrMoveDeviceInRack(ctx, rk.ID, sw.ID, 25, srv.ID, "front"); err != nil {
+		t.Fatalf("1U onto 2U in stack: %v", err)
+	}
+	assertPos("1U onto 2U in stack", map[int64]int{patch.ID: 27, sw.ID: 26, udm.ID: 25, srv.ID: 23})
+
+	// 4. Non-adjacent stacks: move server down to U10-11 (gap between U25 and U11), then swap onto switch (U26).
+	if err := st.MoveDeviceInRack(ctx, rk.ID, srv.ID, 10, "front"); err != nil {
+		t.Fatalf("move server to U10: %v", err)
+	}
+	// Dragging 2U server (U10-11) onto 1U switch (U26) -> server at U25-26, udm shifts DOWN to U24, switch at U11.
+	if err := st.SwapOrMoveDeviceInRack(ctx, rk.ID, srv.ID, 26, sw.ID, "front"); err != nil {
+		t.Fatalf("non-adjacent 2U onto 1U: %v", err)
+	}
+	assertPos("non-adjacent 2U onto 1U", map[int64]int{patch.ID: 27, srv.ID: 25, udm.ID: 24, sw.ID: 11})
+
+	// Dragging 1U switch (U11) back onto 2U server (U25-26) -> switch at U26, udm shifts UP to U25 (snug!), server at U10-11.
+	if err := st.SwapOrMoveDeviceInRack(ctx, rk.ID, sw.ID, 25, srv.ID, "front"); err != nil {
+		t.Fatalf("non-adjacent 1U onto 2U: %v", err)
+	}
+	assertPos("non-adjacent 1U onto 2U", map[int64]int{patch.ID: 27, sw.ID: 26, udm.ID: 25, srv.ID: 10})
+
+	// 5. Bottom-edge bounce: drag 2U server (U10-11) onto a 1U unit sitting right at U1 -> bounces cleanly to U1-2.
+	bottom := mkDev("bottom-1u", 1, 1)
+	if err := st.SwapOrMoveDeviceInRack(ctx, rk.ID, srv.ID, 1, bottom.ID, "front"); err != nil {
+		t.Fatalf("2U onto bottom U1: %v", err)
+	}
+	assertPos("2U onto bottom U1", map[int64]int{srv.ID: 1, bottom.ID: 11})
+}

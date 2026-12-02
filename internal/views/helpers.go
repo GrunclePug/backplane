@@ -177,6 +177,21 @@ type PortInspectorData struct {
 	CanToggleAdmin bool
 }
 
+// MountedDeviceRef describes where a discovered live device is already mounted.
+type MountedDeviceRef struct {
+	RackID     int64
+	RackName   string
+	DeviceID   int64
+	DeviceName string
+	UPosition  int
+	UHeight    int
+}
+
+// MountedBindingKey returns the map key for a live (integrationID, externalID) binding.
+func MountedBindingKey(integrationID int64, externalID string) string {
+	return fmt.Sprintf("%d|%s", integrationID, externalID)
+}
+
 // ClientRowView pairs a live network client with optional mounted rack-port deep-link info.
 type ClientRowView struct {
 	Client          store.LiveClient

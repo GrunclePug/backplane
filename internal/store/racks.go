@@ -1,11 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -531,6 +533,22 @@ func (s *Store) MoveDevice(ctx context.Context, deviceID int64, uPos int, face s
 
 // MoveDeviceInRack moves deviceID inside rackID (when rackID > 0, enforces ownership).
 func (s *Store) MoveDeviceInRack(ctx context.Context, expectedRackID, deviceID int64, uPos int, face string) error {
+	return s.SwapOrMoveDeviceInRack(ctx, expectedRackID, deviceID, uPos, 0, face)
+}
+
+type rackSlotItem struct {
+	ID        int64
+	UPosition int
+	UHeight   int
+	Face      string
+}
+
+func (r rackSlotItem) top() int { return r.UPosition + r.UHeight - 1 }
+
+// SwapOrMoveDeviceInRack moves deviceID to uPos, or—when swapTargetID > 0—performs a smart
+// swap with swapTargetID that reflows neighboring devices down or up so multi-U swaps fit snugly
+// without overlaps or gaps. Full-depth devices retain face="full" unless edited explicitly.
+func (s *Store) SwapOrMoveDeviceInRack(ctx context.Context, expectedRackID, deviceID int64, uPos int, swapTargetID int64, face string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -556,16 +574,251 @@ func (s *Store) MoveDeviceInRack(ctx context.Context, expectedRackID, deviceID i
 	} else if face != "front" && face != "rear" && face != "full" {
 		face = curFace
 	}
-	if err := s.checkCollisionTx(ctx, tx, rackID, deviceID, uPos, uHeight, face); err != nil {
+
+	// Normal move to an explicit U position (no swap target).
+	if swapTargetID <= 0 || swapTargetID == deviceID {
+		if err := s.checkCollisionTx(ctx, tx, rackID, deviceID, uPos, uHeight, face); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE devices SET u_position = ?, face = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+			uPos, face, deviceID,
+		); err != nil {
+			return fmt.Errorf("move device: %w", err)
+		}
+		return tx.Commit()
+	}
+
+	var rackUHeight int
+	if err := tx.QueryRowContext(ctx, `SELECT u_height FROM racks WHERE id = ?`, rackID).Scan(&rackUHeight); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("load rack %d: %w", rackID, err)
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, u_position, u_height, face FROM devices WHERE rack_id = ?`,
+		rackID,
+	)
+	if err != nil {
+		return fmt.Errorf("list rack devices: %w", err)
+	}
+	var all []rackSlotItem
+	for rows.Next() {
+		var item rackSlotItem
+		if err := rows.Scan(&item.ID, &item.UPosition, &item.UHeight, &item.Face); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan rack device: %w", err)
+		}
+		all = append(all, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE devices SET u_position = ?, face = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		uPos, face, deviceID,
-	); err != nil {
-		return fmt.Errorf("move device: %w", err)
+	_ = rows.Close()
+
+	updated, err := planSmartRackSwap(rackUHeight, all, deviceID, swapTargetID, face)
+	if err != nil {
+		return err
+	}
+
+	origByID := make(map[int64]rackSlotItem, len(all))
+	for _, d := range all {
+		origByID[d.ID] = d
+	}
+	for _, d := range updated {
+		orig := origByID[d.ID]
+		if d.UPosition == orig.UPosition && d.Face == orig.Face {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE devices SET u_position = ?, face = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+			d.UPosition, d.Face, d.ID,
+		); err != nil {
+			return fmt.Errorf("update swapped device %d: %w", d.ID, err)
+		}
 	}
 	return tx.Commit()
+}
+
+// planSmartRackSwap computes new non-overlapping U positions for swapping movingID onto targetID.
+// When movingID and targetID are in the same contiguous stack, swapping their order re-packs the
+// stack snugly in-place. When separated by empty U space, each device replaces the other top-aligned
+// and shifts neighboring devices below down (for taller inserts) or up (for shorter inserts) to stay
+// snug, cascading any downstream overlaps and bouncing off U1 if needed.
+func planSmartRackSwap(rackUHeight int, all []rackSlotItem, movingID, targetID int64, targetFace string) ([]rackSlotItem, error) {
+	var moving, target rackSlotItem
+	foundMoving, foundTarget := false, false
+	for _, d := range all {
+		if d.ID == movingID {
+			moving = d
+			foundMoving = true
+		}
+		if d.ID == targetID {
+			target = d
+			foundTarget = true
+		}
+	}
+	if !foundMoving || !foundTarget {
+		return nil, ErrNotFound
+	}
+
+	movingOnSameRail := facesOverlap(moving.Face, targetFace) && moving.Face == targetFace
+
+	var rail []rackSlotItem
+	for _, d := range all {
+		if d.ID == movingID && !movingOnSameRail {
+			continue
+		}
+		if facesOverlap(d.Face, targetFace) {
+			rail = append(rail, d)
+		}
+	}
+	slices.SortFunc(rail, func(a, b rackSlotItem) int {
+		if c := cmp.Compare(b.top(), a.top()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+
+	// Ensure target is present on the conflicting rail.
+	targetIdxInRail := -1
+	for i, d := range rail {
+		if d.ID == targetID {
+			targetIdxInRail = i
+			break
+		}
+	}
+	if targetIdxInRail < 0 {
+		return nil, fmt.Errorf("%w: target device is on a non-conflicting rail", ErrUCollision)
+	}
+
+	var ordered []rackSlotItem
+	if movingOnSameRail {
+		// Partition rail into contiguous top-down stacks (no empty U between neighbors).
+		var stacks [][]rackSlotItem
+		for _, d := range rail {
+			if len(stacks) == 0 {
+				stacks = append(stacks, []rackSlotItem{d})
+				continue
+			}
+			cur := stacks[len(stacks)-1]
+			prev := cur[len(cur)-1]
+			if prev.UPosition == d.top()+1 {
+				stacks[len(stacks)-1] = append(cur, d)
+			} else {
+				stacks = append(stacks, []rackSlotItem{d})
+			}
+		}
+
+		stackA, idxA := -1, -1
+		stackB, idxB := -1, -1
+		for si, st := range stacks {
+			for di, d := range st {
+				if d.ID == movingID {
+					stackA, idxA = si, di
+				}
+				if d.ID == targetID {
+					stackB, idxB = si, di
+				}
+			}
+		}
+		if stackA < 0 || stackB < 0 {
+			return nil, ErrNotFound
+		}
+
+		if stackA == stackB {
+			// Same contiguous stack: swap order and re-pack snugly top-down from original stack top.
+			st := stacks[stackA]
+			stackTop := st[0].top()
+			st[idxA], st[idxB] = st[idxB], st[idxA]
+			cursorTop := stackTop
+			for i := range st {
+				st[i].UPosition = cursorTop - st[i].UHeight + 1
+				cursorTop = st[i].UPosition - 1
+			}
+			stacks[stackA] = st
+		} else {
+			// Separate stacks: exchange top-aligned and pack each stack's lower tail snugly.
+			topA := stacks[stackA][idxA].top()
+			topB := stacks[stackB][idxB].top()
+
+			devA := stacks[stackA][idxA]
+			devB := stacks[stackB][idxB]
+			stacks[stackB][idxB] = devA
+			stacks[stackA][idxA] = devB
+
+			packTail := func(st []rackSlotItem, startIdx, anchorTop int) {
+				cursorTop := anchorTop
+				for i := startIdx; i < len(st); i++ {
+					st[i].UPosition = cursorTop - st[i].UHeight + 1
+					cursorTop = st[i].UPosition - 1
+				}
+			}
+			packTail(stacks[stackB], idxB, topB)
+			packTail(stacks[stackA], idxA, topA)
+		}
+
+		for _, st := range stacks {
+			ordered = append(ordered, st...)
+		}
+	} else {
+		// Cross-rail drop onto target: insert moving before target top-aligned to target.top(),
+		// pushing target and lower devices downward cleanly.
+		inserted := moving
+		inserted.Face = targetFace
+		inserted.UPosition = target.top() - inserted.UHeight + 1
+
+		ordered = make([]rackSlotItem, 0, len(rail)+1)
+		ordered = append(ordered, rail[:targetIdxInRail]...)
+		ordered = append(ordered, inserted)
+		ordered = append(ordered, rail[targetIdxInRail:]...)
+	}
+
+	// Pass 1: cascade any downward overlaps top-to-bottom.
+	for i := 0; i < len(ordered)-1; i++ {
+		if ordered[i+1].top() >= ordered[i].UPosition {
+			ordered[i+1].UPosition = ordered[i].UPosition - ordered[i+1].UHeight
+		}
+	}
+	// Pass 2: if pushed below U1, bounce upward from U1.
+	if len(ordered) > 0 && ordered[len(ordered)-1].UPosition < 1 {
+		ordered[len(ordered)-1].UPosition = 1
+		for i := len(ordered) - 2; i >= 0; i-- {
+			if ordered[i].UPosition <= ordered[i+1].top() {
+				ordered[i].UPosition = ordered[i+1].top() + 1
+			}
+		}
+	}
+
+	// Merge planned positions back with untouched devices on non-conflicting rails and verify invariants.
+	plannedByID := make(map[int64]rackSlotItem, len(ordered))
+	for _, d := range ordered {
+		plannedByID[d.ID] = d
+	}
+	finalAll := make([]rackSlotItem, len(all))
+	for i, d := range all {
+		if p, ok := plannedByID[d.ID]; ok {
+			finalAll[i] = p
+		} else {
+			finalAll[i] = d
+		}
+	}
+
+	for i, a := range finalAll {
+		if a.UPosition < 1 || a.top() > rackUHeight {
+			return nil, fmt.Errorf("%w: not enough space in rack to swap devices", ErrUCollision)
+		}
+		for j := i + 1; j < len(finalAll); j++ {
+			b := finalAll[j]
+			if facesOverlap(a.Face, b.Face) && rangesOverlap(a.UPosition, a.UHeight, b.UPosition, b.UHeight) {
+				return nil, fmt.Errorf("%w: swap conflicts with device on opposite rail", ErrUCollision)
+			}
+		}
+	}
+	return finalAll, nil
 }
 
 // UpdateDevice updates a device's editable attributes and checks U-collisions if size/position changed.

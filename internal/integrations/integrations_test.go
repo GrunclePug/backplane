@@ -758,6 +758,25 @@ func TestUniFiClassicEnrichmentOutletsSFPLLDPAndActions(t *testing.T) {
 	}); err != nil || gotClientAction != "RECONNECT" {
 		t.Fatalf("reconnect_client failed: action=%q err=%v", gotClientAction, err)
 	}
+
+	// Verify v1-only (no local creds) does NOT advertise "locate" and rejects locate_device cleanly.
+	v1OnlyCfg := cfg
+	v1OnlyCfg.LocalUsername = ""
+	v1OnlyCfg.LocalPassword = ""
+	v1Snap, err := u.Poll(context.Background(), srv.Client(), v1OnlyCfg, nil)
+	if err != nil {
+		t.Fatalf("v1-only poll: %v", err)
+	}
+	for _, d := range v1Snap.Devices {
+		if d.HasCapability("locate") {
+			t.Fatalf("v1-only device %q must not advertise locate capability", d.Name)
+		}
+	}
+	if _, err := u.ExecuteAction(context.Background(), srv.Client(), v1OnlyCfg, ActionRequest{
+		Action: "locate_device", ExternalID: "dev-sw", MAC: "aa:bb:cc:dd:ee:01", Enable: true,
+	}); err == nil || !strings.Contains(err.Error(), "local admin credentials") {
+		t.Fatalf("expected clear local-creds error for v1-only locate_device, got %v", err)
+	}
 }
 
 func TestUniFiWatchEventsWebSocket(t *testing.T) {

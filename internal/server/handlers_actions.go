@@ -18,6 +18,13 @@ func (s *Server) liveDeviceForMounted(dev store.Device) (store.LiveDevice, bool)
 	return s.ints.Live().GetLiveDevice(*dev.IntegrationID, dev.ExternalID)
 }
 
+func splitActionOutcome(res integrations.ActionResult, err error) (string, string) {
+	if err != nil {
+		return "", err.Error()
+	}
+	return res.Message, ""
+}
+
 func (s *Server) handleActionRestartDevice(w http.ResponseWriter, r *http.Request) {
 	devID, err := parseID(r.PathValue("devId"))
 	if err != nil {
@@ -44,11 +51,8 @@ func (s *Server) handleActionRestartDevice(w http.ResponseWriter, r *http.Reques
 		ExternalID: dev.ExternalID,
 		MAC:        mac,
 	})
-	errStr := ""
-	if actErr != nil {
-		errStr = actErr.Error()
-	}
-	data, err := s.buildDeviceInspector(r.Context(), devID, res.Message, errStr)
+	okMsg, errStr := splitActionOutcome(res, actErr)
+	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -88,11 +92,8 @@ func (s *Server) handleActionLocateDevice(w http.ResponseWriter, r *http.Request
 		MAC:        mac,
 		Enable:     enable,
 	})
-	errStr := ""
-	if actErr != nil {
-		errStr = actErr.Error()
-	}
-	data, err := s.buildDeviceInspector(r.Context(), devID, res.Message, errStr)
+	okMsg, errStr := splitActionOutcome(res, actErr)
+	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -125,11 +126,8 @@ func (s *Server) handleActionWOL(w http.ResponseWriter, r *http.Request) {
 		MAC:            dev.MAC,
 		BroadcastAddrs: bcastAddrs,
 	})
-	errStr := ""
-	if actErr != nil {
-		errStr = actErr.Error()
-	}
-	data, err := s.buildDeviceInspector(r.Context(), devID, res.Message, errStr)
+	okMsg, errStr := splitActionOutcome(res, actErr)
+	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -207,17 +205,14 @@ func (s *Server) handleActionPoECycle(w http.ResponseWriter, r *http.Request) {
 		PortIdx:    portIdx,
 		MAC:        dev.MAC,
 	})
-	errStr := ""
-	if actErr != nil {
-		errStr = actErr.Error()
-	}
+	okMsg, errStr := splitActionOutcome(res, actErr)
 
 	data, err := s.buildPortInspector(r.Context(), dev.ID, portID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, res.Message, errStr))
+	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, okMsg, errStr))
 }
 
 func (s *Server) handleActionTogglePoE(w http.ResponseWriter, r *http.Request) {
@@ -246,17 +241,14 @@ func (s *Server) handleActionTogglePoE(w http.ResponseWriter, r *http.Request) {
 		MAC:        mac,
 		Enable:     enable,
 	})
-	errStr := ""
-	if actErr != nil {
-		errStr = actErr.Error()
-	}
+	okMsg, errStr := splitActionOutcome(res, actErr)
 
 	data, err := s.buildPortInspector(r.Context(), dev.ID, portID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, res.Message, errStr))
+	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, okMsg, errStr))
 }
 
 func (s *Server) handleActionTogglePortAdmin(w http.ResponseWriter, r *http.Request) {
@@ -285,17 +277,14 @@ func (s *Server) handleActionTogglePortAdmin(w http.ResponseWriter, r *http.Requ
 		MAC:        mac,
 		Enable:     enable,
 	})
-	errStr := ""
-	if actErr != nil {
-		errStr = actErr.Error()
-	}
+	okMsg, errStr := splitActionOutcome(res, actErr)
 
 	data, err := s.buildPortInspector(r.Context(), dev.ID, portID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, res.Message, errStr))
+	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, okMsg, errStr))
 }
 
 func (s *Server) handleActionOutletCycle(w http.ResponseWriter, r *http.Request) {
@@ -358,11 +347,8 @@ func (s *Server) handleOutletControl(w http.ResponseWriter, r *http.Request, act
 		MAC:        mac,
 		Enable:     enable,
 	})
-	errStr := ""
-	if actErr != nil {
-		errStr = actErr.Error()
-	}
-	data, err := s.buildDeviceInspector(r.Context(), devID, res.Message, errStr)
+	okMsg, errStr := splitActionOutcome(res, actErr)
+	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -483,11 +469,8 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 		GuestType:  guest.GuestType,
 		VMID:       guest.VMID,
 	})
-	errStr := ""
-	if actErr != nil {
-		errStr = actErr.Error()
-	}
-	data, err := s.buildDeviceInspector(r.Context(), devID, res.Message, errStr)
+	okMsg, errStr := splitActionOutcome(res, actErr)
+	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

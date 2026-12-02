@@ -574,6 +574,7 @@ templ RackDeviceUnit(data RackViewData, dev store.Device) {
 		draggable={ strconv.FormatBool(!data.ReadOnly) }
 		data-device-id={ strconv.FormatInt(dev.ID, 10) }
 		data-drag-device-id={ strconv.FormatInt(dev.ID, 10) }
+		data-device-name={ dev.Name }
 		data-device-face={ dev.Face }
 		data-u-position={ strconv.Itoa(dev.UPosition) }
 		data-u-height={ strconv.Itoa(dev.UHeight) }
@@ -889,11 +890,10 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 				</a>
 			}
 		</div>
-		if data.ActionResult != "" {
-			<div class="rounded border border-good/40 bg-good/10 px-3 py-2 text-xs text-emerald-200 font-mono">{ data.ActionResult }</div>
-		}
 		if data.ActionError != "" {
-			<div class="rounded border border-bad/50 bg-bad/15 px-3 py-2 text-xs text-red-200 font-mono">{ data.ActionError }</div>
+			<div class="rounded border border-bad/50 bg-bad/15 px-3 py-2 text-xs text-red-200 font-mono break-words overflow-x-auto">{ data.ActionError }</div>
+		} else if data.ActionResult != "" {
+			<div class="rounded border border-good/40 bg-good/10 px-3 py-2 text-xs text-emerald-200 font-mono break-words overflow-x-auto">{ data.ActionResult }</div>
 		}
 		if data.LiveDevice != nil {
 			<div class="rounded border border-line bg-well/80 p-3 space-y-3">
@@ -1320,11 +1320,10 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 				class="text-xs text-mute hover:text-ink cursor-pointer"
 			>Back to device</button>
 		</div>
-		if actionMsg != "" {
-			<div class="rounded border border-good/40 bg-good/10 px-3 py-2 text-xs text-emerald-200 font-mono">{ actionMsg }</div>
-		}
 		if actionErr != "" {
-			<div class="rounded border border-bad/50 bg-bad/15 px-3 py-2 text-xs text-red-200 font-mono">{ actionErr }</div>
+			<div class="rounded border border-bad/50 bg-bad/15 px-3 py-2 text-xs text-red-200 font-mono break-words overflow-x-auto">{ actionErr }</div>
+		} else if actionMsg != "" {
+			<div class="rounded border border-good/40 bg-good/10 px-3 py-2 text-xs text-emerald-200 font-mono break-words overflow-x-auto">{ actionMsg }</div>
 		}
 		if data.LivePort != nil {
 			<div class="rounded border border-line bg-well/80 p-3 space-y-2.5 text-xs tabular">

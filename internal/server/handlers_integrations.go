@@ -23,6 +23,27 @@ func (s *Server) handleIntegrationsPage(w http.ResponseWriter, r *http.Request) 
 	clients := s.ints.Live().ListClients()
 	snaps := s.ints.Live().AllSnapshots()
 
+	rackNameByID := make(map[int64]string, len(racks))
+	for _, rk := range racks {
+		rackNameByID[rk.ID] = rk.Name
+	}
+	allDevs, _ := s.store.ListAllDevices(r.Context())
+	mounted := make(map[string]views.MountedDeviceRef)
+	for _, d := range allDevs {
+		if d.IntegrationID == nil || d.ExternalID == "" {
+			continue
+		}
+		key := views.MountedBindingKey(*d.IntegrationID, d.ExternalID)
+		mounted[key] = views.MountedDeviceRef{
+			RackID:     d.RackID,
+			RackName:   rackNameByID[d.RackID],
+			DeviceID:   d.ID,
+			DeviceName: d.Name,
+			UPosition:  d.UPosition,
+			UHeight:    d.UHeight,
+		}
+	}
+
 	statuses := make(map[int64]views.IntegrationStatusView, len(snaps))
 	for id, snap := range snaps {
 		st := views.IntegrationStatusView{
@@ -41,7 +62,7 @@ func (s *Server) handleIntegrationsPage(w http.ResponseWriter, r *http.Request) 
 
 	s.render(w, r, http.StatusOK, views.IntegrationsPage(
 		s.pageMeta(r, "Integrations", "integrations"),
-		sites, racks, ints, liveDevs, clients, statuses,
+		sites, racks, ints, liveDevs, clients, statuses, mounted,
 	))
 }
 
@@ -213,6 +234,20 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 	if target == nil {
 		redirectWithMsg(w, r, "/integrations", "err", "live device not found (sync integration first)")
 		return
+	}
+
+	// Guard against mounting the same live device twice across any rack.
+	if allDevs, err := s.store.ListAllDevices(r.Context()); err == nil {
+		for _, d := range allDevs {
+			if d.IntegrationID != nil && *d.IntegrationID == intID && d.ExternalID == extID {
+				rackLabel := fmt.Sprintf("rack #%d", d.RackID)
+				if rk, rerr := s.store.GetRack(r.Context(), d.RackID); rerr == nil && rk.Name != "" {
+					rackLabel = rk.Name
+				}
+				redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("%s is already mounted in %s (U%d)", d.Name, rackLabel, d.UPosition))
+				return
+			}
+		}
 	}
 
 	templates, _ := s.store.ListDeviceTemplates(r.Context())

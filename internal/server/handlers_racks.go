@@ -574,12 +574,13 @@ func (s *Server) handleMoveDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uPos, err := strconv.Atoi(r.FormValue("u_position"))
-	if err != nil || uPos < 1 {
+	swapWith, _ := strconv.ParseInt(r.FormValue("swap_with"), 10, 64)
+	if (err != nil || uPos < 1) && swapWith <= 0 {
 		http.Error(w, "invalid u_position", http.StatusBadRequest)
 		return
 	}
 	face := r.FormValue("face")
-	if err := s.store.MoveDeviceInRack(r.Context(), rackID, devID, uPos, face); err != nil {
+	if err := s.store.SwapOrMoveDeviceInRack(r.Context(), rackID, devID, uPos, swapWith, face); err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, store.ErrUCollision) {
 			status = http.StatusConflict

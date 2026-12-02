@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, ints []store.Integration, liveDevs []store.LiveDevice, clients []store.LiveClient, statuses map[int64]IntegrationStatusView) {
+templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, ints []store.Integration, liveDevs []store.LiveDevice, clients []store.LiveClient, statuses map[int64]IntegrationStatusView, mounted map[string]MountedDeviceRef) {
 	@AppShell(meta) {
 		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
 			<div>
@@ -229,13 +229,31 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 			</div>
 		</div>
 		<!-- Discovered Hardware -->
+		{{
+			var unmountedDevs []store.LiveDevice
+			var mountedDevs []store.LiveDevice
+			for _, ld := range liveDevs {
+				if _, isMounted := mounted[MountedBindingKey(ld.IntegrationID, ld.ExternalID)]; isMounted {
+					mountedDevs = append(mountedDevs, ld)
+				} else {
+					unmountedDevs = append(unmountedDevs, ld)
+				}
+			}
+		}}
 		<div class="rounded-md border border-line bg-panel overflow-hidden mb-6">
 			<div class="border-b border-line bg-well/50 px-4 py-2.5 flex items-center justify-between text-xs">
 				<span class="font-medium text-ink">Discovered hardware</span>
-				<span class="font-mono text-mute tabular">{ strconv.Itoa(len(liveDevs)) } devices</span>
+				<span class="font-mono text-mute tabular">
+					{ strconv.Itoa(len(unmountedDevs)) } unmounted
+					if len(mountedDevs) > 0 {
+						<span class="text-faint ml-1.5">· { strconv.Itoa(len(mountedDevs)) } mounted</span>
+					}
+				</span>
 			</div>
 			if len(liveDevs) == 0 {
 				<p class="p-4 text-xs text-mute">Sync an integration above to discover devices and mount them directly into a rack.</p>
+			} else if len(unmountedDevs) == 0 {
+				<p class="p-4 text-xs text-mute">All { strconv.Itoa(len(mountedDevs)) } discovered devices are already mounted in racks.</p>
 			} else {
 				<div class="overflow-x-auto">
 					<table class="w-full text-left text-xs">
@@ -250,7 +268,7 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 							</tr>
 						</thead>
 						<tbody class="divide-y divide-line/70">
-							for _, ld := range liveDevs {
+							for _, ld := range unmountedDevs {
 								<tr class="hover:bg-raised/40">
 									<td class="py-2.5 px-4 font-medium text-ink">{ ld.Name }</td>
 									<td class="py-2.5 px-3 text-mute">{ ld.Model }</td>
@@ -291,6 +309,49 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 						</tbody>
 					</table>
 				</div>
+			}
+			if len(mountedDevs) > 0 {
+				<details class="border-t border-line bg-well/20">
+					<summary class="cursor-pointer px-4 py-2.5 text-xs text-mute hover:text-ink select-none">
+						Show mounted hardware ({ strconv.Itoa(len(mountedDevs)) })
+					</summary>
+					<div class="overflow-x-auto border-t border-line/70">
+						<table class="w-full text-left text-xs">
+							<thead class="border-b border-line text-[11px] text-mute bg-well/30">
+								<tr>
+									<th class="py-2 px-4 font-medium">Device</th>
+									<th class="py-2 px-3 font-medium">Model</th>
+									<th class="py-2 px-3 font-medium">Address</th>
+									<th class="py-2 px-3 font-medium">Status</th>
+									<th class="py-2 px-4 font-medium text-right">Mounted in</th>
+								</tr>
+							</thead>
+							<tbody class="divide-y divide-line/70">
+								for _, ld := range mountedDevs {
+									{{ ref := mounted[MountedBindingKey(ld.IntegrationID, ld.ExternalID)] }}
+									<tr class="hover:bg-raised/40">
+										<td class="py-2 px-4 font-medium text-ink">{ ld.Name }</td>
+										<td class="py-2 px-3 text-mute">{ ld.Model }</td>
+										<td class="py-2 px-3 font-mono text-mute tabular">{ ld.IP }</td>
+										<td class="py-2 px-3">
+											<span class="inline-flex items-center gap-1.5 font-mono text-[11px]">
+												<span class={ liveStateDotClass(ld.State) }></span>
+												<span>{ ld.State }</span>
+											</span>
+										</td>
+										<td class="py-2 px-4 text-right font-mono text-[11px]">
+											<a href={ templ.SafeURL(fmt.Sprintf("/racks/%d", ref.RackID)) } class="inline-flex items-center gap-1.5 rounded border border-good/30 bg-good/10 px-2 py-0.5 text-emerald-200 hover:border-accent hover:text-accent">
+												<span>{ ref.RackName }</span>
+												<span class="text-faint">·</span>
+												<span>U{ strconv.Itoa(ref.UPosition) }</span>
+											</a>
+										</td>
+									</tr>
+								}
+							</tbody>
+						</table>
+					</div>
+				</details>
 			}
 		</div>
 		<!-- Connected Clients -->

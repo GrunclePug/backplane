@@ -704,12 +704,12 @@
     }
   });
 
-  // --- Multi-U Footprint Drag & Drop (supports self-slot 1U nudging and full-depth preservation) ---
+  // --- Multi-U Footprint Drag & Drop (supports smart swap/reflow, self-slot 1U nudging, and full-depth preservation) ---
   let dragPayload = null;
 
   function clearDropHighlights() {
-    document.querySelectorAll(".drop-valid, .drop-invalid").forEach((el) => {
-      el.classList.remove("drop-valid", "drop-invalid");
+    document.querySelectorAll(".drop-valid, .drop-invalid, .drop-swap").forEach((el) => {
+      el.classList.remove("drop-valid", "drop-invalid", "drop-swap");
     });
   }
 
@@ -742,26 +742,53 @@
     const emptySlot = e.target.closest("[data-drop-u]");
     if (emptySlot) {
       const canvas = emptySlot.closest("[data-rack-canvas]");
+      let targetU = parseInt(emptySlot.dataset.dropU, 10);
+      // For multi-U devices, snap top-aligned to hovered empty slot if bottom-aligned would collide above.
+      if (canvas && dragPayload && dragPayload.uHeight > 1) {
+        const bottomFit = evaluateFootprint(canvas, targetU, dragPayload.uHeight, dragPayload.deviceId || "");
+        if (!bottomFit.valid) {
+          const topAlignedU = targetU - dragPayload.uHeight + 1;
+          if (topAlignedU >= 1 && evaluateFootprint(canvas, topAlignedU, dragPayload.uHeight, dragPayload.deviceId || "").valid) {
+            targetU = topAlignedU;
+          }
+        }
+      }
       return {
+        kind: "slot",
         canvas,
-        targetU: parseInt(emptySlot.dataset.dropU, 10),
+        targetU,
         face: emptySlot.dataset.dropFace || canvas?.dataset.face || "front",
       };
     }
-    // Allow dropping a multi-U device onto one of its own occupied U rows to nudge by 1U.
+
     if (dragPayload?.kind === "device") {
-      const selfEl = e.target.closest(`[data-drag-device-id="${dragPayload.deviceId}"]`);
-      if (selfEl) {
-        const canvas = selfEl.closest("[data-rack-canvas]");
-        const rect = selfEl.getBoundingClientRect();
-        const uPos = parseInt(selfEl.dataset.uPosition || "1", 10);
-        const uHeight = parseInt(selfEl.dataset.uHeight || "1", 10);
-        const relY = Math.max(0, Math.min(rect.height - 1, e.clientY - rect.top));
-        const offsetFromTop = Math.floor((relY / rect.height) * uHeight);
-        const hoveredU = uPos + uHeight - 1 - offsetFromTop;
+      const devEl = e.target.closest("[data-drag-device-id]");
+      if (devEl) {
+        const canvas = devEl.closest("[data-rack-canvas]");
+        const hoveredDevId = devEl.dataset.dragDeviceId;
+        if (hoveredDevId === dragPayload.deviceId) {
+          // Dropping a multi-U device onto one of its own occupied U rows nudges by 1U.
+          const rect = devEl.getBoundingClientRect();
+          const uPos = parseInt(devEl.dataset.uPosition || "1", 10);
+          const uHeight = parseInt(devEl.dataset.uHeight || "1", 10);
+          const relY = Math.max(0, Math.min(rect.height - 1, e.clientY - rect.top));
+          const offsetFromTop = Math.floor((relY / rect.height) * uHeight);
+          const hoveredU = uPos + uHeight - 1 - offsetFromTop;
+          return {
+            kind: "slot",
+            canvas,
+            targetU: hoveredU,
+            face: canvas?.dataset.face || "front",
+          };
+        }
+        // Dropping onto another mounted unit performs a smart swap + snug reflow.
         return {
+          kind: "swap",
           canvas,
-          targetU: hoveredU,
+          targetDeviceId: hoveredDevId,
+          targetName: devEl.dataset.deviceName || "device",
+          targetEl: devEl,
+          targetU: parseInt(devEl.dataset.uPosition || "1", 10),
           face: canvas?.dataset.face || "front",
         };
       }
@@ -775,6 +802,7 @@
       dragPayload = {
         kind: "device",
         deviceId: devEl.dataset.dragDeviceId,
+        deviceName: devEl.dataset.deviceName || "Device",
         deviceFace: devEl.dataset.deviceFace || "front",
         uHeight: parseInt(devEl.dataset.uHeight || "1", 10),
         rackId: devEl.closest("[data-rack-canvas]")?.dataset.rackId,
@@ -810,8 +838,14 @@
     if (!hit || !hit.canvas) return;
     e.preventDefault();
 
-    const { valid, slots } = evaluateFootprint(hit.canvas, hit.targetU, dragPayload.uHeight, dragPayload.deviceId || "");
     clearDropHighlights();
+    if (hit.kind === "swap" && hit.targetEl) {
+      e.dataTransfer.dropEffect = "move";
+      hit.targetEl.classList.add("drop-swap");
+      return;
+    }
+
+    const { valid, slots } = evaluateFootprint(hit.canvas, hit.targetU, dragPayload.uHeight, dragPayload.deviceId || "");
     e.dataTransfer.dropEffect = valid ? (dragPayload.kind === "template" ? "copy" : "move") : "none";
     slots.forEach((s) => s.classList.add(valid ? "drop-valid" : "drop-invalid"));
   });
@@ -828,7 +862,27 @@
     const targetU = hit.targetU;
     const rackId = hit.canvas.dataset.rackId;
     const face = payload.kind === "device" && payload.deviceFace === "full" ? "full" : hit.face;
-    if (!rackId || !targetU) return;
+    if (!rackId || (!targetU && hit.kind !== "swap")) return;
+
+    if (payload.kind === "device" && hit.kind === "swap") {
+      const body = new URLSearchParams({
+        u_position: String(targetU),
+        swap_with: String(hit.targetDeviceId),
+        face,
+      });
+      fetch(`/racks/${rackId}/devices/${payload.deviceId}/move`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body,
+      })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(await res.text());
+          showToast(`Swapped ${payload.deviceName} with ${hit.targetName}`, false);
+          refreshRackElevations(rackId);
+        })
+        .catch((err) => showToast(err.message || "Could not swap devices", true));
+      return;
+    }
 
     const { valid } = evaluateFootprint(hit.canvas, targetU, payload.uHeight, payload.deviceId || "");
     if (!valid) {

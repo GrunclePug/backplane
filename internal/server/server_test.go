@@ -647,4 +647,59 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(body, "Example Fiber") || !strings.Contains(body, "Lab-Core") || !strings.Contains(body, "ISP ONT Modem") {
 		t.Fatalf("expected wan_health, wifi_overview, and power_outlets widgets rendered: status=%d", rec.Code)
 	}
+
+	// 7. Integrations page hides already-mounted devices by default and prevents mounting a device twice.
+	racks, _ := st.ListRacks(ctx)
+	ints, _ = st.ListIntegrations(ctx)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/integrations", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	intBody := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(intBody, "Show mounted hardware") {
+		t.Fatalf("expected Integrations page to tuck mounted hardware into collapsible section: status=%d", rec.Code)
+	}
+
+	dupForm := url.Values{
+		"integration_id": {strconv.FormatInt(ints[0].ID, 10)},
+		"rack_id":        {strconv.FormatInt(racks[0].ID, 10)},
+		"external_id":    {"demo-sw-24"},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/integrations/mount", strings.NewReader(dupForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "already+mounted") {
+		t.Fatalf("expected duplicate mount rejected with redirect error, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// 8. Smart HTTP swap endpoint swaps two mounted rack units cleanly.
+	var swDev, gwDev store.Device
+	for _, d := range devs {
+		if d.ExternalID == "demo-sw-24" {
+			swDev = d
+		}
+		if d.ExternalID == "demo-udm-se" {
+			gwDev = d
+		}
+	}
+	swapForm := url.Values{
+		"u_position": {strconv.Itoa(gwDev.UPosition)},
+		"swap_with":  {strconv.FormatInt(gwDev.ID, 10)},
+		"face":       {"front"},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+strconv.FormatInt(racks[0].ID, 10)+"/devices/"+strconv.FormatInt(swDev.ID, 10)+"/move", strings.NewReader(swapForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 on smart swap, got %d: %s", rec.Code, rec.Body.String())
+	}
+	swAfter, _ := st.GetDevice(ctx, swDev.ID)
+	gwAfter, _ := st.GetDevice(ctx, gwDev.ID)
+	if swAfter.UPosition != gwDev.UPosition || gwAfter.UPosition != swDev.UPosition {
+		t.Fatalf("expected sw/gw positions swapped, before=(%d,%d) after=(%d,%d)", swDev.UPosition, gwDev.UPosition, swAfter.UPosition, gwAfter.UPosition)
+	}
 }
