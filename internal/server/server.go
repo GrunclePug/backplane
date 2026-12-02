@@ -128,6 +128,8 @@ func (s *Server) routes() {
 	auth("GET /racks/{id}/devices/{devId}/ports/{portId}/inspector", s.handlePortInspector)
 	auth("POST /racks/{id}/cables", s.handleCreateCable)
 	auth("POST /racks/{id}/cables/apply-suggested", s.handleApplySuggestedCables)
+	auth("GET /racks/{id}/cables/{cableId}/inspector", s.handleCableInspector)
+	auth("POST /racks/{id}/cables/{cableId}/update", s.handleUpdateCable)
 	auth("POST /racks/{id}/cables/{cableId}/delete", s.handleDeleteCable)
 
 	auth("GET /templates", s.handleTemplatesPage)

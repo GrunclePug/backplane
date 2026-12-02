@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -838,5 +839,126 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	piDetached, _ := st.GetDevice(ctx, piID)
 	if piDetached.IsHosted() {
 		t.Fatal("expected Pi Behind Monitor detached from parent")
+	}
+
+	// 11. Cable Inspector side menu: inspect, edit metadata, move end via from_port_id/to_port_id, block occupied port, and delete.
+	cRack, err := st.CreateRack(ctx, store.Rack{
+		SiteID: sites[0].ID, Name: "Cable Edit Rack", Location: "Lab", UHeight: 12, DepthMM: 900,
+	})
+	if err != nil {
+		t.Fatalf("create cable rack: %v", err)
+	}
+	cRackID := strconv.FormatInt(cRack.ID, 10)
+	cSw, err := st.CreateDevice(ctx, store.Device{
+		RackID: cRack.ID, Name: "sw-edge", Category: "switch", UPosition: 12, UHeight: 1, Face: "front",
+	}, []store.TemplatePort{
+		{Idx: 1, Name: "Port 1", Kind: "rj45"},
+		{Idx: 2, Name: "Port 2", Kind: "rj45"},
+		{Idx: 3, Name: "Port 3", Kind: "rj45"},
+		{Idx: 4, Name: "Port 4", Kind: "rj45"},
+	})
+	if err != nil {
+		t.Fatalf("create cable switch: %v", err)
+	}
+	cPorts, _ := st.ListDevicePorts(ctx, cSw.ID)
+	cID1, err := st.CreateCable(ctx, store.Cable{
+		RackID: cRack.ID, PortAID: cPorts[0].ID, PortBID: cPorts[1].ID,
+		CableType: "cat6", Color: "#2f7cf6", LengthM: 0.5, Label: "sw-edge:Port 1 to sw-edge:Port 2",
+	})
+	if err != nil {
+		t.Fatalf("create cable 1: %v", err)
+	}
+	if _, err := st.CreateCable(ctx, store.Cable{
+		RackID: cRack.ID, PortAID: cPorts[2].ID, PortBID: cPorts[3].ID,
+		CableType: "dac", Color: "#a855f7", LengthM: 1.0, Label: "Existing Link",
+	}); err != nil {
+		t.Fatalf("create cable 2: %v", err)
+	}
+
+	// GET cable inspector renders edit form, endpoints, and remove button.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+cRackID+"/cables/"+strconv.FormatInt(cID1, 10)+"/inspector?face=front", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Remove patch cable") || !strings.Contains(rec.Body.String(), "Save cable") {
+		t.Fatalf("GET cable inspector failed: %d", rec.Code)
+	}
+
+	// Attempting to move cable 1's end onto an occupied port (Port 3) via Patch Mode API returns 409 Conflict.
+	badMove := url.Values{
+		"from_port_id": {strconv.FormatInt(cPorts[1].ID, 10)},
+		"to_port_id":   {strconv.FormatInt(cPorts[2].ID, 10)},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+cRackID+"/cables/"+strconv.FormatInt(cID1, 10)+"/update", strings.NewReader(badMove.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict moving cable onto occupied port, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Add a free port on a second device and move cable 1's Port 2 end to it via Patch Mode API.
+	cHost, err := st.CreateDevice(ctx, store.Device{
+		RackID: cRack.ID, Name: "host-01", Category: "server", UPosition: 10, UHeight: 1, Face: "front",
+	}, []store.TemplatePort{{Idx: 1, Name: "eth0", Kind: "rj45"}})
+	if err != nil {
+		t.Fatalf("create host: %v", err)
+	}
+	cHostPorts, _ := st.ListDevicePorts(ctx, cHost.ID)
+	goodMove := url.Values{
+		"from_port_id": {strconv.FormatInt(cPorts[1].ID, 10)},
+		"to_port_id":   {strconv.FormatInt(cHostPorts[0].ID, 10)},
+		"label":        {"sw-edge:Port 1 to host-01:eth0"},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+cRackID+"/cables/"+strconv.FormatInt(cID1, 10)+"/update", strings.NewReader(goodMove.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 moving cable end to free port, got %d: %s", rec.Code, rec.Body.String())
+	}
+	c1Moved, _ := st.GetCableInRack(ctx, cRack.ID, cID1)
+	if c1Moved.PortBID != cHostPorts[0].ID || c1Moved.Label != "sw-edge:Port 1 to host-01:eth0" {
+		t.Fatalf("unexpected moved cable state: %+v", c1Moved)
+	}
+
+	// Full Inspector form edit updates color, type, length, label, and notes.
+	editForm := url.Values{
+		"port_a_id":  {strconv.FormatInt(cPorts[0].ID, 10)},
+		"port_b_id":  {strconv.FormatInt(cHostPorts[0].ID, 10)},
+		"cable_type": {"fiber_om4"},
+		"color":      {"#14b8a6"},
+		"length_m":   {"2.0"},
+		"label":      {"Host Fiber Uplink"},
+		"notes":      {"10G trunk"},
+		"view_face":  {"front"},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+cRackID+"/cables/"+strconv.FormatInt(cID1, 10)+"/update", strings.NewReader(editForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "text/html")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Updated+patch+cable") {
+		t.Fatalf("expected redirect after cable edit, got %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	c1Edited, _ := st.GetCableInRack(ctx, cRack.ID, cID1)
+	if c1Edited.CableType != "fiber_om4" || c1Edited.Color != "#14b8a6" || c1Edited.Label != "Host Fiber Uplink" || c1Edited.Notes != "10G trunk" {
+		t.Fatalf("unexpected edited cable: %+v", c1Edited)
+	}
+
+	// Delete cable 1 via /delete endpoint.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+cRackID+"/cables/"+strconv.FormatInt(cID1, 10)+"/delete", strings.NewReader("view_face=front"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Removed+patch+cable") {
+		t.Fatalf("delete cable failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if _, err := st.GetCableInRack(ctx, cRack.ID, cID1); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected cable 1 deleted, got err=%v", err)
 	}
 }

@@ -341,7 +341,7 @@ func (s *Server) handleRackFragment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.RackElevationsLiveFragment(data))
+	s.render(w, r, http.StatusOK, views.RackStudioFragment(data))
 }
 
 type rackTelemetryPayload struct {
@@ -1128,6 +1128,139 @@ func (s *Server) handleCreateCable(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated)
 }
 
+func (s *Server) handleCableInspector(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	cableID, err := parseID(r.PathValue("cableId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	rk, err := s.store.GetRack(r.Context(), rackID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	cable, err := s.store.GetCableInRack(r.Context(), rackID, cableID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	devs, _ := s.store.ListRackDevices(r.Context(), rackID)
+	portsByDev, _ := s.store.ListRackPorts(r.Context(), rackID)
+	allCables, _ := s.store.ListRackCables(r.Context(), rackID)
+	occupied := make(map[int64]int64, len(allCables)*2)
+	for _, c := range allCables {
+		occupied[c.PortAID] = c.ID
+		occupied[c.PortBID] = c.ID
+	}
+
+	s.render(w, r, http.StatusOK, views.CableInspectorFragment(views.CableInspectorData{
+		Rack:          rk,
+		Cable:         cable,
+		Devices:       devs,
+		PortsByDev:    portsByDev,
+		OccupiedPorts: occupied,
+		ViewFace:      normalizeFaceParam(r.URL.Query().Get("face")),
+	}))
+}
+
+func (s *Server) handleUpdateCable(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	cableID, err := parseID(r.PathValue("cableId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	cur, err := s.store.GetCableInRack(r.Context(), rackID, cableID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+
+	isHTML := strings.Contains(r.Header.Get("Accept"), "text/html")
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+
+	// Support moving a single cable end directly in Patch Mode via from_port_id + to_port_id.
+	fromPortID, _ := strconv.ParseInt(r.FormValue("from_port_id"), 10, 64)
+	toPortID, _ := strconv.ParseInt(r.FormValue("to_port_id"), 10, 64)
+	if fromPortID > 0 && toPortID > 0 {
+		autoLabel := fmt.Sprintf("%s:%s to %s:%s", cur.DeviceAName, cur.PortAName, cur.DeviceBName, cur.PortBName)
+		switch fromPortID {
+		case cur.PortAID:
+			cur.PortAID = toPortID
+		case cur.PortBID:
+			cur.PortBID = toPortID
+		default:
+			http.Error(w, "cable is not connected to source port", http.StatusBadRequest)
+			return
+		}
+		// Keep custom user labels intact; refresh default auto-generated endpoint labels.
+		if cur.Label == "" || cur.Label == autoLabel {
+			if newLbl := strings.TrimSpace(r.FormValue("label")); newLbl != "" {
+				cur.Label = newLbl
+			}
+		}
+	} else {
+		if pa, err := strconv.ParseInt(r.FormValue("port_a_id"), 10, 64); err == nil && pa > 0 {
+			cur.PortAID = pa
+		}
+		if pb, err := strconv.ParseInt(r.FormValue("port_b_id"), 10, 64); err == nil && pb > 0 {
+			cur.PortBID = pb
+		}
+		if ct := strings.TrimSpace(r.FormValue("cable_type")); ct != "" {
+			cur.CableType = ct
+		}
+		if col := strings.TrimSpace(r.FormValue("color")); col != "" {
+			cur.Color = col
+		}
+		if lm, err := strconv.ParseFloat(r.FormValue("length_m"), 64); err == nil && lm > 0 {
+			cur.LengthM = lm
+		}
+		if r.Form.Has("label") {
+			cur.Label = strings.TrimSpace(r.FormValue("label"))
+		}
+		if r.Form.Has("notes") {
+			cur.Notes = strings.TrimSpace(r.FormValue("notes"))
+		}
+	}
+
+	if err := s.store.UpdateCable(r.Context(), cur); err != nil {
+		if !isHTML {
+			status := http.StatusBadRequest
+			if errors.Is(err, store.ErrPortOccupied) {
+				status = http.StatusConflict
+			} else if errors.Is(err, store.ErrNotFound) {
+				status = http.StatusNotFound
+			}
+			http.Error(w, err.Error(), status)
+			return
+		}
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
+		return
+	}
+
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_cable", "rack", strconv.FormatInt(rackID, 10), fmt.Sprintf("cable:%d", cableID), "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	if !isHTML {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	redirectWithMsg(w, r, targetURL, "ok", "Updated patch cable")
+}
+
 func (s *Server) handleDeleteCable(w http.ResponseWriter, r *http.Request) {
 	rackID, err := parseID(r.PathValue("id"))
 	if err != nil {
@@ -1139,13 +1272,16 @@ func (s *Server) handleDeleteCable(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	_ = r.ParseForm()
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
 	if err := s.store.DeleteCableInRack(r.Context(), rackID, cableID); err != nil {
-		redirectWithMsg(w, r, fmt.Sprintf("/racks/%d", rackID), "err", err.Error())
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
 		return
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_cable", "rack", strconv.FormatInt(rackID, 10), fmt.Sprintf("cable:%d", cableID), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	http.Redirect(w, r, fmt.Sprintf("/racks/%d", rackID), http.StatusSeeOther)
+	redirectWithMsg(w, r, targetURL, "ok", "Removed patch cable")
 }
 
 func (s *Server) handleApplySuggestedCables(w http.ResponseWriter, r *http.Request) {

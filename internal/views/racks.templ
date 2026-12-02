@@ -176,6 +176,7 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 		<div
 			id="rack-studio"
 			data-rack-id={ strconv.FormatInt(data.Rack.ID, 10) }
+			data-view-face={ data.Face }
 			data-telemetry-url={ fmt.Sprintf("/racks/%d/telemetry.json", data.Rack.ID) }
 			data-highlight-port={ strconv.FormatInt(data.HighlightPortID, 10) }
 			class="flex-1 min-h-[calc(100vh-3rem)] flex flex-col"
@@ -376,30 +377,8 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 						}
 					</div>
 					<!-- Patch Cable Manifest -->
-					<div class="border-t border-line p-3 bg-well/40">
-						<div class="flex items-center justify-between text-xs mb-2">
-							<span class="font-medium text-ink">Patch cables</span>
-							<span class="font-mono text-[11px] text-mute tabular">{ strconv.Itoa(len(data.Cables)) }</span>
-						</div>
-						if len(data.Cables) == 0 {
-							<p class="text-[11px] text-mute leading-relaxed">Press <kbd class="font-mono text-ink">P</kbd> or click Patch cable to link two ports.</p>
-						} else {
-							<div class="max-h-44 overflow-y-auto space-y-1 text-[11px] font-mono">
-								for _, c := range data.Cables {
-									<div data-highlight-cable={ strconv.FormatInt(c.ID, 10) } class="flex items-center justify-between gap-1.5 rounded px-1.5 py-1 hover:bg-raised transition-colors">
-										<div class="flex items-center gap-1.5 min-w-0">
-											<span class="h-2 w-2 shrink-0 rounded-full" style={ fmt.Sprintf("background:%s", c.Color) }></span>
-											<span class="truncate text-ink" title={ fmt.Sprintf("%s:%s to %s:%s", c.DeviceAName, c.PortAName, c.DeviceBName, c.PortBName) }>
-												{ c.DeviceAName }:{ c.PortAName } — { c.DeviceBName }:{ c.PortBName }
-											</span>
-										</div>
-										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/cables/%d/delete", data.Rack.ID, c.ID)) }>
-											<button type="submit" class="text-faint hover:text-bad px-0.5 cursor-pointer" title="Remove cable">×</button>
-										</form>
-									</div>
-								}
-							</div>
-						}
+					<div id="rack-cable-manifest" class="border-t border-line p-3 bg-well/40">
+						@RackCableManifest(data)
 					</div>
 				</aside>
 				<!-- Center Stage: Live Rack Cabinet on Blueprint Dot Grid -->
@@ -421,6 +400,52 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 			</div>
 		</div>
 	}
+}
+
+templ RackCableManifest(data RackViewData) {
+	<div class="flex items-center justify-between text-xs mb-2">
+		<span class="font-medium text-ink">Patch cables</span>
+		<span class="font-mono text-[11px] text-mute tabular">{ strconv.Itoa(len(data.Cables)) }</span>
+	</div>
+	if len(data.Cables) == 0 {
+		<p class="text-[11px] text-mute leading-relaxed">Press <kbd class="font-mono text-ink">P</kbd> or click Patch cable to link two ports.</p>
+	} else {
+		<div class="max-h-44 overflow-y-auto space-y-1 text-[11px] font-mono">
+			for _, c := range data.Cables {
+				<div data-highlight-cable={ strconv.FormatInt(c.ID, 10) } class="flex items-center justify-between gap-1.5 rounded px-1.5 py-1 hover:bg-raised transition-colors">
+					<button
+						type="button"
+						data-open-cable-id={ strconv.FormatInt(c.ID, 10) }
+						hx-get={ fmt.Sprintf("/racks/%d/cables/%d/inspector?face=%s", data.Rack.ID, c.ID, data.Face) }
+						hx-target="#inspector-panel"
+						hx-swap="innerHTML"
+						class="flex-1 flex items-center gap-1.5 min-w-0 text-left cursor-pointer"
+						title={ fmt.Sprintf("Click to edit: %s:%s — %s:%s", c.DeviceAName, c.PortAName, c.DeviceBName, c.PortBName) }
+					>
+						<span class="h-2 w-2 shrink-0 rounded-full" style={ fmt.Sprintf("background:%s", c.Color) }></span>
+						<span class="truncate text-ink">
+							{ c.DeviceAName }:{ c.PortAName } — { c.DeviceBName }:{ c.PortBName }
+						</span>
+					</button>
+					<form
+						method="POST"
+						action={ templ.SafeURL(fmt.Sprintf("/racks/%d/cables/%d/delete", data.Rack.ID, c.ID)) }
+						data-confirm={ fmt.Sprintf("Remove patch cable %s:%s — %s:%s?", c.DeviceAName, c.PortAName, c.DeviceBName, c.PortBName) }
+					>
+						<input type="hidden" name="view_face" value={ data.Face }/>
+						<button type="submit" class="text-faint hover:text-bad px-0.5 cursor-pointer" title="Remove cable">×</button>
+					</form>
+				</div>
+			}
+		</div>
+	}
+}
+
+templ RackStudioFragment(data RackViewData) {
+	@RackElevationsLiveFragment(data)
+	<div id="rack-cable-manifest" hx-swap-oob="innerHTML">
+		@RackCableManifest(data)
+	</div>
 }
 
 templ RackElevationsLiveFragment(data RackViewData) {
@@ -1958,15 +1983,202 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 			<p class="text-xs text-mute leading-relaxed">No live telemetry is bound to this port yet. Bind this device to a network integration to view live link speed, PoE status, SFP optical stats, LLDP neighbors, and connected clients.</p>
 		}
 		if data.Cable != nil {
-			<div class="rounded border border-line bg-well/70 p-3 text-xs">
-				<div class="text-[11px] text-mute mb-1">Patched cable</div>
+			<div class="rounded border border-line bg-well/70 p-3 text-xs space-y-2.5">
+				<div class="flex items-center justify-between gap-2">
+					<div class="text-[11px] text-mute">Patched cable</div>
+					<span class="font-mono text-[10px] text-mute">{ strings.ToUpper(data.Cable.CableType) } · { fmt.Sprintf("%.1fm", data.Cable.LengthM) }</span>
+				</div>
 				<div class="flex items-center gap-2 font-mono text-ink">
 					<span class="h-2.5 w-2.5 rounded-full shrink-0" style={ fmt.Sprintf("background:%s", data.Cable.Color) }></span>
-					<span>{ data.Cable.DeviceAName }:{ data.Cable.PortAName } — { data.Cable.DeviceBName }:{ data.Cable.PortBName }</span>
+					<span class="truncate">{ data.Cable.DeviceAName }:{ data.Cable.PortAName } — { data.Cable.DeviceBName }:{ data.Cable.PortBName }</span>
 				</div>
-				<div class="font-mono text-[11px] text-mute mt-1">{ strings.ToUpper(data.Cable.CableType) } { fmt.Sprintf("%.1fm", data.Cable.LengthM) }</div>
+				<div class="flex items-center gap-2 pt-1 border-t border-line/70">
+					<button
+						type="button"
+						data-open-cable-id={ strconv.FormatInt(data.Cable.ID, 10) }
+						hx-get={ fmt.Sprintf("/racks/%d/cables/%d/inspector", data.Rack.ID, data.Cable.ID) }
+						hx-target="#inspector-panel"
+						hx-swap="innerHTML"
+						class="flex-1 rounded border border-line-strong bg-raised px-2.5 py-1 text-[11px] font-medium text-ink hover:border-accent cursor-pointer"
+					>Edit cable</button>
+					<form
+						method="POST"
+						action={ templ.SafeURL(fmt.Sprintf("/racks/%d/cables/%d/delete", data.Rack.ID, data.Cable.ID)) }
+						data-confirm={ fmt.Sprintf("Remove patch cable %s:%s — %s:%s?", data.Cable.DeviceAName, data.Cable.PortAName, data.Cable.DeviceBName, data.Cable.PortBName) }
+					>
+						<input type="hidden" name="view_face" value={ defaultMountFace(data.Device.Face) }/>
+						<button type="submit" class="rounded border border-bad/40 bg-bad/10 px-2.5 py-1 text-[11px] font-medium text-bad hover:bg-bad/20 cursor-pointer">Remove</button>
+					</form>
+				</div>
 			</div>
 		}
+	</div>
+}
+
+templ CableInspectorFragment(data CableInspectorData) {
+	<div class="space-y-4" data-cable-inspector={ strconv.FormatInt(data.Cable.ID, 10) }>
+		<div class="flex items-start justify-between gap-2 border-b border-line pb-3">
+			<div class="min-w-0">
+				<div class="flex items-center gap-2">
+					<span class="h-3 w-3 rounded-full shrink-0 border border-white/20" style={ fmt.Sprintf("background:%s", data.Cable.Color) }></span>
+					<h2 class="text-sm font-semibold text-ink">Patch Cable</h2>
+					<span class="rounded border border-line bg-well px-1.5 py-0.5 font-mono text-[10px] text-mute">{ strings.ToUpper(data.Cable.CableType) }</span>
+				</div>
+				<div class="font-mono text-[11px] text-mute mt-1.5 break-words">
+					<span class="text-ink">{ data.Cable.DeviceAName }:{ data.Cable.PortAName }</span>
+					<span class="mx-1 text-faint">↔</span>
+					<span class="text-ink">{ data.Cable.DeviceBName }:{ data.Cable.PortBName }</span>
+				</div>
+			</div>
+		</div>
+		<div class="grid grid-cols-2 gap-1.5 text-[11px]">
+			<button
+				type="button"
+				hx-get={ fmt.Sprintf("/racks/%d/devices/%d/ports/%d/inspector", data.Rack.ID, data.Cable.DeviceAID, data.Cable.PortAID) }
+				hx-target="#inspector-panel"
+				hx-swap="innerHTML"
+				class="rounded border border-line bg-well/70 px-2 py-1.5 text-left hover:border-accent truncate cursor-pointer"
+				title={ fmt.Sprintf("Inspect %s %s", data.Cable.DeviceAName, data.Cable.PortAName) }
+			>
+				<div class="text-[9px] text-faint">End A</div>
+				<div class="font-mono text-ink truncate">{ data.Cable.DeviceAName }:{ data.Cable.PortAName }</div>
+			</button>
+			<button
+				type="button"
+				hx-get={ fmt.Sprintf("/racks/%d/devices/%d/ports/%d/inspector", data.Rack.ID, data.Cable.DeviceBID, data.Cable.PortBID) }
+				hx-target="#inspector-panel"
+				hx-swap="innerHTML"
+				class="rounded border border-line bg-well/70 px-2 py-1.5 text-left hover:border-accent truncate cursor-pointer"
+				title={ fmt.Sprintf("Inspect %s %s", data.Cable.DeviceBName, data.Cable.PortBName) }
+			>
+				<div class="text-[9px] text-faint">End B</div>
+				<div class="font-mono text-ink truncate">{ data.Cable.DeviceBName }:{ data.Cable.PortBName }</div>
+			</button>
+		</div>
+		<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/cables/%d/update", data.Rack.ID, data.Cable.ID)) } class="space-y-3 text-xs">
+			<input type="hidden" name="view_face" value={ data.ViewFace }/>
+			<div>
+				<label class="block text-[11px] text-mute mb-1">Endpoint A</label>
+				<select name="port_a_id" required class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono text-xs text-ink">
+					for _, dev := range data.Devices {
+						{{ devPorts := data.PortsByDev[dev.ID] }}
+						if len(devPorts) == 0 {
+							continue
+						}
+						<optgroup label={ dev.Name }>
+							for _, p := range devPorts {
+								{{ occBy, occ := data.OccupiedPorts[p.ID] }}
+								{{ inUseOther := occ && occBy != data.Cable.ID }}
+								<option
+									value={ strconv.FormatInt(p.ID, 10) }
+									selected?={ p.ID == data.Cable.PortAID }
+									disabled?={ inUseOther }
+								>
+									if inUseOther {
+										{ fmt.Sprintf("%s (in use)", p.Name) }
+									} else {
+										{ p.Name }
+									}
+								</option>
+							}
+						</optgroup>
+					}
+				</select>
+			</div>
+			<div>
+				<label class="block text-[11px] text-mute mb-1">Endpoint B</label>
+				<select name="port_b_id" required class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono text-xs text-ink">
+					for _, dev := range data.Devices {
+						{{ devPorts := data.PortsByDev[dev.ID] }}
+						if len(devPorts) == 0 {
+							continue
+						}
+						<optgroup label={ dev.Name }>
+							for _, p := range devPorts {
+								{{ occBy, occ := data.OccupiedPorts[p.ID] }}
+								{{ inUseOther := occ && occBy != data.Cable.ID }}
+								<option
+									value={ strconv.FormatInt(p.ID, 10) }
+									selected?={ p.ID == data.Cable.PortBID }
+									disabled?={ inUseOther }
+								>
+									if inUseOther {
+										{ fmt.Sprintf("%s (in use)", p.Name) }
+									} else {
+										{ p.Name }
+									}
+								</option>
+							}
+						</optgroup>
+					}
+				</select>
+			</div>
+			<div class="grid grid-cols-2 gap-2">
+				<div>
+					<label class="block text-[11px] text-mute mb-1">Cable type</label>
+					<select name="cable_type" class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono text-xs text-ink">
+						<option value="cat6" selected?={ data.Cable.CableType == "cat6" }>Cat6</option>
+						<option value="cat6a" selected?={ data.Cable.CableType == "cat6a" }>Cat6a</option>
+						<option value="dac" selected?={ data.Cable.CableType == "dac" }>10G DAC</option>
+						<option value="fiber_om4" selected?={ data.Cable.CableType == "fiber_om4" }>Fiber OM4</option>
+						<option value="power" selected?={ data.Cable.CableType == "power" }>Power</option>
+						<option value="other" selected?={ data.Cable.CableType == "other" }>Other</option>
+					</select>
+				</div>
+				<div>
+					<label class="block text-[11px] text-mute mb-1">Length (m)</label>
+					<input type="number" name="length_m" step="0.1" min="0.1" max="100" value={ fmt.Sprintf("%.1f", data.Cable.LengthM) } class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono text-xs text-ink tabular"/>
+				</div>
+			</div>
+			<div>
+				<label class="block text-[11px] text-mute mb-1.5">Color</label>
+				<div class="flex items-center justify-between gap-2">
+					<div class="flex items-center gap-1.5">
+						for _, col := range []string{"#2f7cf6", "#14b8a6", "#a855f7", "#22c55e", "#f59e0b", "#ef4444", "#94a3b8"} {
+							<button
+								type="button"
+								data-cable-edit-color={ col }
+								class={ patchColorSwatchClass(strings.EqualFold(data.Cable.Color, col)) }
+								style={ fmt.Sprintf("background:%s", col) }
+								aria-label={ "Set cable color " + col }
+							></button>
+						}
+					</div>
+					<input
+						id="cable-edit-color-input"
+						type="color"
+						name="color"
+						value={ data.Cable.Color }
+						class="h-6 w-8 rounded border border-line bg-well cursor-pointer p-0.5"
+						title="Custom cable color"
+					/>
+				</div>
+			</div>
+			<div>
+				<label class="block text-[11px] text-mute mb-1">Label</label>
+				<input type="text" name="label" value={ data.Cable.Label } placeholder="Uplink / WAN / Management" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-xs text-ink"/>
+			</div>
+			<div>
+				<label class="block text-[11px] text-mute mb-1">Notes</label>
+				<textarea name="notes" rows="2" placeholder="Optional routing or VLAN note" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-xs text-ink">{ data.Cable.Notes }</textarea>
+			</div>
+			<button type="submit" class="w-full rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
+				Save cable
+			</button>
+		</form>
+		<div class="border-t border-line pt-3 space-y-2">
+			<p class="text-[11px] text-mute leading-relaxed">Tip: in <span class="text-ink font-medium">Patch cable</span> mode (<kbd class="font-mono text-ink">P</kbd>), click either cabled port to grab that end and plug it into another free port.</p>
+			<form
+				method="POST"
+				action={ templ.SafeURL(fmt.Sprintf("/racks/%d/cables/%d/delete", data.Rack.ID, data.Cable.ID)) }
+				data-confirm={ fmt.Sprintf("Remove patch cable %s:%s — %s:%s?", data.Cable.DeviceAName, data.Cable.PortAName, data.Cable.DeviceBName, data.Cable.PortBName) }
+			>
+				<input type="hidden" name="view_face" value={ data.ViewFace }/>
+				<button type="submit" class="w-full rounded border border-bad/50 bg-bad/15 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-bad/25 cursor-pointer">
+					Remove patch cable
+				</button>
+			</form>
+		</div>
 	</div>
 }
 

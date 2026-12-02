@@ -1368,6 +1368,105 @@ func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 	return id, nil
 }
 
+// GetCableInRack returns a single patch cable with resolved device and port names scoped to rackID.
+func (s *Store) GetCableInRack(ctx context.Context, rackID, cableID int64) (Cable, error) {
+	var c Cable
+	err := s.db.QueryRowContext(ctx,
+		`SELECT c.id, c.rack_id, c.port_a_id, c.port_b_id,
+		        da.id, da.name, pa.name, pa.port_idx,
+		        db.id, db.name, pb.name, pb.port_idx,
+		        c.cable_type, c.color, c.length_m, c.label, c.notes, c.created_at
+		 FROM cables c
+		 JOIN device_ports pa ON pa.id = c.port_a_id
+		 JOIN devices da ON da.id = pa.device_id
+		 JOIN device_ports pb ON pb.id = c.port_b_id
+		 JOIN devices db ON db.id = pb.device_id
+		 WHERE c.id = ? AND c.rack_id = ?`,
+		cableID, rackID,
+	).Scan(
+		&c.ID, &c.RackID, &c.PortAID, &c.PortBID,
+		&c.DeviceAID, &c.DeviceAName, &c.PortAName, &c.PortAIdx,
+		&c.DeviceBID, &c.DeviceBName, &c.PortBName, &c.PortBIdx,
+		&c.CableType, &c.Color, &c.LengthM, &c.Label, &c.Notes, &c.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Cable{}, ErrNotFound
+	}
+	if err != nil {
+		return Cable{}, fmt.Errorf("get cable %d: %w", cableID, err)
+	}
+	return c, nil
+}
+
+// UpdateCable edits a patch cable's endpoints and metadata within c.RackID while enforcing
+// strict 1-cable-per-port occupancy across all other cables.
+func (s *Store) UpdateCable(ctx context.Context, c Cable) error {
+	if c.PortAID == 0 || c.PortBID == 0 {
+		return errors.New("both cable endpoints are required")
+	}
+	if c.PortAID == c.PortBID {
+		return errors.New("cannot connect a port to itself")
+	}
+	if c.CableType == "" {
+		c.CableType = "cat6"
+	}
+	c.Color = sanitizeHexColor(c.Color)
+	if c.LengthM <= 0 {
+		c.LengthM = 0.5
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin update cable tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM cables WHERE id = ? AND rack_id = ?`, c.ID, c.RackID).Scan(&exists); err != nil {
+		return fmt.Errorf("lookup cable %d: %w", c.ID, err)
+	}
+	if exists == 0 {
+		return ErrNotFound
+	}
+
+	var rackA, rackB int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT d.rack_id FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortAID,
+	).Scan(&rackA); err != nil {
+		return errors.New("source port not found")
+	}
+	if err := tx.QueryRowContext(ctx,
+		`SELECT d.rack_id FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortBID,
+	).Scan(&rackB); err != nil {
+		return errors.New("destination port not found")
+	}
+	if rackA != c.RackID || rackB != c.RackID {
+		return errors.New("both ports must belong to the target rack")
+	}
+
+	var occupied int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM cables WHERE id != ? AND (port_a_id IN (?, ?) OR port_b_id IN (?, ?))`,
+		c.ID, c.PortAID, c.PortBID, c.PortAID, c.PortBID,
+	).Scan(&occupied); err != nil {
+		return fmt.Errorf("check port occupancy: %w", err)
+	}
+	if occupied > 0 {
+		return ErrPortOccupied
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE cables
+		 SET port_a_id = ?, port_b_id = ?, cable_type = ?, color = ?, length_m = ?, label = ?, notes = ?
+		 WHERE id = ? AND rack_id = ?`,
+		c.PortAID, c.PortBID, c.CableType, c.Color, c.LengthM, strings.TrimSpace(c.Label), strings.TrimSpace(c.Notes),
+		c.ID, c.RackID,
+	); err != nil {
+		return fmt.Errorf("update cable %d: %w", c.ID, err)
+	}
+	return tx.Commit()
+}
+
 // DeleteCable removes a patch cable by ID.
 func (s *Store) DeleteCable(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM cables WHERE id = ?`, id)

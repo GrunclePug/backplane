@@ -321,8 +321,12 @@
       const card = document.getElementById("bp-port-tooltip");
       if (card && !card.hidden) positionPortCard(card, e);
     }
-    if (patchState.active && patchState.portAEl && patchState.canvas) {
-      drawRubberBandCable(patchState.canvas, patchState.portAEl, e);
+    if (patchState.active && patchState.canvas) {
+      if (patchState.movingCable && patchState.anchorEl) {
+        drawRubberBandCable(patchState.canvas, patchState.anchorEl, e, patchState.movingCable.color);
+      } else if (patchState.portAEl) {
+        drawRubberBandCable(patchState.canvas, patchState.portAEl, e);
+      }
     }
   });
 
@@ -338,8 +342,87 @@
     }
   });
 
-  // --- SVG Patch Cable Renderer + Live Rubber-Band Patch Mode ---
+  // --- SVG Patch Cable Renderer + Interactive Cable Editing + Live Rubber-Band Patch Mode ---
   let cablesVisible = true;
+  let selectedCableId = null;
+
+  function splitCubicBezier(p0, p1, p2, p3, t) {
+    const lerp = (a, b) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    const m0 = lerp(p0, p1);
+    const m1 = lerp(p1, p2);
+    const m2 = lerp(p2, p3);
+    const n0 = lerp(m0, m1);
+    const n1 = lerp(m1, m2);
+    const mid = lerp(n0, n1);
+    return {
+      left: [p0, m0, n0, mid],
+      right: [mid, n1, m2, p3],
+    };
+  }
+
+  function trimCubicBezier(p0, p1, p2, p3, tStart, tEnd) {
+    const right = splitCubicBezier(p0, p1, p2, p3, tStart).right;
+    const u = (tEnd - tStart) / (1 - tStart);
+    return splitCubicBezier(right[0], right[1], right[2], right[3], u).left;
+  }
+
+  function getCanvasCables(canvas) {
+    if (!canvas) return [];
+    try {
+      return JSON.parse(canvas.dataset.cables || "[]");
+    } catch {
+      return [];
+    }
+  }
+
+  function findCableOnPort(canvas, portId) {
+    const pid = String(portId);
+    const cables = getCanvasCables(canvas);
+    for (const c of cables) {
+      if (String(c.port_a_id) === pid) {
+        return {
+          cable: c,
+          end: "a",
+          otherPortId: String(c.port_b_id),
+          otherLabel: `${c.device_b}:${c.port_b}`,
+        };
+      }
+      if (String(c.port_b_id) === pid) {
+        return {
+          cable: c,
+          end: "b",
+          otherPortId: String(c.port_a_id),
+          otherLabel: `${c.device_a}:${c.port_a}`,
+        };
+      }
+    }
+    return null;
+  }
+
+  function clearSelectedCable() {
+    selectedCableId = null;
+    document.querySelectorAll(".cable-path.cable-selected").forEach((el) => el.classList.remove("cable-selected"));
+  }
+
+  function applySelectedCableHighlight() {
+    document.querySelectorAll(".cable-path").forEach((p) => {
+      p.classList.toggle("cable-selected", Boolean(selectedCableId && p.dataset.cableId === String(selectedCableId)));
+    });
+  }
+
+  function openCableInspector(rackId, cableId, face) {
+    if (!rackId || !cableId) return;
+    selectedCableId = String(cableId);
+    document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
+      el.classList.remove("port-selected", "device-selected");
+    });
+    applySelectedCableHighlight();
+    const viewFace = face || document.getElementById("rack-studio")?.dataset.viewFace || "front";
+    const url = `/racks/${rackId}/cables/${cableId}/inspector?face=${encodeURIComponent(viewFace)}`;
+    if (window.htmx) {
+      window.htmx.ajax("GET", url, { target: "#inspector-panel", swap: "innerHTML" });
+    }
+  }
 
   function drawRackCables(root) {
     const scope = root || document;
@@ -351,13 +434,7 @@
 
       svg.style.display = cablesVisible ? "block" : "none";
 
-      let cables = [];
-      try {
-        cables = JSON.parse(canvas.dataset.cables || "[]");
-      } catch {
-        return;
-      }
-
+      const cables = getCanvasCables(canvas);
       const sRect = svg.getBoundingClientRect();
       if (sRect.width === 0 || sRect.height === 0) return;
 
@@ -371,7 +448,30 @@
 
       const portEls = new Map();
       canvas.querySelectorAll("[data-port-id]").forEach((el) => {
+        el.classList.remove("port-cabled");
+        el.style.removeProperty("--cable-color");
+        delete el.dataset.cabledBy;
         portEls.set(el.dataset.portId, el);
+      });
+
+      const rackId = canvas.dataset.rackId;
+      const viewFace = document.getElementById("rack-studio")?.dataset.viewFace || canvas.dataset.face || "front";
+      const readOnly = !document.getElementById("rack-studio");
+
+      // Mark port occupancy even when the opposite end lives on the other rack rail (front vs rear).
+      cables.forEach((c) => {
+        const elA = portEls.get(String(c.port_a_id));
+        const elB = portEls.get(String(c.port_b_id));
+        if (elA) {
+          elA.classList.add("port-cabled");
+          elA.style.setProperty("--cable-color", c.color || "#2f7cf6");
+          elA.dataset.cabledBy = String(c.id);
+        }
+        if (elB) {
+          elB.classList.add("port-cabled");
+          elB.style.setProperty("--cable-color", c.color || "#2f7cf6");
+          elB.dataset.cabledBy = String(c.id);
+        }
       });
 
       const ns = "http://www.w3.org/2000/svg";
@@ -394,30 +494,28 @@
         const cy1 = y1 + (y2 - y1) * 0.28;
         const cx2 = x2 + side * bow;
         const cy2 = y2 - (y2 - y1) * 0.28;
+        const fullD = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
 
         const casing = document.createElementNS(ns, "path");
-        casing.setAttribute("d", `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`);
+        casing.setAttribute("d", fullD);
         casing.setAttribute("stroke", "rgba(7, 9, 12, 0.72)");
         casing.setAttribute("stroke-width", "4");
         casing.setAttribute("fill", "none");
         casing.setAttribute("stroke-linecap", "round");
         casing.setAttribute("pointer-events", "none");
+        casing.dataset.cableCasingId = String(c.id);
         svg.appendChild(casing);
 
         const path = document.createElementNS(ns, "path");
-        path.setAttribute("d", `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`);
+        path.setAttribute("d", fullD);
         path.setAttribute("stroke", c.color || "#2f7cf6");
         path.setAttribute("stroke-width", "2.1");
         path.setAttribute("opacity", "0.88");
         path.setAttribute("class", "cable-path");
         path.dataset.cableId = String(c.id);
-
-        const title = document.createElementNS(ns, "title");
-        title.textContent = `${c.label || c.cable_type}: ${c.device_a}:${c.port_a} — ${c.device_b}:${c.port_b}`;
-        path.appendChild(title);
-
-        path.addEventListener("mouseenter", () => highlightCable(canvas, String(c.id), true));
-        path.addEventListener("mouseleave", () => highlightCable(canvas, String(c.id), false));
+        if (selectedCableId && String(c.id) === String(selectedCableId)) {
+          path.classList.add("cable-selected");
+        }
         svg.appendChild(path);
 
         for (const [cx, cy] of [[x1, y1], [x2, y2]]) {
@@ -432,24 +530,48 @@
           svg.appendChild(dot);
         }
 
-        elA.classList.add("port-cabled");
-        elA.style.setProperty("--cable-color", c.color || "#2f7cf6");
-        elB.classList.add("port-cabled");
-        elB.style.setProperty("--cable-color", c.color || "#2f7cf6");
+        // Wide invisible hit-target trimmed ~11px away from both port jacks so clicking ports is never blocked
+        // while clicking anywhere along the cable curve opens the Cable Inspector side menu.
+        if (!readOnly) {
+          const approxLen = Math.hypot(x2 - x1, y2 - y1) + bow * 1.4;
+          const trimT = Math.min(0.22, Math.max(0.05, 11 / Math.max(32, approxLen)));
+          const seg = trimCubicBezier([x1, y1], [cx1, cy1], [cx2, cy2], [x2, y2], trimT, 1 - trimT);
+          const hitD = `M ${seg[0][0]} ${seg[0][1]} C ${seg[1][0]} ${seg[1][1]}, ${seg[2][0]} ${seg[2][1]}, ${seg[3][0]} ${seg[3][1]}`;
+          const hit = document.createElementNS(ns, "path");
+          hit.setAttribute("d", hitD);
+          hit.setAttribute("class", "cable-hit");
+          hit.dataset.cableHitId = String(c.id);
+
+          const title = document.createElementNS(ns, "title");
+          title.textContent = `${c.label || c.cable_type}: ${c.device_a}:${c.port_a} — ${c.device_b}:${c.port_b} (click to edit or remove)`;
+          hit.appendChild(title);
+
+          hit.addEventListener("mouseenter", () => highlightCable(canvas, String(c.id), true));
+          hit.addEventListener("mouseleave", () => highlightCable(canvas, String(c.id), false));
+          hit.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (patchState.active && (patchState.portA || patchState.movingCable)) return;
+            openCableInspector(rackId, c.id, viewFace);
+          });
+          svg.appendChild(hit);
+        }
       });
     });
+
+    syncPatchPortStates();
   }
 
-  function drawRubberBandCable(canvas, portAEl, evt) {
+  function drawRubberBandCable(canvas, anchorEl, evt, overrideColor) {
     const svg = canvas.querySelector("[data-cable-svg]");
-    if (!svg) return;
+    if (!svg || !anchorEl) return;
     svg.style.display = "block";
     const sRect = svg.getBoundingClientRect();
     const localW = svg.clientWidth || sRect.width;
     const localH = svg.clientHeight || sRect.height;
     const scaleX = sRect.width / localW || 1;
     const scaleY = sRect.height / localH || 1;
-    const rA = portAEl.getBoundingClientRect();
+    const rA = anchorEl.getBoundingClientRect();
     const x1 = (rA.left - sRect.left + rA.width / 2) / scaleX;
     const y1 = (rA.top - sRect.top + rA.height / 2) / scaleY;
     const x2 = (evt.clientX - sRect.left) / scaleX;
@@ -463,7 +585,7 @@
       livePath.setAttribute("stroke-width", "2.6");
       svg.appendChild(livePath);
     }
-    const color = document.getElementById("patch-cable-color")?.value || "#2f7cf6";
+    const color = overrideColor || document.getElementById("patch-cable-color")?.value || "#2f7cf6";
     const midY = (y1 + y2) / 2;
     livePath.setAttribute("stroke", color);
     livePath.setAttribute("d", `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`);
@@ -492,17 +614,54 @@
     portA: null,
     portAEl: null,
     portALabel: "",
+    movingCable: null,
+    movingFromPortId: null,
+    movingFromLabel: "",
+    anchorPortId: null,
+    anchorEl: null,
+    anchorLabel: "",
     canvas: null,
   };
+
+  function syncPatchPortStates() {
+    const studio = document.getElementById("rack-studio");
+    const dragging = Boolean(patchState.active && (patchState.portA || patchState.movingCable));
+    if (studio) {
+      studio.classList.toggle("patch-mode-active", patchState.active);
+      studio.classList.toggle("patch-mode-dragging", dragging);
+    }
+    document.querySelectorAll("[data-cable-svg]").forEach((svg) => {
+      svg.classList.toggle("dragging-cable", dragging);
+    });
+    document.querySelectorAll("[data-port-id]").forEach((el) => {
+      const pid = el.dataset.portId;
+      const isOccupied = el.classList.contains("port-cabled");
+      const isGrabbedOrigin = Boolean(patchState.movingCable && pid === patchState.movingFromPortId);
+      const isBlocked = dragging && isOccupied && !isGrabbedOrigin;
+      el.classList.toggle("port-occupied-blocked", isBlocked);
+      el.classList.toggle("port-grabbed", isGrabbedOrigin);
+    });
+    document.querySelectorAll(".cable-path").forEach((p) => {
+      p.classList.toggle("cable-moving", Boolean(patchState.movingCable && p.dataset.cableId === String(patchState.movingCable.id)));
+    });
+  }
 
   function setPatchMode(on) {
     patchState.active = on;
     patchState.portA = null;
     patchState.portAEl = null;
     patchState.portALabel = "";
+    patchState.movingCable = null;
+    patchState.movingFromPortId = null;
+    patchState.movingFromLabel = "";
+    patchState.anchorPortId = null;
+    patchState.anchorEl = null;
+    patchState.anchorLabel = "";
     patchState.canvas = null;
     clearRubberBand();
-    document.querySelectorAll(".port-selected").forEach((el) => el.classList.remove("port-selected"));
+    document.querySelectorAll(".port-selected, .port-grabbed").forEach((el) => {
+      el.classList.remove("port-selected", "port-grabbed");
+    });
 
     const btn = document.querySelector("[data-toggle-patch-mode]");
     if (btn) {
@@ -514,8 +673,9 @@
     if (bar) bar.hidden = !on;
     const status = document.getElementById("patch-mode-status");
     if (status) {
-      status.textContent = on ? "Select starting port" : "";
+      status.textContent = on ? "Select a free port to patch, or click a cabled port to move its end" : "";
     }
+    syncPatchPortStates();
   }
 
   function refreshRackElevations(rackId) {
@@ -543,6 +703,7 @@
         const childCard = e.target.closest("[data-child-device-id]");
         if (childCard && !patchState.active) {
           lastChildClickTs = performance.now();
+          clearSelectedCable();
           document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
             el.classList.remove("port-selected", "device-selected");
           });
@@ -560,18 +721,104 @@
         const rackId = canvas?.dataset.rackId;
         if (!rackId) return;
 
-        if (!patchState.portA) {
+        const existingOnPort = findCableOnPort(canvas, pid);
+        const status = document.getElementById("patch-mode-status");
+
+        // --- Branch 1: Idle in Patch Mode (nothing grabbed yet) ---
+        if (!patchState.portA && !patchState.movingCable) {
+          // Clicking an already-cabled port grabs that cable end so it can be moved to a free port!
+          if (existingOnPort) {
+            const c = existingOnPort.cable;
+            const anchorEl =
+              canvas.querySelector(`[data-port-id="${existingOnPort.otherPortId}"]`) ||
+              document.querySelector(`[data-port-id="${existingOnPort.otherPortId}"]`);
+            patchState.movingCable = c;
+            patchState.movingFromPortId = pid;
+            patchState.movingFromLabel = label;
+            patchState.anchorPortId = existingOnPort.otherPortId;
+            patchState.anchorEl = anchorEl || portBtn;
+            patchState.anchorLabel = existingOnPort.otherLabel;
+            patchState.canvas = anchorEl?.closest("[data-rack-canvas]") || canvas;
+            if (anchorEl) anchorEl.classList.add("port-selected");
+            if (status) {
+              status.textContent = `Moving cable end from ${label} (anchored at ${existingOnPort.otherLabel}) — click a free port, or click ${label} to cancel`;
+            }
+            syncPatchPortStates();
+            if (lastPointerEvt && patchState.anchorEl) {
+              drawRubberBandCable(patchState.canvas, patchState.anchorEl, lastPointerEvt, c.color);
+            }
+            return;
+          }
+
+          // Clicking a free port starts patching a brand-new cable.
           patchState.portA = pid;
           patchState.portAEl = portBtn;
           patchState.portALabel = label;
           patchState.canvas = canvas;
           portBtn.classList.add("port-selected");
-          const status = document.getElementById("patch-mode-status");
           if (status) status.textContent = `${label} selected — click destination port`;
+          syncPatchPortStates();
           return;
         }
+
+        // --- Branch 2: Moving a grabbed cable end ---
+        if (patchState.movingCable) {
+          // Clicking the original socket drops the end back where it came from.
+          if (pid === patchState.movingFromPortId) {
+            showToast(`Kept cable on ${label}`, false);
+            setPatchMode(true);
+            return;
+          }
+          // Cannot connect a cable to its own other end.
+          if (pid === patchState.anchorPortId) {
+            showToast("Cannot connect a port to itself — click a different free port", true);
+            return;
+          }
+          // Block plugging into any port that already has a cable!
+          if (existingOnPort) {
+            showToast(`${label} already has a cable — click a free port`, true);
+            return;
+          }
+
+          const cable = patchState.movingCable;
+          const fromPortId = patchState.movingFromPortId;
+          const newLabel =
+            String(cable.port_a_id) === String(fromPortId)
+              ? `${label} to ${patchState.anchorLabel}`
+              : `${patchState.anchorLabel} to ${label}`;
+          const body = new URLSearchParams({
+            from_port_id: fromPortId,
+            to_port_id: pid,
+            label: newLabel,
+          });
+
+          fetch(`/racks/${rackId}/cables/${cable.id}/update`, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body,
+          })
+            .then(async (res) => {
+              if (!res.ok) throw new Error((await res.text()) || "Could not move cable end");
+              showToast(`Moved cable end to ${label}`, false);
+              const movedId = String(cable.id);
+              setPatchMode(true);
+              refreshRackElevations(rackId);
+              if (document.querySelector(`[data-cable-inspector="${movedId}"]`)) {
+                openCableInspector(rackId, movedId);
+              }
+            })
+            .catch((err) => showToast(err.message, true));
+          return;
+        }
+
+        // --- Branch 3: Completing a new cable from patchState.portA ---
         if (patchState.portA === pid) {
           setPatchMode(true);
+          return;
+        }
+        // Block connecting a second cable onto an already-occupied port!
+        if (existingOnPort) {
+          showToast(`${label} already has a cable — click a free port`, true);
           return;
         }
 
@@ -603,6 +850,7 @@
 
       // Normal inspection click: mark selected port and block bubbling device-level HTMX trigger.
       lastPortClickTs = performance.now();
+      clearSelectedCable();
       document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
         el.classList.remove("port-selected", "device-selected");
       });
@@ -646,6 +894,27 @@
       return;
     }
 
+    const editColorSwatch = e.target.closest("[data-cable-edit-color]");
+    if (editColorSwatch) {
+      const colInput = document.getElementById("cable-edit-color-input");
+      if (colInput) colInput.value = editColorSwatch.dataset.cableEditColor;
+      document.querySelectorAll("[data-cable-edit-color]").forEach((s) => {
+        s.classList.toggle("ring-2", s === editColorSwatch);
+        s.classList.toggle("ring-white", s === editColorSwatch);
+      });
+      return;
+    }
+
+    const openCableBtn = e.target.closest("[data-open-cable-id]");
+    if (openCableBtn) {
+      selectedCableId = openCableBtn.dataset.openCableId;
+      document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
+        el.classList.remove("port-selected", "device-selected");
+      });
+      applySelectedCableHighlight();
+      return;
+    }
+
     const zoomBtn = e.target.closest("[data-rack-zoom]");
     if (zoomBtn) {
       applyZoom(zoomBtn.dataset.rackZoom);
@@ -671,6 +940,7 @@
 
     const devUnit = e.target.closest(".rack-device-unit");
     if (devUnit && !e.target.closest("[data-port-id]") && !e.target.closest("[data-child-device-id]") && !patchState.active) {
+      clearSelectedCable();
       document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
         el.classList.remove("port-selected", "device-selected");
       });
@@ -725,6 +995,13 @@
   document.addEventListener("input", (e) => {
     if (e.target.id === "palette-search") {
       filterHardwarePalette();
+    } else if (e.target.id === "cable-edit-color-input") {
+      const val = (e.target.value || "").toLowerCase();
+      document.querySelectorAll("[data-cable-edit-color]").forEach((s) => {
+        const match = (s.dataset.cableEditColor || "").toLowerCase() === val;
+        s.classList.toggle("ring-2", match);
+        s.classList.toggle("ring-white", match);
+      });
     }
   });
 
@@ -1087,7 +1364,13 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeConfirmModal();
-      if (patchState.active) setPatchMode(false);
+      if (patchState.active && (patchState.portA || patchState.movingCable)) {
+        setPatchMode(true);
+      } else if (patchState.active) {
+        setPatchMode(false);
+      } else {
+        clearSelectedCable();
+      }
       hidePortCard();
       return;
     }

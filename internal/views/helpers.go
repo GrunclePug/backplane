@@ -186,6 +186,16 @@ type PortInspectorData struct {
 	CanToggleAdmin bool
 }
 
+// CableInspectorData holds details for editing or removing a clicked patch cable.
+type CableInspectorData struct {
+	Rack          store.Rack
+	Cable         store.Cable
+	Devices       []store.Device
+	PortsByDev    map[int64][]store.DevicePort
+	OccupiedPorts map[int64]int64 // portID -> cableID
+	ViewFace      string
+}
+
 // MountedDeviceRef describes where a discovered live device is already mounted.
 type MountedDeviceRef struct {
 	RackID     int64

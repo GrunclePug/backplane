@@ -651,3 +651,104 @@ func TestRackMonitorsShelvesAndHostedDevices(t *testing.T) {
 		t.Fatalf("expected mini-pc detached to valid U slot, got hosted=%v U%d", miniDetached.IsHosted(), miniDetached.UPosition)
 	}
 }
+
+func TestUpdateCableAndPortOccupancy(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	sites, _ := st.ListSites(ctx)
+	rk, err := st.CreateRack(ctx, Rack{
+		SiteID: sites[0].ID, Name: "Cable Rack", Location: "Lab", UHeight: 12, DepthMM: 900,
+	})
+	if err != nil {
+		t.Fatalf("create rack: %v", err)
+	}
+
+	sw, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, Name: "sw-01", Category: "switch", UPosition: 12, UHeight: 1, Face: "front",
+	}, []TemplatePort{
+		{Idx: 1, Name: "Port 1", Kind: "rj45"},
+		{Idx: 2, Name: "Port 2", Kind: "rj45"},
+		{Idx: 3, Name: "Port 3", Kind: "rj45"},
+		{Idx: 4, Name: "Port 4", Kind: "rj45"},
+	})
+	if err != nil {
+		t.Fatalf("create switch: %v", err)
+	}
+	ports, _ := st.ListDevicePorts(ctx, sw.ID)
+
+	// Create cable 1 (Port 1 <-> Port 2) and cable 2 (Port 3 <-> Port 4).
+	c1ID, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: ports[0].ID, PortBID: ports[1].ID,
+		CableType: "cat6", Color: "#2f7cf6", LengthM: 0.5, Label: "Uplink A",
+	})
+	if err != nil {
+		t.Fatalf("create cable 1: %v", err)
+	}
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: ports[2].ID, PortBID: ports[3].ID,
+		CableType: "dac", Color: "#14b8a6", LengthM: 1.0, Label: "Uplink B",
+	}); err != nil {
+		t.Fatalf("create cable 2: %v", err)
+	}
+
+	// Connecting a second cable to an occupied port must fail with ErrPortOccupied.
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: ports[0].ID, PortBID: ports[2].ID,
+	}); !errors.Is(err, ErrPortOccupied) {
+		t.Fatalf("expected ErrPortOccupied on duplicate port cable, got %v", err)
+	}
+
+	// Edit cable 1 metadata in place (keeping Port 1 <-> Port 2).
+	c1, err := st.GetCableInRack(ctx, rk.ID, c1ID)
+	if err != nil {
+		t.Fatalf("get cable 1: %v", err)
+	}
+	c1.CableType = "cat6a"
+	c1.Color = "#22c55e"
+	c1.LengthM = 1.5
+	c1.Label = "Core Trunk"
+	c1.Notes = "VLAN 10"
+	if err := st.UpdateCable(ctx, c1); err != nil {
+		t.Fatalf("update cable 1 metadata: %v", err)
+	}
+	c1After, err := st.GetCableInRack(ctx, rk.ID, c1ID)
+	if err != nil {
+		t.Fatalf("re-read cable 1: %v", err)
+	}
+	if c1After.CableType != "cat6a" || c1After.Color != "#22c55e" || c1After.LengthM != 1.5 || c1After.Label != "Core Trunk" || c1After.Notes != "VLAN 10" {
+		t.Fatalf("unexpected updated cable: %+v", c1After)
+	}
+
+	// Moving cable 1's end onto Port 3 (occupied by cable 2) must fail with ErrPortOccupied.
+	c1Bad := c1After
+	c1Bad.PortBID = ports[2].ID
+	if err := st.UpdateCable(ctx, c1Bad); !errors.Is(err, ErrPortOccupied) {
+		t.Fatalf("expected ErrPortOccupied moving cable onto occupied port, got %v", err)
+	}
+
+	// Moving cable 1's end onto a newly freed port (after adding a 5th port on a second device) succeeds.
+	srv, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, Name: "srv-01", Category: "server", UPosition: 10, UHeight: 1, Face: "front",
+	}, []TemplatePort{{Idx: 1, Name: "NIC 1", Kind: "rj45"}})
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+	srvPorts, _ := st.ListDevicePorts(ctx, srv.ID)
+	c1Move := c1After
+	c1Move.PortBID = srvPorts[0].ID
+	if err := st.UpdateCable(ctx, c1Move); err != nil {
+		t.Fatalf("move cable 1 end to srv NIC 1: %v", err)
+	}
+	c1Moved, _ := st.GetCableInRack(ctx, rk.ID, c1ID)
+	if c1Moved.PortAID != ports[0].ID || c1Moved.PortBID != srvPorts[0].ID || c1Moved.DeviceBName != "srv-01" {
+		t.Fatalf("unexpected moved cable endpoints: %+v", c1Moved)
+	}
+
+	// Moving onto itself must be rejected.
+	c1Self := c1Moved
+	c1Self.PortBID = c1Self.PortAID
+	if err := st.UpdateCable(ctx, c1Self); err == nil {
+		t.Fatal("expected error connecting port to itself")
+	}
+}

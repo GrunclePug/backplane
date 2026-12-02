@@ -329,6 +329,62 @@ async function main() {
     await cdp.eval(`document.querySelector("[data-cancel-patch]")?.click()`);
     console.log(`PASS: Patch Mode created cable (${cablesBefore} -> ${cablesBefore + 1} SVG paths)`);
 
+    // 4b. Test occupied-port blocking, grabbing & moving a cable end in Patch Mode, and clicking a cable to edit/remove it!
+    await waitForCondition(cdp, `!document.querySelector(".htmx-settling")`, "HTMX swap settled after patch");
+    const blockCheck = await cdp.eval(`(() => {
+      document.querySelector("[data-toggle-patch-mode]").click();
+      const freePort = document.querySelector("[data-port-id]:not(.port-cabled)");
+      const cabledPort = document.querySelector("[data-port-id].port-cabled");
+      if (!freePort || !cabledPort) throw new Error("missing free or cabled port");
+      freePort.click();
+      const blockedClass = cabledPort.classList.contains("port-occupied-blocked");
+      cabledPort.click();
+      const toast = document.getElementById("bp-toast")?.textContent || "";
+      const stillSelected = freePort.classList.contains("port-selected");
+      freePort.click(); // cancel free-port grab
+      return { blockedClass, toast, stillSelected };
+    })()`);
+    if (!blockCheck.blockedClass || !blockCheck.toast.includes("already has a cable") || !blockCheck.stillSelected) {
+      throw new Error(`Expected occupied port blocked client-side, got ${JSON.stringify(blockCheck)}`);
+    }
+
+    // Grab an occupied port's cable end and move it to a free port!
+    const moveSetup = await cdp.eval(`(() => {
+      const cabledPort = document.querySelector("[data-port-id].port-cabled");
+      const freePort = document.querySelector("[data-port-id]:not(.port-cabled)");
+      const fromId = cabledPort.dataset.portId;
+      const toId = freePort.dataset.portId;
+      const cableId = cabledPort.dataset.cabledBy;
+      cabledPort.click();
+      const grabbed = cabledPort.classList.contains("port-grabbed");
+      const movingStatus = document.getElementById("patch-mode-status")?.textContent || "";
+      freePort.click();
+      return { fromId, toId, cableId, grabbed, movingStatus };
+    })()`);
+    if (!moveSetup.grabbed || !moveSetup.movingStatus.includes("Moving cable end")) {
+      throw new Error(`Expected clicking cabled port in Patch Mode to grab end, got ${JSON.stringify(moveSetup)}`);
+    }
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-port-id="${moveSetup.toId}"]')?.classList.contains("port-cabled") && !document.querySelector('[data-port-id="${moveSetup.fromId}"]')?.classList.contains("port-cabled")`,
+      "moved cable end reflected on destination port"
+    );
+    await cdp.eval(`document.querySelector("[data-cancel-patch]")?.click()`);
+    console.log("PASS: Patch Mode blocked duplicate port connection and moved grabbed cable end to free port");
+
+    // Click the moved cable's SVG hit target to open the Cable Inspector side menu!
+    await cdp.eval(`(() => {
+      const hit = document.querySelector('.cable-hit[data-cable-hit-id="${moveSetup.cableId}"]') || document.querySelector(".cable-hit");
+      if (!hit) throw new Error("missing SVG cable hit target");
+      hit.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    })()`);
+    await waitForCondition(
+      cdp,
+      `document.getElementById("inspector-panel")?.textContent?.includes("Save cable") && document.getElementById("inspector-panel")?.textContent?.includes("Remove patch cable")`,
+      "cable inspector side menu opened on cable click"
+    );
+    console.log("PASS: Clicking SVG cable opened Cable Inspector side menu (edit & remove)");
+
     // 5. Test single Confirm Modal on HTMX PoE power-cycle form (verifying P01 double-modal fix!)
     await waitForCondition(cdp, `!document.querySelector(".htmx-settling")`, "HTMX swap settled");
     await cdp.eval(`(() => {
