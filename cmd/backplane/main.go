@@ -28,12 +28,14 @@ func main() {
 	var (
 		envFile     string
 		showVersion bool
+		healthcheck bool
 		demoFlag    bool
 		addrFlag    string
 		dbFlag      string
 	)
 	flag.StringVar(&envFile, "env", ".env", "path to optional .env file")
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
+	flag.BoolVar(&healthcheck, "healthcheck", false, "probe the running instance /healthz endpoint and exit 0 if healthy")
 	flag.BoolVar(&demoFlag, "demo", false, "seed sample demo rack, simulator, and IPAM data on an empty database")
 	flag.StringVar(&addrFlag, "addr", "", "override listen address (e.g. :8080)")
 	flag.StringVar(&dbFlag, "db", "", "override SQLite database path")
@@ -41,6 +43,13 @@ func main() {
 
 	if showVersion {
 		fmt.Println(Version)
+		return
+	}
+	if healthcheck {
+		if err := runHealthcheck(envFile, addrFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "backplane: unhealthy: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -155,4 +164,29 @@ func main() {
 		logger.Error("http shutdown", "err", err)
 	}
 	wg.Wait()
+}
+
+func runHealthcheck(envFile, addrOverride string) error {
+	addr := addrOverride
+	if addr == "" {
+		if cfg, err := config.Load(envFile); err == nil {
+			addr = cfg.Addr
+		} else {
+			addr = os.Getenv("BACKPLANE_ADDR")
+		}
+	}
+	u, err := config.HealthURL(addr)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(u)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s returned %s", u, resp.Status)
+	}
+	return nil
 }

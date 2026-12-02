@@ -39,6 +39,18 @@ make build
 sudo make install    # optional, installs to /usr/local/bin
 ```
 
+### Docker Compose
+
+```sh
+git clone https://github.com/grunclepug/backplane.git
+cd backplane
+mkdir -p data
+cp .env.example .env  # set BACKPLANE_ADDR=:8080 (or another free port)
+docker compose up -d --build
+```
+
+`docker-compose.yml` defaults to `network_mode: host` so Wake-on-LAN broadcasts reach the LAN directly, bundles `iputils-ping` for ICMP probes, and runs `/backplane -healthcheck` against `/healthz`.
+
 ## Usage
 
 Copy `.env.example` to `.env`, adjust settings as needed, and run:
@@ -79,6 +91,7 @@ Settings are read from environment variables, loaded from `-env` (default `.env`
 | `BACKPLANE_BACKUP_INTERVAL` | | `24h` | Scheduled SQLite snapshot interval (`0` disables; minimum `5m`) |
 | `BACKPLANE_BACKUP_KEEP` | | `7` | Number of local SQLite snapshots retained after pruning (`1`–`365`) |
 | | `-env` | `.env` | Path to optional `.env` file |
+| | `-healthcheck` | | Probe the running instance's `/healthz` endpoint and exit `0` if healthy |
 | | `-version` | | Print version and exit |
 
 ## Integrations

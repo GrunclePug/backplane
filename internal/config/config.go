@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -86,6 +87,29 @@ func Load(envFile string) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// HealthURL converts a configured listen address (e.g. ":8080", "0.0.0.0:10003",
+// "[::]:8080", "127.0.0.1:8080") into a loopback HTTP /healthz URL.
+func HealthURL(addr string) (string, error) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		addr = ":8080"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("invalid listen address %q: %w", addr, err)
+	}
+	if port == "" {
+		return "", fmt.Errorf("listen address %q missing port", addr)
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/healthz", nil
 }
 
 // ResolvedBackupDir returns the directory used for local SQLite snapshots.

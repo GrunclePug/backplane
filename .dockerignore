@@ -1,0 +1,11 @@
+.git
+.env
+bin/
+data/
+tools/
+*.db
+*.db-wal
+*.db-shm
+assets/app.css
+internal/views/*_templ.go
+scripts/

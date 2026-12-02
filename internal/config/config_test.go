@@ -61,3 +61,24 @@ func TestBackupConfigDefaultsAndBounds(t *testing.T) {
 		t.Fatal("expected error for BACKPLANE_BACKUP_KEEP=0")
 	}
 }
+
+func TestHealthURL(t *testing.T) {
+	cases := map[string]string{
+		"":                "http://127.0.0.1:8080/healthz",
+		":8080":           "http://127.0.0.1:8080/healthz",
+		"0.0.0.0:10003":   "http://127.0.0.1:10003/healthz",
+		"127.0.0.1:9090":  "http://127.0.0.1:9090/healthz",
+		"[::]:10003":      "http://[::1]:10003/healthz",
+		"[::1]:8080":      "http://[::1]:8080/healthz",
+		"192.0.2.10:8080": "http://192.0.2.10:8080/healthz",
+	}
+	for in, want := range cases {
+		got, err := HealthURL(in)
+		if err != nil || got != want {
+			t.Fatalf("HealthURL(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+	if _, err := HealthURL("not-a-host-port"); err == nil {
+		t.Fatal("expected error for invalid listen address")
+	}
+}

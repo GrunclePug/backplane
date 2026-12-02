@@ -1,0 +1,24 @@
+services:
+  backplane:
+    build: .
+    restart: unless-stopped
+    stop_grace_period: 15s
+    # Host networking lets Wake-on-LAN UDP broadcasts reach the LAN directly.
+    # For bridge networking (e.g. non-Linux Docker Desktop), replace network_mode with:
+    #   ports:
+    #     - "${PORT:-8080}:8080"
+    network_mode: host
+    user: "${PUID:-1000}:${PGID:-1000}"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      BACKPLANE_DB_PATH: "${BACKPLANE_DB_PATH:-/data/backplane.db}"
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "/backplane", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
