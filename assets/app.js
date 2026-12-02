@@ -222,6 +222,23 @@
     return /^#[0-9a-fA-F]{3,8}$/.test(String(col || "").trim()) ? String(col).trim() : "#2f7cf6";
   }
 
+  function isDarkCableColor(col) {
+    let hex = safeCableColor(col).slice(1);
+    if (hex.length === 3 || hex.length === 4) {
+      hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+    }
+    if (hex.length < 6) return false;
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b < 46;
+  }
+
+  function cableAccentColor(col) {
+    const c = safeCableColor(col);
+    return isDarkCableColor(c) ? "#94a3b8" : c;
+  }
+
   function renderPortCardHTML(info, trace) {
     const hasLive = Boolean(info.live || info.up || info.admin_disabled || info.speed > 0);
     let stateColor = "text-mute";
@@ -313,7 +330,7 @@
             `<div class="flex items-center justify-between gap-2 text-[11px]">
                <div class="flex items-center gap-1.5 min-w-0">
                  ${prefix}
-                 <span class="inline-block h-2 w-2 rounded-full shrink-0" style="background:${dotColor}"></span>
+                 <span class="inline-block h-2 w-2 rounded-full shrink-0 border border-white/25" style="background:${dotColor}"></span>
                  <span class="text-ink truncate">${escapeHTML(hop.device)} · ${escapeHTML(hop.port)}</span>
                </div>
                <span class="font-mono text-[10px] text-mute shrink-0">${escapeHTML(typeText)}</span>
@@ -716,6 +733,8 @@
 
     const ns = "http://www.w3.org/2000/svg";
     const color = safeCableColor(cable.color);
+    const dark = isDarkCableColor(color);
+    const accent = cableAccentColor(color);
     const dy = Math.abs(pB.y - pA.y);
     const midXRaw = (pA.x + pB.x) / 2;
     const side = midXRaw > localW * 0.55 ? -1 : 1;
@@ -733,6 +752,9 @@
     const casing = document.createElementNS(ns, "path");
     casing.setAttribute("d", d);
     casing.setAttribute("class", "cable-ghost-casing");
+    if (dark) {
+      casing.setAttribute("stroke", "rgba(203, 213, 225, 0.72)");
+    }
     g.appendChild(casing);
 
     const path = document.createElementNS(ns, "path");
@@ -748,12 +770,12 @@
       if (pt.isPort) {
         dot.setAttribute("r", "3.2");
         dot.setAttribute("fill", color);
-        dot.setAttribute("stroke", "#0b0d10");
+        dot.setAttribute("stroke", dark ? "#cbd5e1" : "#0b0d10");
         dot.setAttribute("stroke-width", "1.2");
       } else {
         dot.setAttribute("r", "4.2");
         dot.setAttribute("fill", "#0b0e14");
-        dot.setAttribute("stroke", color);
+        dot.setAttribute("stroke", accent);
         dot.setAttribute("stroke-width", "2");
       }
       g.appendChild(dot);
@@ -774,7 +796,7 @@
     pill.setAttribute("height", "15");
     pill.setAttribute("rx", "3");
     pill.setAttribute("fill", "#0b0e14");
-    pill.setAttribute("stroke", color);
+    pill.setAttribute("stroke", accent);
     pill.setAttribute("stroke-width", "1.2");
     g.appendChild(pill);
 
@@ -843,21 +865,23 @@
 
     // 3. Highlight connected devices across the rack's visible canvas(es).
     trace.connectedDevices.forEach((color, devId) => {
+      const accent = cableAccentColor(color);
       canvases.forEach((canvas) => {
         canvas.querySelectorAll(`[data-device-id="${devId}"]`).forEach((devEl) => {
           devEl.classList.add("device-trace-highlight");
-          devEl.style.setProperty("--trace-color", color);
+          devEl.style.setProperty("--trace-color", accent);
         });
       });
     });
 
     // 4. Highlight remote (and opposite-face passthrough) ports across visible canvas(es).
     trace.portHighlights.forEach(({ portId, side, color }) => {
+      const accent = cableAccentColor(color);
       canvases.forEach((canvas) => {
         canvas.querySelectorAll(`[data-port-id="${portId}"][data-port-side="${side}"]`).forEach((pEl) => {
           if (pEl === portEl) return;
           pEl.classList.add("port-trace-highlight");
-          pEl.style.setProperty("--trace-color", color);
+          pEl.style.setProperty("--trace-color", accent);
         });
       });
     });
@@ -905,7 +929,7 @@
       cables.forEach((c) => {
         const sideA = c.port_a_side || "front";
         const sideB = c.port_b_side || "front";
-        const color = safeCableColor(c.color);
+        const color = cableAccentColor(c.color);
         const pElA = portEls.get(String(c.port_a_id));
         const pElB = portEls.get(String(c.port_b_id));
         if (pElA) {
@@ -962,10 +986,11 @@
         const cy2 = y2 - (y2 - y1) * 0.28;
         const fullD = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
         const color = safeCableColor(c.color);
+        const dark = isDarkCableColor(color);
 
         const casing = document.createElementNS(ns, "path");
         casing.setAttribute("d", fullD);
-        casing.setAttribute("stroke", "rgba(7, 9, 12, 0.72)");
+        casing.setAttribute("stroke", dark ? "rgba(203, 213, 225, 0.58)" : "rgba(7, 9, 12, 0.72)");
         casing.setAttribute("stroke-width", "4");
         casing.setAttribute("class", "cable-casing");
         casing.dataset.cableId = String(c.id);
@@ -976,7 +1001,7 @@
         path.setAttribute("d", fullD);
         path.setAttribute("stroke", color);
         path.setAttribute("stroke-width", "2.1");
-        path.setAttribute("opacity", "0.88");
+        path.setAttribute("opacity", dark ? "0.96" : "0.88");
         path.setAttribute("class", "cable-path");
         path.dataset.cableId = String(c.id);
         if (selectedCableId && String(c.id) === String(selectedCableId)) {
@@ -990,7 +1015,7 @@
           dot.setAttribute("cy", String(cy));
           dot.setAttribute("r", "2.6");
           dot.setAttribute("fill", color);
-          dot.setAttribute("stroke", "#0b0d10");
+          dot.setAttribute("stroke", dark ? "#cbd5e1" : "#0b0d10");
           dot.setAttribute("stroke-width", "1");
           dot.setAttribute("class", "cable-dot");
           dot.dataset.cableId = String(c.id);
@@ -1053,7 +1078,7 @@
     }
     const color = overrideColor || document.getElementById("patch-cable-color")?.value || "#2f7cf6";
     const midY = (y1 + y2) / 2;
-    livePath.setAttribute("stroke", color);
+    livePath.setAttribute("stroke", cableAccentColor(color));
     livePath.setAttribute("d", `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`);
   }
 
@@ -1086,7 +1111,7 @@
       drawGhostTraceCable(canvas, cable, 0);
     }
 
-    const color = safeCableColor(cable.color);
+    const color = cableAccentColor(cable.color);
     const sideA = cable.port_a_side || "front";
     const sideB = cable.port_b_side || "front";
     canvases.forEach((cv) => {

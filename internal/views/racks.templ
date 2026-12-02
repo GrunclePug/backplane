@@ -304,7 +304,7 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 					</select>
 					<input type="hidden" id="patch-cable-color" value="#2f7cf6"/>
 					<div class="flex items-center gap-1.5" role="radiogroup" aria-label="Cable color">
-						for i, col := range []string{"#2f7cf6", "#14b8a6", "#a855f7", "#22c55e", "#f59e0b", "#ef4444", "#94a3b8"} {
+						for i, col := range cableColorSwatches() {
 							<button
 								type="button"
 								data-patch-color={ col }
@@ -426,7 +426,7 @@ templ RackCableManifest(data RackViewData) {
 						class="flex-1 flex items-center gap-1.5 min-w-0 text-left cursor-pointer"
 						title={ fmt.Sprintf("Click to edit: %s:%s (%s) — %s:%s (%s)", c.DeviceAName, c.PortAName, c.PortASide, c.DeviceBName, c.PortBName, c.PortBSide) }
 					>
-						<span class="h-2 w-2 shrink-0 rounded-full" style={ fmt.Sprintf("background:%s", c.Color) }></span>
+						<span class="h-2 w-2 shrink-0 rounded-full border border-white/25" style={ fmt.Sprintf("background:%s", c.Color) }></span>
 						if c.PortASide == "rear" && c.PortBSide == "rear" {
 							<span class="rounded border border-line-strong bg-panel px-1 text-[9px] text-amber-300/90 shrink-0" title="Rear elevation cable">R</span>
 						} else if c.PortASide != c.PortBSide {
@@ -2753,7 +2753,7 @@ templ PortCableCard(rackID int64, c store.Cable, viewFace string) {
 	<div class="space-y-2">
 		<div class="flex items-center justify-between gap-2">
 			<div class="flex items-center gap-2 font-mono text-ink min-w-0">
-				<span class="h-2.5 w-2.5 rounded-full shrink-0" style={ fmt.Sprintf("background:%s", c.Color) }></span>
+				<span class="h-2.5 w-2.5 rounded-full shrink-0 border border-white/25" style={ fmt.Sprintf("background:%s", c.Color) }></span>
 				<span class="truncate">{ c.DeviceAName }:{ c.PortAName } — { c.DeviceBName }:{ c.PortBName }</span>
 			</div>
 			<span class="font-mono text-[10px] text-mute shrink-0">{ FormatCableType(c.CableType) } · { fmt.Sprintf("%.1fm", c.LengthM) }</span>
@@ -2898,7 +2898,7 @@ templ CableInspectorFragment(data CableInspectorData) {
 				<label class="block text-[11px] text-mute mb-1.5">Color</label>
 				<div class="flex items-center justify-between gap-2">
 					<div class="flex items-center gap-1.5">
-						for _, col := range []string{"#2f7cf6", "#14b8a6", "#a855f7", "#22c55e", "#f59e0b", "#ef4444", "#94a3b8"} {
+						for _, col := range cableColorSwatches() {
 							<button
 								type="button"
 								data-cable-edit-color={ col }
@@ -2976,11 +2976,15 @@ func defaultMountFace(face string) string {
 	return "front"
 }
 
+func cableColorSwatches() []string {
+	return []string{"#2f7cf6", "#14b8a6", "#a855f7", "#22c55e", "#f59e0b", "#ef4444", "#94a3b8", "#111418"}
+}
+
 func patchColorSwatchClass(selected bool) string {
 	if selected {
-		return "h-4 w-4 rounded-full cursor-pointer ring-2 ring-white"
+		return "h-4 w-4 rounded-full cursor-pointer border border-white/30 ring-2 ring-white"
 	}
-	return "h-4 w-4 rounded-full cursor-pointer hover:scale-110 transition-transform"
+	return "h-4 w-4 rounded-full cursor-pointer border border-white/30 hover:scale-110 transition-transform"
 }
 
 func paletteSwatchClass(style string) string {
