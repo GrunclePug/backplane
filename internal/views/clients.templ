@@ -24,7 +24,7 @@ templ ClientsPage(meta PageMeta, data ClientsViewData) {
 		</div>
 		<!-- Filter & Search Bar -->
 		<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-			<div class="inline-flex rounded border border-line bg-panel p-0.5 text-xs">
+			<div class="bp-segmented text-xs">
 				<a href={ templ.SafeURL(clientsFilterURL("all", data.Query)) } class={ faceToggleClass(data.FilterType == "all") }>All ({ strconv.Itoa(data.TotalCount) })</a>
 				<a href={ templ.SafeURL(clientsFilterURL("wired", data.Query)) } class={ faceToggleClass(data.FilterType == "wired") }>Wired ({ strconv.Itoa(data.WiredCount) })</a>
 				<a href={ templ.SafeURL(clientsFilterURL("wireless", data.Query)) } class={ faceToggleClass(data.FilterType == "wireless") }>Wireless ({ strconv.Itoa(data.WirelessCount) })</a>
@@ -37,12 +37,12 @@ templ ClientsPage(meta PageMeta, data ClientsViewData) {
 					name="q"
 					value={ data.Query }
 					placeholder="Search name, IP, MAC, SSID, VLAN..."
-					class="w-64 rounded border border-line bg-well px-3 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
+					class="w-64 rounded-md border border-line bg-well px-3 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
 				/>
-				<button type="submit" class="rounded border border-line-strong bg-raised px-3 py-1.5 text-xs text-ink hover:border-accent cursor-pointer">Filter</button>
+				<button type="submit" class="rounded-md border border-line-strong bg-raised px-3 py-1.5 text-xs text-ink hover:border-accent cursor-pointer">Filter</button>
 			</form>
 		</div>
-		<div class="rounded-md border border-line bg-panel overflow-hidden">
+		<div class="rounded-lg border border-line bg-panel overflow-hidden">
 			if len(data.Rows) == 0 {
 				<div class="p-8 text-center text-xs text-mute">
 					No clients match the current filter. Connect a network integration (such as UniFi Network) under <a href="/integrations" class="text-accent hover:underline">Integrations</a> to populate live clients.

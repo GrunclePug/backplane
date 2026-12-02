@@ -560,10 +560,12 @@ func (s *Server) resolveWidget(ctx context.Context, w store.DashboardWidget) vie
 			return out
 		}
 		ports, _ := s.store.ListDevicePorts(ctx, dev.ID)
-		live := s.ints.Live().LoadRackLiveState([]store.Device{dev}, nil)
 		out.PortDevice = &dev
 		out.PortList = ports
-		out.LivePorts = live.Ports[dev.ID]
+		if !s.isRackBlueprint(ctx, dev.RackID) {
+			live := s.ints.Live().LoadRackLiveState([]store.Device{dev}, nil)
+			out.LivePorts = live.Ports[dev.ID]
+		}
 
 	case "metric_tile":
 		out.Metric = s.evaluateMetric(ctx, cfg)
@@ -571,6 +573,9 @@ func (s *Server) resolveWidget(ctx context.Context, w store.DashboardWidget) vie
 	case "probe_group":
 		probes, _ := s.store.ListProbes(ctx)
 		for _, p := range probes {
+			if p.BlueprintRack {
+				continue
+			}
 			if cfg.Group != "" && !strings.EqualFold(p.GroupName, cfg.Group) {
 				continue
 			}
@@ -603,8 +608,12 @@ func (s *Server) resolveWidget(ctx context.Context, w store.DashboardWidget) vie
 	case "power_outlets":
 		if cfg.DeviceID > 0 {
 			if dev, err := s.store.GetDevice(ctx, cfg.DeviceID); err == nil && dev.IntegrationID != nil && dev.ExternalID != "" {
-				out.OutletDevName = dev.Name
-				out.Outlets = s.ints.Live().ListOutletsForDevice(*dev.IntegrationID, dev.ExternalID)
+				if s.isRackBlueprint(ctx, dev.RackID) {
+					out.ErrorMsg = "Selected device is in a Blueprint rack (live controls disabled)"
+				} else {
+					out.OutletDevName = dev.Name
+					out.Outlets = s.ints.Live().ListOutletsForDevice(*dev.IntegrationID, dev.ExternalID)
+				}
 			} else {
 				out.ErrorMsg = "Selected device not bound to a controllable power integration"
 			}
@@ -638,6 +647,9 @@ func (s *Server) evaluateMetric(ctx context.Context, cfg widgetConfig) *views.Me
 		if cfg.RackID == 0 {
 			return &views.MetricTileData{Value: "—", Sublabel: "No rack selected", Status: "neutral"}
 		}
+		if s.isRackBlueprint(ctx, cfg.RackID) {
+			return &views.MetricTileData{Value: "—", Sublabel: "Blueprint rack (static plan)", Status: "neutral"}
+		}
 		devs, _ := s.store.ListRackDevices(ctx, cfg.RackID)
 		live := s.ints.Live().LoadRackLiveState(devs, nil)
 		var total float64
@@ -668,6 +680,9 @@ func (s *Server) evaluateMetric(ctx context.Context, cfg widgetConfig) *views.Me
 		if err != nil {
 			return &views.MetricTileData{Value: "N/A", Sublabel: "Device missing", Status: "danger"}
 		}
+		if s.isRackBlueprint(ctx, dev.RackID) {
+			return &views.MetricTileData{Value: "—", Sublabel: dev.Name + " (Blueprint)", Status: "neutral"}
+		}
 		live := s.ints.Live().LoadRackLiveState([]store.Device{dev}, nil)
 		ld, ok := live.Devices[dev.ID]
 		if !ok {
@@ -690,7 +705,7 @@ func (s *Server) evaluateMetric(ctx context.Context, cfg widgetConfig) *views.Me
 		probes, _ := s.store.ListProbes(ctx)
 		up, total := 0, 0
 		for _, p := range probes {
-			if !p.Enabled {
+			if !p.Enabled || p.BlueprintRack {
 				continue
 			}
 			total++

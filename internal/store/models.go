@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // User represents an authenticated administrator account.
 type User struct {
@@ -56,9 +59,23 @@ type Rack struct {
 	PowerBudgetW  int
 	WeightLimitKG float64
 	Numbering     string // bottom_up | top_down
+	Mode          string // live | blueprint
 	Notes         string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+}
+
+// NormalizeRackMode returns "blueprint" if mode matches blueprint, otherwise "live".
+func NormalizeRackMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), "blueprint") {
+		return "blueprint"
+	}
+	return "live"
+}
+
+// IsBlueprint reports whether r is a static design/planning rack with live telemetry disabled.
+func (r Rack) IsBlueprint() bool {
+	return r.Mode == "blueprint"
 }
 
 // TemplatePort defines a single physical port on a DeviceTemplate.
@@ -194,17 +211,19 @@ type Cable struct {
 
 // RackSummary holds computed capacity and telemetry rollups for a rack.
 type RackSummary struct {
-	UsedU         int
-	FreeU         int
-	DeviceCount   int
-	CableCount    int
-	RatedWatts    int
-	LivePoEWatts  float64
-	PoEWattsKnown bool
-	TotalWeight   float64
-	OnlineCount   int
-	OfflineCount  int
-	StaleCount    int
+	UsedU           int
+	FreeU           int
+	LargestFreeRunU int
+	DeviceCount     int
+	BoundCount      int
+	CableCount      int
+	RatedWatts      int
+	LivePoEWatts    float64
+	PoEWattsKnown   bool
+	TotalWeight     float64
+	OnlineCount     int
+	OfflineCount    int
+	StaleCount      int
 }
 
 // Integration holds credentials and polling metadata for an external system.
@@ -522,6 +541,7 @@ type Probe struct {
 	ConsecutiveFailures int
 	DeviceID            *int64
 	DeviceName          string
+	BlueprintRack       bool
 	Enabled             bool
 	LastStatus          string // up, down, degraded, unknown
 	LastRTTMS           float64

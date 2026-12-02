@@ -10,16 +10,11 @@ templ TemplatesPage(meta PageMeta, templates []store.DeviceTemplate) {
 	@AppShell(meta) {
 		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
 			<div>
-				<div class="text-xs text-mute mb-1">
-					<a href="/racks" class="hover:text-ink">Racks</a>
-					<span class="mx-1.5 text-faint">/</span>
-					<span>Hardware templates</span>
-				</div>
 				<h1 class="text-xl font-semibold tracking-tight text-ink">Hardware Templates</h1>
-				<p class="text-sm text-mute mt-1">Create reusable custom switches, servers, rack monitors, shelves, and patch panels for your rack palette.</p>
+				<p class="text-[13px] text-mute mt-1">Create reusable custom switches, servers, rack monitors, shelves, and patch panels for your rack palette.</p>
 			</div>
 		</div>
-		<div class="grid grid-cols-1 lg:grid-cols-12 border border-line rounded-md bg-panel overflow-hidden">
+		<div class="grid grid-cols-1 lg:grid-cols-12 border border-line rounded-lg bg-panel overflow-hidden">
 			<div class="lg:col-span-7 border-b lg:border-b-0 lg:border-r border-line">
 				<div class="border-b border-line bg-well/50 px-4 py-2.5 flex items-center justify-between text-xs">
 					<span class="font-medium text-ink">Template library</span>

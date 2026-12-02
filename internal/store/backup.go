@@ -114,6 +114,7 @@ type BackupRack struct {
 	PowerBudgetW  int            `json:"power_budget_w"`
 	WeightLimitKG float64        `json:"weight_limit_kg"`
 	Numbering     string         `json:"numbering"`
+	Mode          string         `json:"mode,omitempty"`
 	Notes         string         `json:"notes,omitempty"`
 	Devices       []BackupDevice `json:"devices,omitempty"`
 	Cables        []BackupCable  `json:"cables,omitempty"`
@@ -636,7 +637,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 	portByID := make(map[int64]portLookup)
 
 	rackRows, err := tx.QueryContext(ctx,
-		`SELECT id, site_id, name, location, u_height, width_mm, depth_mm, power_budget_w, weight_limit_kg, numbering, notes
+		`SELECT id, site_id, name, location, u_height, width_mm, depth_mm, power_budget_w, weight_limit_kg, numbering, mode, notes
 		 FROM racks ORDER BY id`,
 	)
 	if err != nil {
@@ -652,11 +653,12 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 		var br BackupRack
 		if err := rackRows.Scan(
 			&id, &siteID, &br.Name, &br.Location, &br.UHeight, &br.WidthMM, &br.DepthMM,
-			&br.PowerBudgetW, &br.WeightLimitKG, &br.Numbering, &br.Notes,
+			&br.PowerBudgetW, &br.WeightLimitKG, &br.Numbering, &br.Mode, &br.Notes,
 		); err != nil {
 			_ = rackRows.Close()
 			return ConfigBundle{}, err
 		}
+		br.Mode = NormalizeRackMode(br.Mode)
 		br.Ref = fmt.Sprintf("rack-%d", id)
 		br.SiteSlug = siteSlugByID[siteID]
 		rackRefByID[id] = br.Ref
@@ -1452,10 +1454,11 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 			}
 		}
 
+		rackMode := NormalizeRackMode(br.Mode)
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO racks (site_id, name, location, u_height, width_mm, depth_mm, power_budget_w, weight_limit_kg, numbering, notes)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			siteID, rackName, br.Location, br.UHeight, widthMM, depthMM, powerW, weightKG, numbering, br.Notes,
+			`INSERT INTO racks (site_id, name, location, u_height, width_mm, depth_mm, power_budget_w, weight_limit_kg, numbering, mode, notes)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			siteID, rackName, br.Location, br.UHeight, widthMM, depthMM, powerW, weightKG, numbering, rackMode, br.Notes,
 		)
 		if err != nil {
 			return ImportSummary{}, fmt.Errorf("insert rack %q: %w", br.Name, err)

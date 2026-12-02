@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -1025,5 +1026,430 @@ func TestSeedBuiltinsRefreshesBuiltinTemplatesWithoutTouchingCustom(t *testing.T
 	custom := byModel["Custom Switch 12"]
 	if custom.ID != customTmpl.ID || len(custom.Ports) != 1 {
 		t.Fatalf("expected custom template untouched, got %+v", custom)
+	}
+}
+
+func TestBlueprintModeDuplicateAndBatchPortsDrives(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	sites, _ := st.ListSites(ctx)
+	liveRk, err := st.CreateRack(ctx, Rack{SiteID: sites[0].ID, Name: "Live Rack", UHeight: 24, Mode: "live"})
+	if err != nil {
+		t.Fatalf("create live rack: %v", err)
+	}
+	bpEmpty, err := st.CreateRack(ctx, Rack{SiteID: sites[0].ID, Name: "Alpha Plan", UHeight: 18, Mode: "blueprint"})
+	if err != nil {
+		t.Fatalf("create blueprint rack: %v", err)
+	}
+	if liveRk.Mode != "live" || liveRk.IsBlueprint() || bpEmpty.Mode != "blueprint" || !bpEmpty.IsBlueprint() {
+		t.Fatalf("unexpected rack modes: live=%+v bp=%+v", liveRk.Mode, bpEmpty.Mode)
+	}
+	// ListRacks orders Live racks ahead of Blueprints even if Blueprint name sorts first alphabetically.
+	allRacks, err := st.ListRacks(ctx)
+	if err != nil || len(allRacks) != 2 || allRacks[0].ID != liveRk.ID || allRacks[1].ID != bpEmpty.ID {
+		t.Fatalf("expected Live rack ordered before Blueprint, got %+v", allRacks)
+	}
+
+	// Create an integration and bind a switch + shelf/modem + patch panel + server on liveRk.
+	integ, err := st.CreateIntegration(ctx, Integration{
+		SiteID: sites[0].ID, Name: "Demo Int", Kind: "demo", BaseURL: "sim://local", Enabled: true, PollIntervalSec: 15,
+	})
+	if err != nil {
+		t.Fatalf("create integration: %v", err)
+	}
+	intID := integ.ID
+	sw, err := st.CreateDevice(ctx, Device{
+		RackID: liveRk.ID, Name: "sw-core", Category: "switch", UPosition: 24, UHeight: 1, Face: "front",
+		IntegrationID: &intID, ExternalID: "ext-sw-1",
+	}, []TemplatePort{
+		{Idx: 1, Name: "Port 1", Kind: "rj45", Face: "front", SpeedMbps: 1000},
+		{Idx: 2, Name: "Port 2", Kind: "rj45", Face: "front", SpeedMbps: 2500},
+	})
+	if err != nil {
+		t.Fatalf("create switch: %v", err)
+	}
+	pp, err := st.CreateDevice(ctx, Device{
+		RackID: liveRk.ID, Name: "pp-01", Category: "patch_panel", FaceStyle: "patch_panel", UPosition: 23, UHeight: 1, Face: "front",
+	}, []TemplatePort{
+		{Idx: 1, Name: "K01", Kind: "keystone", Face: "both"},
+		{Idx: 2, Name: "K02", Kind: "keystone", Face: "both"},
+	})
+	if err != nil {
+		t.Fatalf("create patch panel: %v", err)
+	}
+	shelf, err := st.CreateDevice(ctx, Device{
+		RackID: liveRk.ID, Name: "shelf-01", Category: "shelf", FaceStyle: "shelf", UPosition: 10, UHeight: 2, Face: "front",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create shelf: %v", err)
+	}
+	modem, err := st.CreateDevice(ctx, Device{
+		RackID: liveRk.ID, ParentDeviceID: &shelf.ID, Name: "modem-01", Category: "gateway", FaceStyle: "server_dark",
+		IntegrationID: &intID, ExternalID: "ext-modem-1",
+	}, []TemplatePort{{Idx: 1, Name: "LAN", Kind: "rj45", Face: "rear", SpeedMbps: 2500}})
+	if err != nil {
+		t.Fatalf("create hosted modem: %v", err)
+	}
+	if _, err := st.CreateDeviceDrive(ctx, liveRk.ID, modem.ID, DeviceDrive{
+		Name: "nvme0n1", DriveType: "nvme", SizeBytes: 1_000_000_000_000, Source: "auto",
+	}); err != nil {
+		t.Fatalf("create auto drive: %v", err)
+	}
+
+	swPorts, _ := st.ListDevicePorts(ctx, sw.ID)
+	ppPorts, _ := st.ListDevicePorts(ctx, pp.ID)
+	modemPorts, _ := st.ListDevicePorts(ctx, modem.ID)
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: liveRk.ID, PortAID: swPorts[0].ID, PortASide: "front", PortBID: ppPorts[0].ID, PortBSide: "front", Color: "#2f7cf6",
+	}); err != nil {
+		t.Fatalf("create front cable: %v", err)
+	}
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: liveRk.ID, PortAID: ppPorts[0].ID, PortASide: "rear", PortBID: modemPorts[0].ID, PortBSide: "rear", Color: "#f59e0b",
+	}); err != nil {
+		t.Fatalf("create rear cable: %v", err)
+	}
+
+	// Bound device discovery returns both live devices while liveRk is live, and ZERO when liveRk is toggled to blueprint!
+	boundLive, err := st.ListBoundDevicesByIntegration(ctx, integ.ID)
+	if err != nil || len(boundLive) != 2 {
+		t.Fatalf("expected 2 bound devices on live rack, got %d err=%v", len(boundLive), err)
+	}
+	if err := st.SetRackMode(ctx, liveRk.ID, "blueprint"); err != nil {
+		t.Fatalf("switch rack to blueprint: %v", err)
+	}
+	boundWhenBP, err := st.ListBoundDevicesByIntegration(ctx, integ.ID)
+	if err != nil || len(boundWhenBP) != 0 {
+		t.Fatalf("expected 0 bound devices exposed while rack is in blueprint mode, got %d err=%v", len(boundWhenBP), err)
+	}
+	if err := st.SetRackMode(ctx, liveRk.ID, "live"); err != nil {
+		t.Fatalf("switch rack back to live: %v", err)
+	}
+
+	// Duplicate liveRk as a Blueprint rack: clones devices, hosted children, ports, drives (as manual), cables, and strips bindings.
+	cloned, err := st.DuplicateRackAsBlueprint(ctx, liveRk.ID, "")
+	if err != nil {
+		t.Fatalf("duplicate rack as blueprint: %v", err)
+	}
+	if cloned.Mode != "blueprint" || cloned.Name != "Live Rack Blueprint" || cloned.UHeight != liveRk.UHeight {
+		t.Fatalf("unexpected cloned rack: %+v", cloned)
+	}
+	clonedDevs, _ := st.ListRackDevices(ctx, cloned.ID)
+	if len(clonedDevs) != 4 {
+		t.Fatalf("expected 4 cloned devices, got %d", len(clonedDevs))
+	}
+	var clonedModem, clonedPP, clonedShelf, clonedSW Device
+	for _, d := range clonedDevs {
+		if d.IntegrationID != nil || d.ExternalID != "" {
+			t.Fatalf("cloned blueprint device %q retained live binding: int=%v ext=%q", d.Name, d.IntegrationID, d.ExternalID)
+		}
+		switch d.Name {
+		case "modem-01":
+			clonedModem = d
+		case "pp-01":
+			clonedPP = d
+		case "shelf-01":
+			clonedShelf = d
+		case "sw-core":
+			clonedSW = d
+		}
+	}
+	if !clonedModem.IsHosted() || *clonedModem.ParentDeviceID != clonedShelf.ID {
+		t.Fatalf("expected cloned modem hosted on cloned shelf (%d), got %+v", clonedShelf.ID, clonedModem)
+	}
+	clonedDrives, _ := st.ListDeviceDrives(ctx, clonedModem.ID)
+	if len(clonedDrives) != 1 || clonedDrives[0].Source != "manual" {
+		t.Fatalf("expected cloned drive converted to manual, got %+v", clonedDrives)
+	}
+	clonedCables, _ := st.ListRackCables(ctx, cloned.ID)
+	if len(clonedCables) != 2 {
+		t.Fatalf("expected 2 cloned cables (front + rear), got %d", len(clonedCables))
+	}
+
+	// SummarizeRack: Blueprint suppresses live counts even if live map is passed, and computes LargestFreeRunU.
+	// Top-level occupied U: U24 (sw), U23 (pp), U10-11 (shelf) => free runs are U1..9 (9U) and U12..22 (11U) => max 11U.
+	bpSum := SummarizeRack(cloned, clonedDevs, clonedCables, map[int64]LiveDevice{
+		clonedSW.ID: {State: "online", PoETotalW: 42, PoEWattsKnown: true},
+	})
+	if bpSum.OnlineCount != 0 || bpSum.PoEWattsKnown || bpSum.BoundCount != 0 || bpSum.LargestFreeRunU != 11 {
+		t.Fatalf("unexpected blueprint summary: %+v", bpSum)
+	}
+	liveDevs, _ := st.ListRackDevices(ctx, liveRk.ID)
+	liveSum := SummarizeRack(liveRk, liveDevs, nil, nil)
+	if liveSum.BoundCount != 2 || liveSum.LargestFreeRunU != 11 {
+		t.Fatalf("unexpected live summary: %+v", liveSum)
+	}
+
+	// Atomic batch port creation with connector-aware defaults and 128-port limit.
+	addedSFP, err := st.AddDevicePortsBatch(ctx, cloned.ID, clonedSW.ID, 4, "sfp_plus", -1, "front", false, "")
+	if err != nil || len(addedSFP) != 4 {
+		t.Fatalf("add 4 SFP+ ports: len=%d err=%v", len(addedSFP), err)
+	}
+	if addedSFP[0].Kind != "sfp_plus" || addedSFP[0].SpeedMbps != 10000 || addedSFP[0].Name != "SFP+ 3" {
+		t.Fatalf("unexpected auto-default SFP+ port: %+v", addedSFP[0])
+	}
+	addedKS, err := st.AddDevicePortsBatch(ctx, cloned.ID, clonedPP.ID, 2, "keystone", -1, "", false, "")
+	if err != nil || len(addedKS) != 2 || addedKS[0].Face != "both" || addedKS[0].Name != "K03" {
+		t.Fatalf("unexpected keystone batch defaults: %+v err=%v", addedKS, err)
+	}
+
+	// UpdateDevicePortsGroup updates all ports atomically; dual-cabled keystone failure rolls back entire group!
+	sfpIDs := []int64{addedSFP[0].ID, addedSFP[1].ID}
+	if err := st.UpdateDevicePortsGroup(ctx, cloned.ID, clonedSW.ID, sfpIDs, "sfp28", 25000, "rear"); err != nil {
+		t.Fatalf("update port group: %v", err)
+	}
+	swPortsAfter, _ := st.ListDevicePorts(ctx, clonedSW.ID)
+	for _, p := range swPortsAfter {
+		if p.ID == sfpIDs[0] || p.ID == sfpIDs[1] {
+			if p.Kind != "sfp28" || p.SpeedMbps != 25000 || p.Face != "rear" {
+				t.Fatalf("expected updated group port sfp28/25G/rear, got %+v", p)
+			}
+		}
+	}
+	// clonedPP K01 has both front & rear cables; K02 is uncabled. Attempting to change both to front must roll back K02 too!
+	clonedPPPorts, _ := st.ListDevicePorts(ctx, clonedPP.ID)
+	if err := st.UpdateDevicePortsGroup(ctx, cloned.ID, clonedPP.ID, []int64{clonedPPPorts[1].ID, clonedPPPorts[0].ID}, "", -1, "front"); err == nil {
+		t.Fatal("expected error downgrading group containing dual-cabled keystone to front")
+	}
+	clonedPPPortsAfter, _ := st.ListDevicePorts(ctx, clonedPP.ID)
+	if clonedPPPortsAfter[1].Face != "both" {
+		t.Fatalf("expected atomic rollback keeping uncabled K02 face=both, got %q", clonedPPPortsAfter[1].Face)
+	}
+
+	// DeleteDevicePortsBatch refuses entire batch if any port has a cable attached, leaving uncabled sibling intact!
+	if err := st.DeleteDevicePortsBatch(ctx, cloned.ID, clonedPP.ID, []int64{clonedPPPorts[1].ID, clonedPPPorts[0].ID}); !errors.Is(err, ErrPortOccupied) {
+		t.Fatalf("expected ErrPortOccupied on batch delete containing cabled port, got %v", err)
+	}
+	if still, _ := st.ListDevicePorts(ctx, clonedPP.ID); len(still) != len(clonedPPPorts) {
+		t.Fatalf("expected zero ports deleted after failed batch, got %d vs %d", len(still), len(clonedPPPorts))
+	}
+	// Deleting uncabled port succeeds cleanly.
+	if err := st.DeleteDevicePort(ctx, cloned.ID, clonedPP.ID, clonedPPPorts[1].ID); err != nil {
+		t.Fatalf("delete uncabled port: %v", err)
+	}
+	if afterDel, _ := st.ListDevicePorts(ctx, clonedPP.ID); len(afterDel) != len(clonedPPPorts)-1 {
+		t.Fatalf("expected 1 port deleted, got %d", len(afterDel))
+	}
+
+	// CreateDeviceDrivesBatch inserts sequential slots atomically and rejects out-of-range counts.
+	if _, err := st.CreateDeviceDrivesBatch(ctx, cloned.ID, clonedSW.ID, DeviceDrive{DriveType: "hdd"}, 0); err == nil {
+		t.Fatal("expected error on batch count=0")
+	}
+	if _, err := st.CreateDeviceDrivesBatch(ctx, cloned.ID, clonedSW.ID, DeviceDrive{DriveType: "hdd"}, 25); err == nil {
+		t.Fatal("expected error on batch count=25")
+	}
+	batchDrives, err := st.CreateDeviceDrivesBatch(ctx, cloned.ID, clonedModem.ID, DeviceDrive{
+		Name: "tank", DriveType: "hdd", SizeBytes: 8_000_000_000_000, Pool: "tank",
+	}, 4)
+	if err != nil || len(batchDrives) != 4 {
+		t.Fatalf("batch create 4 drives: len=%d err=%v", len(batchDrives), err)
+	}
+	if batchDrives[0].SlotIdx != 2 || batchDrives[0].Name != "tank-1" || batchDrives[0].Interface != "SATA" || batchDrives[3].SlotIdx != 5 || batchDrives[3].Name != "tank-4" {
+		t.Fatalf("unexpected batch drive slots/names: %+v", batchDrives)
+	}
+
+	// IPAM Reconcile MUST ignore Blueprint rack management IPs!
+	netA, err := st.CreateNetwork(ctx, Network{SiteID: sites[0].ID, Name: "Lab LAN", CIDR: "192.0.2.0/24", Gateway: "192.0.2.1"})
+	if err != nil {
+		t.Fatalf("create network: %v", err)
+	}
+	clonedSW.MgmtIP = "192.0.2.88"
+	if err := st.UpdateDevice(ctx, clonedSW); err != nil {
+		t.Fatalf("set blueprint device mgmt_ip: %v", err)
+	}
+	liveSWCur, _ := st.GetDevice(ctx, sw.ID)
+	liveSWCur.MgmtIP = "192.0.2.10"
+	if err := st.UpdateDevice(ctx, liveSWCur); err != nil {
+		t.Fatalf("set live device mgmt_ip: %v", err)
+	}
+	if _, err := st.ReconcileIPAM(ctx, nil, nil, nil); err != nil {
+		t.Fatalf("reconcile ipam: %v", err)
+	}
+	allocs, _ := st.ListIPAllocations(ctx, netA.ID)
+	if len(allocs) != 1 || allocs[0].IP != "192.0.2.10" {
+		t.Fatalf("expected only live rack IP 192.0.2.10 in IPAM (no blueprint 192.0.2.88), got %+v", allocs)
+	}
+
+	// SyncDeviceHardwareFromLive MUST be a no-op inside its own transaction for Blueprint rack devices (no TOCTOU).
+	if changed, err := st.SyncDeviceHardwareFromLive(ctx, clonedSW.ID,
+		[]LivePort{{PortIdx: 1, Name: "eth0", Connector: "RJ45", MaxSpeedMbps: 1000}},
+		[]LiveDrive{{SlotIdx: 1, Name: "sda", DriveType: "hdd", SizeBytes: 4_000_000_000_000}},
+		true,
+	); err != nil || changed {
+		t.Fatalf("expected SyncDeviceHardwareFromLive no-op on blueprint device, got changed=%v err=%v", changed, err)
+	}
+
+	// Live -> Blueprint -> duplicate mount in another Live rack -> switching back to Live MUST fail cleanly!
+	if err := st.SetRackMode(ctx, liveRk.ID, "blueprint"); err != nil {
+		t.Fatalf("switch liveRk to blueprint: %v", err)
+	}
+	otherLive, err := st.CreateRack(ctx, Rack{SiteID: sites[0].ID, Name: "Other Live Rack", UHeight: 12, Mode: "live"})
+	if err != nil {
+		t.Fatalf("create other live rack: %v", err)
+	}
+	dupSW, err := st.CreateDevice(ctx, Device{
+		RackID: otherLive.ID, Name: "sw-core-dup", Category: "switch", UPosition: 12, UHeight: 1, Face: "front",
+		IntegrationID: &intID, ExternalID: "ext-sw-1",
+	}, nil)
+	if err != nil {
+		t.Fatalf("mount duplicate external_id on other live rack: %v", err)
+	}
+	if err := st.SetRackMode(ctx, liveRk.ID, "live"); err == nil || !strings.Contains(err.Error(), "already mounted") {
+		t.Fatalf("expected SetRackMode(live) to reject duplicate binding conflict, got %v", err)
+	}
+	liveRkUpd, _ := st.GetRack(ctx, liveRk.ID)
+	liveRkUpd.Mode = "live"
+	if err := st.UpdateRack(ctx, liveRkUpd); err == nil || !strings.Contains(err.Error(), "already mounted") {
+		t.Fatalf("expected UpdateRack(mode=live) to reject duplicate binding conflict, got %v", err)
+	}
+	if err := st.DeleteDevice(ctx, dupSW.ID); err != nil {
+		t.Fatalf("delete duplicate device: %v", err)
+	}
+	if err := st.SetRackMode(ctx, liveRk.ID, "live"); err != nil {
+		t.Fatalf("expected SetRackMode(live) to succeed once duplicate removed, got %v", err)
+	}
+
+	// CreateDevice atomically rejects binding live hardware onto a Blueprint rack OR duplicating a Live rack binding.
+	if _, err := st.CreateDevice(ctx, Device{
+		RackID: cloned.ID, Name: "bad-bp-bind", Category: "switch", UPosition: 2, UHeight: 1, Face: "front",
+		IntegrationID: &intID, ExternalID: "ext-sw-99",
+	}, nil); err == nil {
+		t.Fatal("expected CreateDevice to reject live integration binding on blueprint rack")
+	}
+	if _, err := st.CreateDevice(ctx, Device{
+		RackID: otherLive.ID, Name: "bad-live-dup", Category: "switch", UPosition: 12, UHeight: 1, Face: "front",
+		IntegrationID: &intID, ExternalID: "ext-sw-1",
+	}, nil); err == nil {
+		t.Fatal("expected CreateDevice to reject duplicate live integration binding across live racks")
+	}
+
+	// Saving settings (UpdateRack) on an already-Live rack MUST succeed even if legacy duplicate live bindings exist!
+	legacyDev, err := st.CreateDevice(ctx, Device{
+		RackID: otherLive.ID, Name: "legacy-dup", Category: "switch", UPosition: 11, UHeight: 1, Face: "front",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create legacy device: %v", err)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE devices SET integration_id = ?, external_id = ? WHERE id = ?`, intID, "ext-sw-1", legacyDev.ID); err != nil {
+		t.Fatalf("inject legacy duplicate binding: %v", err)
+	}
+	liveRkRename, _ := st.GetRack(ctx, liveRk.ID)
+	liveRkRename.Name = "Live Rack Renamed"
+	if err := st.UpdateRack(ctx, liveRkRename); err != nil {
+		t.Fatalf("expected UpdateRack on already-Live rack to succeed, got %v", err)
+	}
+
+	// Probes attached to Blueprint rack devices are flagged BlueprintRack=true so runner & dashboards skip them.
+	bpProbe, err := st.CreateProbe(ctx, Probe{
+		Name: "BP Ping", Kind: "icmp", Target: "192.0.2.88", DeviceID: &clonedSW.ID, Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("create blueprint probe: %v", err)
+	}
+	if !bpProbe.BlueprintRack {
+		t.Fatal("expected GetProbe on blueprint device to report BlueprintRack=true")
+	}
+	allProbes, _ := st.ListProbes(ctx)
+	foundBPProbe := false
+	for _, pr := range allProbes {
+		if pr.ID == bpProbe.ID && pr.BlueprintRack {
+			foundBPProbe = true
+		}
+	}
+	if !foundBPProbe {
+		t.Fatal("expected ListProbes to flag blueprint probe with BlueprintRack=true")
+	}
+
+	// Switching Live -> Blueprint suppresses false MAC conflicts on paused static rows WITHOUT clobbering status/device_id,
+	// restores full conflict detection upon returning to Live, and ALWAYS protects manual "reserved" rows!
+	liveSWMac, _ := st.GetDevice(ctx, sw.ID)
+	liveSWMac.MAC = "02:00:5e:00:00:11"
+	if err := st.UpdateDevice(ctx, liveSWMac); err != nil {
+		t.Fatalf("set live switch MAC: %v", err)
+	}
+	if _, err := st.ReconcileIPAM(ctx, nil, nil, nil); err != nil {
+		t.Fatalf("reconcile live switch MAC: %v", err)
+	}
+	// Delete legacy duplicate on otherLive first so we can cleanly toggle liveRk Blueprint <-> Live.
+	_ = st.DeleteDevice(ctx, legacyDev.ID)
+
+	// Manual "reserved" IP linked to a planned Blueprint switch MUST stay protected & flag conflicts!
+	if err := st.UpsertIPAllocation(ctx, IPAllocation{
+		NetworkID: netA.ID, IP: "192.0.2.50", Hostname: "planned-sw", MAC: "02:00:5e:00:00:50", Status: "reserved", DeviceID: &clonedSW.ID,
+	}); err != nil {
+		t.Fatalf("create reserved blueprint allocation: %v", err)
+	}
+
+	// UpdateDevice rejects changing a binding to a Blueprint rack or duplicating another Live rack's binding.
+	bpBindTry, _ := st.GetDevice(ctx, clonedSW.ID)
+	bpBindTry.IntegrationID = &intID
+	bpBindTry.ExternalID = "ext-sw-99"
+	if err := st.UpdateDevice(ctx, bpBindTry); err == nil {
+		t.Fatal("expected UpdateDevice to reject binding on blueprint rack")
+	}
+	dupUpdDev, err := st.CreateDevice(ctx, Device{
+		RackID: otherLive.ID, Name: "dup-upd-target", Category: "switch", UPosition: 10, UHeight: 1, Face: "front",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create dup-upd-target: %v", err)
+	}
+	dupUpdDev.IntegrationID = &intID
+	dupUpdDev.ExternalID = "ext-sw-1"
+	if err := st.UpdateDevice(ctx, dupUpdDev); err == nil {
+		t.Fatal("expected UpdateDevice to reject duplicate live integration binding")
+	}
+
+	if err := st.SetRackMode(ctx, liveRk.ID, "blueprint"); err != nil {
+		t.Fatalf("switch liveRk to blueprint: %v", err)
+	}
+	if _, err := st.ReconcileIPAM(ctx, nil, []LiveClient{
+		{SiteID: sites[0].ID, IP: "192.0.2.10", Hostname: "real-dhcp-host", MAC: "02:00:5e:aa:bb:cc"},
+		{SiteID: sites[0].ID, IP: "192.0.2.50", Hostname: "rogue-phone", MAC: "02:00:5e:dd:ee:ff"},
+	}, nil); err != nil {
+		t.Fatalf("reconcile live clients over paused blueprint static & reserved IPs: %v", err)
+	}
+	allocsPaused, _ := st.ListIPAllocations(ctx, netA.ID)
+	byIP := map[string]IPAllocation{}
+	for _, a := range allocsPaused {
+		byIP[a.IP] = a
+	}
+	// Paused static row keeps status="static" + device_id with NO conflict noise while paused.
+	if a10 := byIP["192.0.2.10"]; a10.Status != "static" || a10.DeviceID == nil || *a10.DeviceID != sw.ID || a10.ConflictMAC != "" {
+		t.Fatalf("expected paused blueprint static row preserved without conflict, got %+v", a10)
+	}
+	// Manual reserved row linked to Blueprint device MUST remain reserved + flag conflict!
+	if a50 := byIP["192.0.2.50"]; a50.Status != "reserved" || a50.DeviceID == nil || *a50.DeviceID != clonedSW.ID || a50.ConflictMAC != "02:00:5e:dd:ee:ff" {
+		t.Fatalf("expected manual reserved blueprint allocation protected & flagging conflict, got %+v", a50)
+	}
+
+	// Reactivate liveRk -> conflict detection on 192.0.2.10 MUST resume cleanly!
+	if err := st.SetRackMode(ctx, liveRk.ID, "live"); err != nil {
+		t.Fatalf("reactivate liveRk: %v", err)
+	}
+	if _, err := st.ReconcileIPAM(ctx, nil, []LiveClient{
+		{SiteID: sites[0].ID, IP: "192.0.2.10", Hostname: "real-dhcp-host", MAC: "02:00:5e:aa:bb:cc"},
+	}, nil); err != nil {
+		t.Fatalf("reconcile after reactivation: %v", err)
+	}
+	allocsReactivated, _ := st.ListIPAllocations(ctx, netA.ID)
+	foundConflict := false
+	for _, a := range allocsReactivated {
+		if a.IP == "192.0.2.10" && a.Status == "static" && a.ConflictMAC == "02:00:5e:aa:bb:cc" {
+			foundConflict = true
+		}
+	}
+	if !foundConflict {
+		t.Fatalf("expected conflict detection restored after Live reactivation, got %+v", allocsReactivated)
+	}
+	// Switching back to Blueprint clears stale static conflict banners immediately (without waiting for another reconcile).
+	if err := st.SetRackMode(ctx, liveRk.ID, "blueprint"); err != nil {
+		t.Fatalf("pause liveRk again: %v", err)
+	}
+	allocsCleared, _ := st.ListIPAllocations(ctx, netA.ID)
+	for _, a := range allocsCleared {
+		if a.IP == "192.0.2.10" && a.ConflictMAC != "" {
+			t.Fatalf("expected stale static conflict cleared immediately on Blueprint pause, got %+v", a)
+		}
 	}
 }

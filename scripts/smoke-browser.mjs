@@ -569,6 +569,10 @@ async function main() {
       document.querySelector('#inspector-panel form[data-confirm] button[type="submit"]').click();
     })()`);
     await waitForCondition(cdp, `!document.getElementById("bp-confirm-modal").hidden`, "confirm modal opened");
+    const confirmInitialFocus = await cdp.eval(`document.activeElement?.id || ""`);
+    if (confirmInitialFocus !== "bp-confirm-cancel-btn") {
+      throw new Error(`Expected confirm modal to focus safe Cancel button initially, got ${confirmInitialFocus}`);
+    }
     await cdp.eval(`document.getElementById("bp-confirm-ok").click()`);
     await waitForCondition(
       cdp,
@@ -615,6 +619,171 @@ async function main() {
       "local sqlite snapshot created"
     );
     console.log("PASS: Backups page created and listed a live SQLite hot snapshot");
+
+    // 7b. Verify Revamped Rack Studio: 1280px palette filter row, HTMX Front/Rear/Split keeping inspector open,
+    //     Blueprint duplication with zero SSE/telemetry, HTMX batch port builder, and HTMX drive quick-add!
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await navigate("/racks/1");
+    await waitForCondition(cdp, `!!document.getElementById("rack-studio")`, "rack studio reloaded at 1280x800");
+    const paletteRowCheck = await cdp.eval(`(() => {
+      const btns = [...document.querySelectorAll("[data-palette-filter]")];
+      if (btns.length !== 5) return { ok: false, count: btns.length };
+      const top0 = btns[0].getBoundingClientRect().top;
+      const wrapped = btns.some((b) => Math.abs(b.getBoundingClientRect().top - top0) > 2);
+      const bar = btns[0].parentElement.getBoundingClientRect();
+      const overflow = btns.some((b) => b.getBoundingClientRect().right > bar.right + 1);
+      return { ok: !wrapped && !overflow, wrapped, overflow, count: btns.length };
+    })()`);
+    if (!paletteRowCheck.ok) {
+      throw new Error(`Palette filter bar wrapped or overflowed at 1280x800: ${JSON.stringify(paletteRowCheck)}`);
+    }
+
+    // Open nas-01 inspector, then switch Front -> Rear -> Split via HTMX and verify zero page reload + inspector stays open!
+    await cdp.eval(`(() => {
+      window.__bpPageMarker = "same-doc-check";
+      const nas = [...document.querySelectorAll("[data-device-id]")].find((el) => el.dataset.deviceName === "nas-01");
+      if (!nas) throw new Error("missing nas-01 for face switch test");
+      nas.click();
+    })()`);
+    await waitForCondition(cdp, `document.getElementById("inspector-panel")?.textContent?.includes("nas-01")`, "nas-01 inspector opened");
+    await cdp.eval(`document.querySelector('[data-face-switch="split"]').click()`);
+    await waitForCondition(
+      cdp,
+      `document.getElementById("rack-studio")?.dataset.viewFace === "split" && document.querySelectorAll("[data-rack-canvas]").length === 2`,
+      "HTMX split view swapped"
+    );
+    const faceSwitchRes = await cdp.eval(`({
+      sameDoc: window.__bpPageMarker === "same-doc-check",
+      inspectorKept: !!document.getElementById("inspector-panel")?.textContent?.includes("nas-01"),
+      urlHasSplit: location.search.includes("face=split")
+    })`);
+    if (!faceSwitchRes.sameDoc || !faceSwitchRes.inspectorKept || !faceSwitchRes.urlHasSplit) {
+      throw new Error(`HTMX face switch failed to preserve document/inspector: ${JSON.stringify(faceSwitchRes)}`);
+    }
+    console.log("PASS: HTMX Front/Rear/Split switched elevation in place while preserving open Device Inspector");
+
+    // Open Rack Settings drawer and duplicate Core Rack 01 as a Blueprint rack!
+    await cdp.eval(`document.querySelector('[hx-get^="/racks/1/settings/inspector"]').click()`);
+    await waitForCondition(
+      cdp,
+      `!!document.querySelector('#inspector-panel form[action="/racks/1/duplicate-blueprint"]')`,
+      "rack settings drawer loaded with duplicate-blueprint form"
+    );
+    const netLogIdxBeforeBP = netLog.length;
+    await cdp.eval(`document.querySelector('#inspector-panel form[action="/racks/1/duplicate-blueprint"] button[type="submit"]').click()`);
+    await waitForCondition(
+      cdp,
+      `location.pathname.startsWith("/racks/") && location.pathname !== "/racks/1" && document.getElementById("rack-studio")?.dataset.rackMode === "blueprint"`,
+      "navigated to cloned Blueprint rack"
+    );
+    await new Promise((r) => setTimeout(r, 600));
+    const bpPath = await cdp.eval(`location.pathname`);
+    const bpMeta = await cdp.eval(`({
+      mode: document.getElementById("rack-studio")?.dataset.rackMode,
+      hasSSE: document.body.hasAttribute("data-sse-url"),
+      hasTelemetry: document.getElementById("rack-studio")?.hasAttribute("data-telemetry-url"),
+      hasOpenPorts: document.body.textContent.includes("Open ports by speed"),
+      hasLiveZero: document.body.textContent.includes("Live 0 online")
+    })`);
+    const bpNetEvents = netLog.slice(netLogIdxBeforeBP).filter((line) => line.includes("/events") || line.includes(bpPath + "/telemetry.json"));
+    if (bpMeta.mode !== "blueprint" || bpMeta.hasSSE || bpMeta.hasTelemetry || !bpMeta.hasOpenPorts || bpMeta.hasLiveZero || bpNetEvents.length > 0) {
+      throw new Error(`Blueprint mode isolation check failed: meta=${JSON.stringify(bpMeta)} net=${JSON.stringify(bpNetEvents)}`);
+    }
+    console.log(`PASS: Blueprint rack (${bpPath}) rendered with zero SSE/telemetry and planning capacity metrics`);
+
+    // Open compute-01 on Blueprint rack -> switch to Ports tab -> batch-add 2 SFP+ ports (auto-defaulting to 10G) via HTMX!
+    await cdp.eval(`(() => {
+      const srv = [...document.querySelectorAll("[data-device-id]")].find((el) => el.dataset.deviceName === "compute-01");
+      if (!srv) throw new Error("missing compute-01 on blueprint rack");
+      window.__bpSrvId = srv.dataset.deviceId;
+      window.__bpPortsBefore = srv.querySelectorAll("[data-port-id]").length;
+      srv.click();
+    })()`);
+    await waitForCondition(cdp, `!!document.querySelector('#inspector-panel [data-inspector-tab="ports"]')`, "compute-01 inspector opened");
+    const autoSpeed = await cdp.eval(`(() => {
+      document.querySelector('#inspector-panel [data-inspector-tab="ports"]').click();
+      const form = document.querySelector('#inspector-panel [data-inspector-panel="ports"] form[action$="/ports"]');
+      const det = form.closest("details");
+      if (det) det.open = true;
+      const kindSel = form.querySelector('[data-port-kind-speed-sync]');
+      const speedSel = form.querySelector('select[name="speed_mbps"]');
+      const countIn = form.querySelector('input[name="count"]');
+      kindSel.value = "sfp_plus";
+      kindSel.dispatchEvent(new Event("change", { bubbles: true }));
+      const pickedSpeed = speedSel.value;
+      countIn.value = "2";
+      form.querySelector('button[type="submit"]').click();
+      return pickedSpeed;
+    })()`);
+    if (autoSpeed !== "10000") {
+      throw new Error(`Expected SFP+ connector to auto-select 10000 Mbps speed, got ${autoSpeed}`);
+    }
+    await waitForCondition(
+      cdp,
+      `document.getElementById("inspector-panel")?.textContent?.includes("Added 2 SFP+ port(s)") && !document.querySelector('#inspector-panel [data-inspector-panel="ports"]')?.hidden`,
+      "HTMX batch add ports kept Ports tab active"
+    );
+    await waitForCondition(
+      cdp,
+      `document.querySelector('[data-device-id="' + window.__bpSrvId + '"]')?.querySelectorAll("[data-port-id]").length === window.__bpPortsBefore + 2`,
+      "canvas refreshed with 2 newly added SFP+ ports"
+    );
+
+    // Switch to Drives tab -> click 4 TB capacity chip -> submit Add drives via HTMX!
+    const pickedDriveSize = await cdp.eval(`(() => {
+      document.querySelector('#inspector-panel [data-inspector-tab="drives"]').click();
+      const panel = document.querySelector('#inspector-panel [data-inspector-panel="drives"]');
+      panel.querySelector('[data-drive-size-gb="4000"]').click();
+      const val = panel.querySelector('input[name="size_gb"]').value;
+      panel.querySelector('form[action$="/drives"] button[type="submit"]').click();
+      return val;
+    })()`);
+    if (pickedDriveSize !== "4000") {
+      throw new Error(`Expected 4 TB chip to set size_gb=4000, got ${pickedDriveSize}`);
+    }
+    await waitForCondition(
+      cdp,
+      `document.getElementById("inspector-panel")?.textContent?.includes("Added 1") && !document.querySelector('#inspector-panel [data-inspector-panel="drives"]')?.hidden`,
+      "HTMX drive add kept Drives tab active"
+    );
+    await waitForCondition(
+      cdp,
+      `Number(document.querySelector('[data-device-id="' + window.__bpSrvId + '"] [data-device-drives]')?.dataset.deviceDrives || 0) >= 1`,
+      "faceplate updated with new drive bay via bpRackDirty"
+    );
+    // Switch to Rear elevation via HTMX and mount via palette "+": must mount onto the REAR rail (not stale front)!
+    await cdp.eval(`document.querySelector('[data-face-switch="rear"]').click()`);
+    await waitForCondition(
+      cdp,
+      `document.getElementById("rack-studio")?.dataset.viewFace === "rear" && !!document.querySelector('[data-rack-canvas][data-face="rear"]')`,
+      "HTMX switched blueprint rack to Rear"
+    );
+    await cdp.eval(`document.querySelector('[data-palette-mount-form] button[type="submit"]').click()`);
+    await waitForCondition(
+      cdp,
+      `document.getElementById("inspector-panel")?.textContent?.includes("Mounted ") && document.getElementById("inspector-panel")?.textContent?.includes("rear")`,
+      "palette '+' mounted hardware onto active Rear rail after HTMX face switch"
+    );
+    // Switch to Split view and click an empty REAR slot: slot picker must keep face="rear" (NOT rewrite to split/front)!
+    await cdp.eval(`document.querySelector('[data-face-switch="split"]').click()`);
+    await waitForCondition(
+      cdp,
+      `document.getElementById("rack-studio")?.dataset.viewFace === "split" && !!document.querySelector('[data-rack-canvas][data-face="rear"] [data-drop-face="rear"]')`,
+      "HTMX switched blueprint rack to Split with open rear slot"
+    );
+    await cdp.eval(`document.querySelector('[data-rack-canvas][data-face="rear"] [data-drop-face="rear"]').click()`);
+    await waitForCondition(
+      cdp,
+      `!!document.querySelector('#inspector-panel input[name="face"][value="rear"]')`,
+      "Split-view rear empty slot picker preserved face=rear rail"
+    );
+    console.log("PASS: HTMX zero-reload Ports batch builder, Drives quick-add, Rear palette mount & Split rear slot picker verified");
+    await cdp.send("Emulation.clearDeviceMetricsOverride");
 
     // 8. Navigate back to /racks/1, verify authentic Ubiquiti faceplate layouts (UDM Pro, Pro Max 24, Aggregation, PDU Pro),
     // then SIGTERM backplane with an active SSE stream and verify < 2s shutdown!

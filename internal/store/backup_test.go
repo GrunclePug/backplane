@@ -452,3 +452,60 @@ func TestValidateConfigBundleRejectsInvalidBundles(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupRoundTripsBlueprintRackMode(t *testing.T) {
+	ctx := context.Background()
+	src, err := Open(ctx, filepath.Join(t.TempDir(), "bp-src.db"))
+	if err != nil {
+		t.Fatalf("open src: %v", err)
+	}
+	defer func() { _ = src.Close() }()
+	if err := src.SeedBuiltins(ctx); err != nil {
+		t.Fatalf("seed builtins: %v", err)
+	}
+
+	sites, _ := src.ListSites(ctx)
+	if _, err := src.CreateRack(ctx, Rack{SiteID: sites[0].ID, Name: "Prod Rack", UHeight: 24, Mode: "live"}); err != nil {
+		t.Fatalf("create live rack: %v", err)
+	}
+	if _, err := src.CreateRack(ctx, Rack{SiteID: sites[0].ID, Name: "Goal Rack", UHeight: 27, Mode: "blueprint"}); err != nil {
+		t.Fatalf("create blueprint rack: %v", err)
+	}
+
+	bundle, err := src.ExportConfig(ctx, "0.11.0")
+	if err != nil {
+		t.Fatalf("export config: %v", err)
+	}
+	raw, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded ConfigBundle
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	dst, err := Open(ctx, filepath.Join(t.TempDir(), "bp-dst.db"))
+	if err != nil {
+		t.Fatalf("open dst: %v", err)
+	}
+	defer func() { _ = dst.Close() }()
+	if err := dst.SeedBuiltins(ctx); err != nil {
+		t.Fatalf("seed dst builtins: %v", err)
+	}
+	if _, err := dst.ImportConfig(ctx, decoded, ImportModeReplace); err != nil {
+		t.Fatalf("import config: %v", err)
+	}
+
+	racks, err := dst.ListRacks(ctx)
+	if err != nil || len(racks) != 2 {
+		t.Fatalf("expected 2 racks after import, got %d err=%v", len(racks), err)
+	}
+	modes := map[string]string{}
+	for _, r := range racks {
+		modes[r.Name] = r.Mode
+	}
+	if modes["Prod Rack"] != "live" || modes["Goal Rack"] != "blueprint" {
+		t.Fatalf("expected Prod Rack=live and Goal Rack=blueprint after round-trip, got %+v", modes)
+	}
+}

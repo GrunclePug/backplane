@@ -15,15 +15,16 @@ func (s *Store) ListProbes(ctx context.Context) ([]Probe, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT p.id, p.name, p.group_name, p.kind, p.target, p.interval_sec, p.timeout_ms,
 		        p.expected_status, p.insecure_tls, p.fail_threshold, p.consecutive_failures,
-		        p.device_id, COALESCE(d.name, ''), p.enabled,
+		        p.device_id, COALESCE(d.name, ''), COALESCE(r.mode, 'live'), p.enabled,
 		        p.last_status, p.last_rtt_ms, p.last_loss_pct, p.last_error, p.last_checked_at, p.created_at,
 		        COALESCE((
-		            SELECT 100.0 * SUM(CASE WHEN r.status = 'up' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0)
-		            FROM probe_results r
-		            WHERE r.probe_id = p.id AND r.checked_at >= ?
+		            SELECT 100.0 * SUM(CASE WHEN pr.status = 'up' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0)
+		            FROM probe_results pr
+		            WHERE pr.probe_id = p.id AND pr.checked_at >= ?
 		        ), -1)
 		 FROM probes p
 		 LEFT JOIN devices d ON d.id = p.device_id
+		 LEFT JOIN racks r ON r.id = d.rack_id
 		 ORDER BY p.group_name, p.name`,
 		cutoff,
 	)
@@ -36,12 +37,13 @@ func (s *Store) ListProbes(ctx context.Context) ([]Probe, error) {
 	for rows.Next() {
 		var p Probe
 		var devID sql.NullInt64
+		var rackMode string
 		var insecureTLS, enabled int
 		var lastChecked sql.NullTime
 		if err := rows.Scan(
 			&p.ID, &p.Name, &p.GroupName, &p.Kind, &p.Target, &p.IntervalSec, &p.TimeoutMS,
 			&p.ExpectedStatus, &insecureTLS, &p.FailThreshold, &p.ConsecutiveFailures,
-			&devID, &p.DeviceName, &enabled,
+			&devID, &p.DeviceName, &rackMode, &enabled,
 			&p.LastStatus, &p.LastRTTMS, &p.LastLossPct, &p.LastError, &lastChecked, &p.CreatedAt,
 			&p.Uptime24hPct,
 		); err != nil {
@@ -49,6 +51,7 @@ func (s *Store) ListProbes(ctx context.Context) ([]Probe, error) {
 		}
 		p.InsecureTLS = insecureTLS != 0
 		p.Enabled = enabled != 0
+		p.BlueprintRack = devID.Valid && NormalizeRackMode(rackMode) == "blueprint"
 		if p.FailThreshold < 1 {
 			p.FailThreshold = 1
 		}
@@ -113,21 +116,23 @@ func (s *Store) ListProbesByRack(ctx context.Context, rackID int64) (map[int64][
 func (s *Store) GetProbe(ctx context.Context, id int64) (Probe, error) {
 	var p Probe
 	var devID sql.NullInt64
+	var rackMode string
 	var insecureTLS, enabled int
 	var lastChecked sql.NullTime
 	err := s.db.QueryRowContext(ctx,
 		`SELECT p.id, p.name, p.group_name, p.kind, p.target, p.interval_sec, p.timeout_ms,
 		        p.expected_status, p.insecure_tls, p.fail_threshold, p.consecutive_failures,
-		        p.device_id, COALESCE(d.name, ''), p.enabled,
+		        p.device_id, COALESCE(d.name, ''), COALESCE(r.mode, 'live'), p.enabled,
 		        p.last_status, p.last_rtt_ms, p.last_loss_pct, p.last_error, p.last_checked_at, p.created_at
 		 FROM probes p
 		 LEFT JOIN devices d ON d.id = p.device_id
+		 LEFT JOIN racks r ON r.id = d.rack_id
 		 WHERE p.id = ?`,
 		id,
 	).Scan(
 		&p.ID, &p.Name, &p.GroupName, &p.Kind, &p.Target, &p.IntervalSec, &p.TimeoutMS,
 		&p.ExpectedStatus, &insecureTLS, &p.FailThreshold, &p.ConsecutiveFailures,
-		&devID, &p.DeviceName, &enabled,
+		&devID, &p.DeviceName, &rackMode, &enabled,
 		&p.LastStatus, &p.LastRTTMS, &p.LastLossPct, &p.LastError, &lastChecked, &p.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -138,6 +143,7 @@ func (s *Store) GetProbe(ctx context.Context, id int64) (Probe, error) {
 	}
 	p.InsecureTLS = insecureTLS != 0
 	p.Enabled = enabled != 0
+	p.BlueprintRack = devID.Valid && NormalizeRackMode(rackMode) == "blueprint"
 	if p.FailThreshold < 1 {
 		p.FailThreshold = 1
 	}

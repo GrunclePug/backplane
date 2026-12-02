@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -246,9 +248,228 @@ type SuggestedCable struct {
 	Source      string
 }
 
+// PortSpeedCount summarizes free port counts per speed tier for rack capacity planning.
+type PortSpeedCount struct {
+	Label     string
+	SpeedMbps int
+	Free      int
+	Total     int
+}
+
+// PortGroup represents a contiguous run of ports on a device sharing (Kind, SpeedMbps, Face).
+type PortGroup struct {
+	Ports       []store.DevicePort
+	StartIdx    int
+	EndIdx      int
+	Kind        string
+	SpeedMbps   int
+	Face        string
+	CabledCount int
+}
+
+// Label returns a human-readable run label such as "Ports 1–16" or "Port 1".
+func (g PortGroup) Label() string {
+	if len(g.Ports) == 0 {
+		return "Ports"
+	}
+	if len(g.Ports) == 1 {
+		return g.Ports[0].Name
+	}
+	return fmt.Sprintf("Ports %d–%d", g.StartIdx, g.EndIdx)
+}
+
+// IDsCSV returns comma-separated port IDs for batch group updates.
+func (g PortGroup) IDsCSV() string {
+	parts := make([]string, len(g.Ports))
+	for i, p := range g.Ports {
+		parts[i] = strconv.FormatInt(p.ID, 10)
+	}
+	return strings.Join(parts, ",")
+}
+
+// FaceLabel returns a user-friendly side label ("Front", "Rear", or "Passthrough").
+func (g PortGroup) FaceLabel() string {
+	return FormatPortFaceLabel(g.Face)
+}
+
+// FormatPortFaceLabel normalizes a stored port face to UI copy ("Front", "Rear", "Passthrough").
+func FormatPortFaceLabel(face string) string {
+	switch face {
+	case "rear":
+		return "Rear"
+	case "both":
+		return "Passthrough"
+	default:
+		return "Front"
+	}
+}
+
+// IsPresetPortSpeed reports whether mbps is present in the standard port speed dropdown options.
+func IsPresetPortSpeed(mbps int) bool {
+	switch mbps {
+	case 0, 100, 1000, 2500, 5000, 10000, 25000, 40000, 50000, 100000:
+		return true
+	default:
+		return false
+	}
+}
+
+// namesIncrementByOne reports whether b is the immediate +1 numbered successor of a
+// sharing identical surrounding text — e.g. "Port 1" -> "Port 2", "Port 1 (2.5G)" -> "Port 2 (2.5G)",
+// "SFP+ 25 (10G)" -> "SFP+ 26 (10G)", "SFP28 1" -> "SFP28 2", "K01" -> "K02" — while rejecting
+// gaps ("eth0" -> "eth10") and distinct names ("WAN" -> "LAN").
+func namesIncrementByOne(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" || a == b {
+		return false
+	}
+	pre := 0
+	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < len(a)-pre && suf < len(b)-pre && a[len(a)-1-suf] == b[len(b)-1-suf] {
+		suf++
+	}
+	aStart, bStart := pre, pre
+	for aStart > 0 && a[aStart-1] >= '0' && a[aStart-1] <= '9' {
+		aStart--
+		bStart--
+	}
+	aEnd, bEnd := len(a)-suf, len(b)-suf
+	for aEnd < len(a) && a[aEnd] >= '0' && a[aEnd] <= '9' && bEnd < len(b) && b[bEnd] >= '0' && b[bEnd] <= '9' {
+		aEnd++
+		bEnd++
+	}
+	if a[:aStart] != b[:bStart] || a[aEnd:] != b[bEnd:] {
+		return false
+	}
+	aNumStr, bNumStr := a[aStart:aEnd], b[bStart:bEnd]
+	if aNumStr == "" || bNumStr == "" {
+		return false
+	}
+	for i := 0; i < len(aNumStr); i++ {
+		if aNumStr[i] < '0' || aNumStr[i] > '9' {
+			return false
+		}
+	}
+	for i := 0; i < len(bNumStr); i++ {
+		if bNumStr[i] < '0' || bNumStr[i] > '9' {
+			return false
+		}
+	}
+	na, errA := strconv.Atoi(aNumStr)
+	nb, errB := strconv.Atoi(bNumStr)
+	return errA == nil && errB == nil && nb == na+1
+}
+
+// GroupConsecutivePorts compresses a device's sorted ports into contiguous runs sharing (Kind, SpeedMbps, Face)
+// and a contiguous sequential naming series so gaps (e.g. 1,2,5,6 or eth0,eth10) and custom names stay cleanly separated.
+func GroupConsecutivePorts(ports []store.DevicePort, cabled map[int64]bool) []PortGroup {
+	if len(ports) == 0 {
+		return nil
+	}
+	var groups []PortGroup
+	for _, p := range ports {
+		kind := store.NormalizePortKind(p.Kind)
+		face := p.Face
+		if face != "rear" && face != "both" {
+			face = "front"
+		}
+		isCabled := cabled[p.ID]
+		if len(groups) > 0 {
+			last := &groups[len(groups)-1]
+			prev := last.Ports[len(last.Ports)-1]
+			if p.PortIdx == last.EndIdx+1 && last.Kind == kind && last.SpeedMbps == p.SpeedMbps && last.Face == face && namesIncrementByOne(prev.Name, p.Name) {
+				last.Ports = append(last.Ports, p)
+				last.EndIdx = p.PortIdx
+				if isCabled {
+					last.CabledCount++
+				}
+				continue
+			}
+		}
+		cnt := 0
+		if isCabled {
+			cnt = 1
+		}
+		groups = append(groups, PortGroup{
+			Ports:       []store.DevicePort{p},
+			StartIdx:    p.PortIdx,
+			EndIdx:      p.PortIdx,
+			Kind:        kind,
+			SpeedMbps:   p.SpeedMbps,
+			Face:        face,
+			CabledCount: cnt,
+		})
+	}
+	return groups
+}
+
+// ComputeRackPortCapacity computes total ports, free ports, and free-port breakdown by speed tier.
+func ComputeRackPortCapacity(portsByDev map[int64][]store.DevicePort, cables []store.Cable) (totalPorts, freePorts int, bySpeed []PortSpeedCount) {
+	cabledPort := make(map[int64]bool, len(cables)*2)
+	for _, c := range cables {
+		cabledPort[c.PortAID] = true
+		cabledPort[c.PortBID] = true
+	}
+	buckets := make(map[int]*PortSpeedCount)
+	for _, list := range portsByDev {
+		for _, p := range list {
+			if p.Kind == "power" || p.Kind == "console" || p.Kind == "keystone" {
+				continue
+			}
+			totalPorts++
+			free := !cabledPort[p.ID]
+			if free {
+				freePorts++
+			}
+			spd := p.SpeedMbps
+			if spd <= 0 {
+				spd = store.DefaultSpeedForPortKind(p.Kind)
+			}
+			if spd <= 0 {
+				continue
+			}
+			b, ok := buckets[spd]
+			if !ok {
+				b = &PortSpeedCount{Label: FormatPortSpeed(spd), SpeedMbps: spd}
+				buckets[spd] = b
+			}
+			b.Total++
+			if free {
+				b.Free++
+			}
+		}
+	}
+	for _, b := range buckets {
+		bySpeed = append(bySpeed, *b)
+	}
+	slices.SortFunc(bySpeed, func(a, b PortSpeedCount) int {
+		return b.SpeedMbps - a.SpeedMbps
+	})
+	return totalPorts, freePorts, bySpeed
+}
+
+// IsResizableDevice reports whether dev should expose quick ±1U height controls in the inspector.
+func IsResizableDevice(dev store.Device) bool {
+	if dev.IsHosted() {
+		return false
+	}
+	if dev.IsContainer() {
+		return true
+	}
+	// Keep fixed physical UniFi presets at their authentic chassis height.
+	if MatchUniFiPreset(dev.Manufacturer, dev.Model, dev.FaceStyle) != "" {
+		return false
+	}
+	return true
+}
+
 // RackViewData holds everything needed to render the interactive rack workspace.
 type RackViewData struct {
 	Rack             store.Rack
+	AllRacks         []store.Rack
 	Face             string // front | rear | split
 	Devices          []store.Device
 	ChildrenByParent map[int64][]store.Device
@@ -260,13 +481,29 @@ type RackViewData struct {
 	SuggestedCables  []SuggestedCable
 	Live             store.RackLiveState
 	Summary          store.RackSummary
+	TotalPorts       int
+	FreePorts        int
+	FreePortsBySpeed []PortSpeedCount
 	Templates        []store.DeviceTemplate
 	Integrations     []store.Integration
 	LiveDevices      []store.LiveDevice
 	HighlightPortID  int64
+	OverviewTab      string // overview | cables
+	ActionResult     string
+	ActionError      string
 	WarmingUp        bool
 	ReadOnly         bool
 	Compact          bool
+}
+
+// RackSettingsData backs the right-hand Rack Settings inspector drawer.
+type RackSettingsData struct {
+	Rack         store.Rack
+	Summary      store.RackSummary
+	Face         string
+	ActionResult string
+	ActionError  string
+	OOBSync      bool
 }
 
 // IntegrationStatusView summarizes live runtime health for one integration card.
@@ -297,7 +534,10 @@ type DeviceInspectorData struct {
 	AttachableDevices []store.Device
 	Templates         []store.DeviceTemplate
 	Ports             []store.DevicePort
+	PortGroups        []PortGroup
+	CabledPortIDs     map[int64]bool
 	Drives            []store.DeviceDrive
+	DrivePools        []string
 	LiveDrives        map[string]store.LiveDrive
 	LiveDevice        *store.LiveDevice
 	LivePorts         map[int]store.LivePort
@@ -310,6 +550,7 @@ type DeviceInspectorData struct {
 	LiveDevices       []store.LiveDevice
 	Integration       *store.Integration
 	ViewFace          string
+	ActiveTab         string // overview | ports | drives | devices | outlets | settings
 	WarmingUp         bool
 	ActionResult      string
 	ActionError       string
@@ -337,6 +578,8 @@ type CableInspectorData struct {
 	PortsByDev        map[int64][]store.DevicePort
 	OccupiedPortSides map[string]int64 // "portID:side" -> cableID
 	ViewFace          string
+	ActionResult      string
+	ActionError       string
 }
 
 // MountedDeviceRef describes where a discovered live device is already mounted.

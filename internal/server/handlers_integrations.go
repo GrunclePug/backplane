@@ -25,8 +25,15 @@ func (s *Server) handleIntegrationsPage(w http.ResponseWriter, r *http.Request) 
 	snaps := s.ints.Live().AllSnapshots()
 
 	rackNameByID := make(map[int64]string, len(racks))
+	blueprintRack := make(map[int64]bool, len(racks))
+	liveRacks := make([]store.Rack, 0, len(racks))
 	for _, rk := range racks {
 		rackNameByID[rk.ID] = rk.Name
+		if rk.IsBlueprint() {
+			blueprintRack[rk.ID] = true
+		} else {
+			liveRacks = append(liveRacks, rk)
+		}
 	}
 	allDevs, _ := s.store.ListAllDevices(r.Context())
 	devNameByID := make(map[int64]string, len(allDevs))
@@ -35,7 +42,7 @@ func (s *Server) handleIntegrationsPage(w http.ResponseWriter, r *http.Request) 
 	}
 	mounted := make(map[string]views.MountedDeviceRef)
 	for _, d := range allDevs {
-		if d.IntegrationID == nil || d.ExternalID == "" {
+		if blueprintRack[d.RackID] || d.IntegrationID == nil || d.ExternalID == "" {
 			continue
 		}
 		parentName := ""
@@ -72,7 +79,7 @@ func (s *Server) handleIntegrationsPage(w http.ResponseWriter, r *http.Request) 
 
 	s.render(w, r, http.StatusOK, views.IntegrationsPage(
 		s.pageMeta(r, "Integrations", "integrations"),
-		sites, racks, ints, liveDevs, clients, statuses, mounted,
+		sites, liveRacks, ints, liveDevs, clients, statuses, mounted,
 	))
 }
 
@@ -269,12 +276,26 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Guard against mounting the same live device twice across any rack.
+	targetRack, rerr := s.store.GetRack(r.Context(), rackID)
+	if rerr != nil {
+		redirectWithMsg(w, r, "/integrations", "err", "target rack not found")
+		return
+	}
+	if targetRack.IsBlueprint() {
+		redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("%s is a blueprint rack — switch it to Live mode before mounting live hardware", targetRack.Name))
+		return
+	}
+
+	// Guard against mounting the same live device twice across live racks (ignoring blueprint racks).
 	if allDevs, err := s.store.ListAllDevices(r.Context()); err == nil {
 		for _, d := range allDevs {
 			if d.IntegrationID != nil && *d.IntegrationID == intID && d.ExternalID == extID {
+				rk, rerr := s.store.GetRack(r.Context(), d.RackID)
+				if rerr == nil && rk.IsBlueprint() {
+					continue
+				}
 				rackLabel := fmt.Sprintf("rack #%d", d.RackID)
-				if rk, rerr := s.store.GetRack(r.Context(), d.RackID); rerr == nil && rk.Name != "" {
+				if rerr == nil && rk.Name != "" {
 					rackLabel = rk.Name
 				}
 				redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("%s is already mounted in %s (U%d)", d.Name, rackLabel, d.UPosition))

@@ -22,6 +22,7 @@
 
   // --- In-App Confirmation Modal (replaces browser window.confirm) ---
   let pendingConfirm = null;
+  let confirmRestoreFocus = null;
 
   function openConfirmModal(message, onConfirm) {
     const modal = document.getElementById("bp-confirm-modal");
@@ -31,16 +32,23 @@
       if (window.confirm(message)) onConfirm();
       return;
     }
+    confirmRestoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     pendingConfirm = onConfirm;
     msgEl.textContent = message;
     modal.hidden = false;
-    okBtn.focus();
+    const cancelBtn = document.getElementById("bp-confirm-cancel-btn") || modal.querySelector("[data-confirm-cancel]");
+    (cancelBtn || okBtn).focus();
   }
 
   function closeConfirmModal() {
     const modal = document.getElementById("bp-confirm-modal");
+    const wasOpen = modal && !modal.hidden;
     if (modal) modal.hidden = true;
     pendingConfirm = null;
+    if (wasOpen && confirmRestoreFocus && document.contains(confirmRestoreFocus)) {
+      confirmRestoreFocus.focus();
+    }
+    confirmRestoreFocus = null;
   }
 
   function isHTMXForm(el) {
@@ -125,11 +133,35 @@
     }
   });
 
-  // --- Delegated Auto-Submit & Copy & Next-Free-IP ---
+  // --- Delegated Auto-Submit, Connector-Aware Speed Sync, Copy & Next-Free-IP ---
+  const PORT_KIND_DEFAULT_SPEED = {
+    rj45: "1000",
+    sfp: "1000",
+    sfp_plus: "10000",
+    sfp28: "25000",
+    qsfp: "40000",
+    keystone: "0",
+    console: "0",
+    power: "0",
+  };
+
   document.addEventListener("change", (e) => {
     const auto = e.target.closest("[data-auto-submit]");
     if (auto && auto.form) {
       auto.form.requestSubmit();
+      return;
+    }
+    const kindSync = e.target.closest("[data-port-kind-speed-sync]");
+    if (kindSync && kindSync.form) {
+      const speedSel = kindSync.form.querySelector("[data-port-speed-target]");
+      const defSpeed = PORT_KIND_DEFAULT_SPEED[kindSync.value];
+      if (speedSel && defSpeed !== undefined) {
+        speedSel.value = defSpeed;
+      }
+      const sideSel = kindSync.form.querySelector('select[name="port_face"]');
+      if (sideSel && kindSync.value === "keystone") {
+        sideSel.value = "both";
+      }
       return;
     }
     if (e.target.id === "widget-kind-select") {
@@ -977,9 +1009,18 @@
         const x2 = (rB.left - sRect.left + rB.width / 2) / scaleX;
         const y2 = (rB.top - sRect.top + rB.height / 2) / scaleY;
 
+        const dx = Math.abs(x2 - x1);
         const dy = Math.abs(y2 - y1);
-        const side = idx % 2 === 0 ? -1 : 1;
-        const bow = Math.min(82, 18 + dy * 0.16 + (idx % 4) * 8);
+        const cid = Number(c.id) || idx;
+        const side = cid % 2 === 0 ? -1 : 1;
+        // Keep short nearly-vertical adjacent-1U runs (e.g. patch panel -> switch directly below)
+        // tight and parallel instead of billowing into overlapping loops.
+        let bow;
+        if (dx < 28 && dy < 76) {
+          bow = Math.min(7, 2 + (cid % 3) * 2);
+        } else {
+          bow = Math.min(72, 14 + dy * 0.14 + (cid % 4) * 7);
+        }
         const cx1 = x1 + side * bow;
         const cy1 = y1 + (y2 - y1) * 0.28;
         const cx2 = x2 + side * bow;
@@ -1022,11 +1063,11 @@
           linesGroup.appendChild(dot);
         }
 
-        // Wide invisible hit-target trimmed ~11px away from both port jacks so clicking ports is never blocked
+        // Wide invisible hit-target trimmed cleanly away from both port jacks so clicking ports is never blocked
         // while clicking anywhere along the cable curve opens the Cable Inspector side menu.
         if (!readOnly) {
           const approxLen = Math.hypot(x2 - x1, y2 - y1) + bow * 1.4;
-          const trimT = Math.min(0.22, Math.max(0.05, 11 / Math.max(32, approxLen)));
+          const trimT = Math.min(0.28, Math.max(0.06, 11 / Math.max(28, approxLen)));
           const seg = trimCubicBezier([x1, y1], [cx1, cy1], [cx2, cy2], [x2, y2], trimT, 1 - trimT);
           const hitD = `M ${seg[0][0]} ${seg[0][1]} C ${seg[1][0]} ${seg[1][1]}, ${seg[2][0]} ${seg[2][1]}, ${seg[3][0]} ${seg[3][1]}`;
           const hit = document.createElementNS(ns, "path");
@@ -1214,17 +1255,107 @@
     syncPatchPortStates();
   }
 
+  function syncStudioFace(nextFace) {
+    const studio = document.getElementById("rack-studio");
+    const rackId = studio?.dataset.rackId;
+    if (!studio || !rackId || !nextFace) return;
+    studio.dataset.viewFace = nextFace;
+    const elev = document.getElementById("rack-elevations-live");
+    if (elev) elev.dataset.fragmentUrl = `/racks/${rackId}/fragment?face=${encodeURIComponent(nextFace)}`;
+    document.querySelectorAll("[data-face-switch]").forEach((btn) => {
+      const active = btn.dataset.faceSwitch === nextFace;
+      btn.classList.toggle("bg-raised", active);
+      btn.classList.toggle("text-ink", active);
+      btn.classList.toggle("font-medium", active);
+      btn.classList.toggle("shadow-xs", active);
+      btn.classList.toggle("text-mute", !active);
+    });
+    document.querySelectorAll('input[name="view_face"]').forEach((inp) => {
+      inp.value = nextFace;
+    });
+    const mountFace = nextFace === "rear" ? "rear" : "front";
+    document.querySelectorAll('[data-palette-mount-form] input[name="face"]').forEach((inp) => {
+      inp.value = mountFace;
+    });
+  }
+
+  function restoreInspectedSelection() {
+    if (patchState.active) return;
+    const insp = document.getElementById("inspector-panel");
+    if (!insp) return;
+    const portRoot = insp.querySelector("[data-inspected-port-id]");
+    if (portRoot) {
+      const pid = portRoot.dataset.inspectedPortId;
+      document.querySelectorAll(`[data-port-id="${pid}"]`).forEach((el) => el.classList.add("port-selected"));
+      return;
+    }
+    const devRoot = insp.querySelector("[data-inspected-device-id]");
+    if (devRoot) {
+      const did = devRoot.dataset.inspectedDeviceId;
+      document.querySelectorAll(`[data-device-id="${did}"], [data-child-device-id="${did}"]`).forEach((el) => {
+        el.classList.add("device-selected");
+      });
+    }
+  }
+
+  function rebindPatchStateAfterSwap() {
+    if (!patchState.active) return;
+    if (patchState.movingCable) {
+      const sel = `[data-port-id="${patchState.anchorPortId}"][data-port-side="${patchState.anchorSide}"]`;
+      const newAnchor = document.querySelector(sel);
+      if (!newAnchor) {
+        setPatchMode(true);
+        return;
+      }
+      // Verify the grabbed cable still exists on this canvas and terminates at the anchor port+side.
+      const canvas = newAnchor.closest("[data-rack-canvas]");
+      let cableValid = false;
+      try {
+        const list = JSON.parse(canvas?.dataset.cables || "[]");
+        const c = list.find((item) => String(item.id) === String(patchState.movingCable.id));
+        if (c) {
+          const aSide = c.port_a_side || "front";
+          const bSide = c.port_b_side || "front";
+          cableValid =
+            (String(c.port_a_id) === String(patchState.anchorPortId) && aSide === patchState.anchorSide) ||
+            (String(c.port_b_id) === String(patchState.anchorPortId) && bSide === patchState.anchorSide);
+        }
+      } catch {
+        cableValid = false;
+      }
+      if (!cableValid) {
+        setPatchMode(true);
+        return;
+      }
+      patchState.anchorEl = newAnchor;
+      patchState.canvas = canvas;
+      newAnchor.classList.add("port-selected");
+    } else if (patchState.portA) {
+      const sel = `[data-port-id="${patchState.portA}"][data-port-side="${patchState.portASide}"]`;
+      const newPortA = document.querySelector(sel);
+      if (!newPortA || newPortA.classList.contains("port-cabled")) {
+        setPatchMode(true);
+        return;
+      }
+      patchState.portAEl = newPortA;
+      patchState.canvas = newPortA.closest("[data-rack-canvas]");
+      newPortA.classList.add("port-selected");
+    }
+    syncPatchPortStates();
+  }
+
+  let pendingFaceXhr = null;
+  let dirtyRefreshRackId = null;
+
   function refreshRackElevations(rackId) {
+    if (pendingFaceXhr) {
+      dirtyRefreshRackId = rackId;
+      return;
+    }
     const el = document.getElementById("rack-elevations-live");
     if (el && window.htmx) {
       const url = el.dataset.fragmentUrl || `/racks/${rackId}/fragment`;
-      const p = window.htmx.ajax("GET", url, { target: "#rack-elevations-live", swap: "innerHTML" });
-      if (p && typeof p.then === "function") {
-        p.then(() => {
-          restoreSavedZoom();
-          drawRackCables(document);
-        });
-      }
+      window.htmx.ajax("GET", url, { target: "#rack-elevations-live", swap: "innerHTML" });
     } else {
       window.location.reload();
     }
@@ -1249,6 +1380,8 @@
       }
 
       if (patchState.active) {
+        const openSwitcher = document.querySelector("details[data-rack-switcher][open]");
+        if (openSwitcher) openSwitcher.removeAttribute("open");
         e.preventDefault();
         e.stopPropagation();
         const pid = portBtn.dataset.portId;
@@ -1414,6 +1547,12 @@
 
   // --- Selection, Cables, Zoom & Palette Filter Clicks ---
   document.addEventListener("click", (e) => {
+    // Always close the rack switcher dropdown when clicking outside it.
+    const openSwitcher = document.querySelector("details[data-rack-switcher][open]");
+    if (openSwitcher && !openSwitcher.contains(e.target)) {
+      openSwitcher.removeAttribute("open");
+    }
+
     const toggleCablesBtn = e.target.closest("[data-toggle-cables]");
     if (toggleCablesBtn) {
       cablesVisible = !cablesVisible;
@@ -1474,6 +1613,61 @@
       return;
     }
 
+    // Inspector client-side tab switching (works inside Device Inspector & Rack Overview)
+    const tabBtn = e.target.closest("[data-inspector-tab]");
+    if (tabBtn) {
+      const root = tabBtn.closest("[data-inspector-tabs-root]");
+      const targetTab = tabBtn.dataset.inspectorTab;
+      if (root && targetTab) {
+        root.dataset.activeTab = targetTab;
+        root.querySelectorAll('[role="tab"][data-inspector-tab]').forEach((b) => {
+          b.setAttribute("aria-selected", String(b.dataset.inspectorTab === targetTab));
+        });
+        root.querySelectorAll("[data-inspector-panel]").forEach((p) => {
+          p.hidden = p.dataset.inspectorPanel !== targetTab;
+        });
+      }
+      return;
+    }
+
+    // Visual Drive Quick-Add Builder: drive type & capacity preset chips
+    const driveTypeBtn = e.target.closest("[data-drive-type-pick]");
+    if (driveTypeBtn) {
+      const form = driveTypeBtn.closest("[data-drive-builder]");
+      const input = form?.querySelector("[data-drive-type-input]");
+      if (input) input.value = driveTypeBtn.dataset.driveTypePick;
+      form?.querySelectorAll("[data-drive-type-pick]").forEach((b) => {
+        const active = b === driveTypeBtn;
+        b.setAttribute("aria-pressed", String(active));
+        b.classList.toggle("bg-raised", active);
+        b.classList.toggle("text-ink", active);
+        b.classList.toggle("text-mute", !active);
+      });
+      return;
+    }
+
+    const driveSizeChip = e.target.closest("[data-drive-size-gb]");
+    if (driveSizeChip) {
+      const form = driveSizeChip.closest("[data-drive-builder]");
+      const input = form?.querySelector("[data-drive-size-input]");
+      if (input) input.value = driveSizeChip.dataset.driveSizeGb;
+      form?.querySelectorAll("[data-drive-size-gb]").forEach((c) => {
+        c.classList.toggle("bp-chip-active", c === driveSizeChip);
+      });
+      return;
+    }
+
+    // Hardware Palette Collapse Toggle
+    const paletteToggle = e.target.closest("[data-toggle-palette]");
+    if (paletteToggle) {
+      const studio = document.getElementById("rack-studio");
+      if (studio) {
+        const nextCollapsed = studio.dataset.paletteCollapsed !== "true";
+        applyPaletteCollapsed(nextCollapsed);
+      }
+      return;
+    }
+
     const filterBtn = e.target.closest("[data-palette-filter]");
     if (filterBtn) {
       const cat = filterBtn.dataset.paletteFilter;
@@ -1518,6 +1712,34 @@
     });
     drawRackCables(document);
     requestAnimationFrame(() => drawRackCables(document));
+  }
+
+  function applyPaletteCollapsed(collapsed) {
+    const studio = document.getElementById("rack-studio");
+    if (!studio) return;
+    studio.dataset.paletteCollapsed = collapsed ? "true" : "false";
+    const btn = document.querySelector("[data-toggle-palette]");
+    if (btn) {
+      btn.setAttribute("aria-pressed", String(!collapsed));
+      btn.classList.toggle("text-ink", !collapsed);
+      btn.classList.toggle("text-mute", collapsed);
+    }
+    try {
+      sessionStorage.setItem("bp_palette_collapsed", collapsed ? "1" : "0");
+    } catch {
+      // ignore
+    }
+    requestAnimationFrame(() => drawRackCables(document));
+  }
+
+  function restoreSavedPaletteState() {
+    try {
+      if (sessionStorage.getItem("bp_palette_collapsed") === "1") {
+        applyPaletteCollapsed(true);
+      }
+    } catch {
+      // ignore
+    }
   }
 
   function restoreSavedZoom() {
@@ -1784,23 +2006,35 @@
 
   // --- In-Place Live Rack Telemetry Patching (preserves zoom, drag, patch mode, tooltips) ---
   let telemetryPending = false;
+  let telemetryQueued = false;
   const LED_CLASSES = ["port-up-10g", "port-up-25g", "port-up-1g", "port-up-fe"];
 
   function patchRackTelemetry() {
     const studio = document.getElementById("rack-studio");
     const url = studio?.dataset?.telemetryUrl;
-    if (!url || telemetryPending) return;
+    if (!url) return;
+    if (telemetryPending) {
+      telemetryQueued = true;
+      return;
+    }
     telemetryPending = true;
+    telemetryQueued = false;
 
     fetch(url, { headers: { Accept: "application/json" } })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!data) return;
+        if (data.mode && studio.dataset.rackMode && data.mode !== studio.dataset.rackMode) {
+          window.location.reload();
+          return;
+        }
 
         // 1. Update summary strip
         const poeEl = document.querySelector('[data-tele-summary="poe"]');
         if (poeEl) {
           poeEl.textContent = data.poe_w_known ? `${Number(data.live_poe_w).toFixed(1)} W` : "—";
+          const poeWrap = poeEl.closest("[data-tele-poe-wrap]");
+          if (poeWrap) poeWrap.hidden = !data.poe_w_known;
         }
         const liveEl = document.querySelector('[data-tele-summary="live"]');
         if (liveEl) {
@@ -1904,6 +2138,10 @@
       })
       .finally(() => {
         telemetryPending = false;
+        if (telemetryQueued) {
+          telemetryQueued = false;
+          patchRackTelemetry();
+        }
       });
   }
 
@@ -1918,10 +2156,56 @@
     });
   }
 
-  // --- Keyboard Shortcuts in Rack Studio ---
+  // --- Keyboard Shortcuts, Modal Focus Trap & Tab Arrow Navigation ---
   document.addEventListener("keydown", (e) => {
+    const confirmModal = document.getElementById("bp-confirm-modal");
+    if (confirmModal && !confirmModal.hidden) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeConfirmModal();
+        return;
+      }
+      if (e.key === "Tab") {
+        const focusables = [...confirmModal.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && (document.activeElement === first || !confirmModal.contains(document.activeElement))) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && (document.activeElement === last || !confirmModal.contains(document.activeElement))) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+        return;
+      }
+      return;
+    }
+
+    // Arrow-key navigation between inspector tabs per WAI-ARIA tablist pattern.
+    const focusedTab = e.target?.closest?.('[role="tab"][data-inspector-tab]');
+    if (focusedTab && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End")) {
+      const tablist = focusedTab.closest('[role="tablist"]');
+      const tabs = tablist ? [...tablist.querySelectorAll('[role="tab"][data-inspector-tab]')] : [];
+      const idx = tabs.indexOf(focusedTab);
+      if (idx >= 0 && tabs.length > 1) {
+        e.preventDefault();
+        let nextIdx = idx;
+        if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+        else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = tabs.length - 1;
+        tabs[nextIdx].focus();
+        tabs[nextIdx].click();
+      }
+      return;
+    }
+
     if (e.key === "Escape") {
       closeConfirmModal();
+      const openSwitcher = document.querySelector("details[data-rack-switcher][open]");
+      if (openSwitcher) openSwitcher.removeAttribute("open");
       if (patchState.active && (patchState.portA || patchState.movingCable)) {
         setPatchMode(true);
       } else if (patchState.active) {
@@ -1954,13 +2238,13 @@
 
     switch (e.key.toLowerCase()) {
       case "f":
-        window.location.href = `/racks/${rackId}?face=front`;
+        document.querySelector('[data-face-switch="front"]')?.click();
         break;
       case "r":
-        window.location.href = `/racks/${rackId}?face=rear`;
+        document.querySelector('[data-face-switch="rear"]')?.click();
         break;
       case "s":
-        window.location.href = `/racks/${rackId}?face=split`;
+        document.querySelector('[data-face-switch="split"]')?.click();
         break;
       case "c":
         document.querySelector("[data-toggle-cables]")?.click();
@@ -2087,9 +2371,30 @@
     setInterval(tick, 1000);
   }
 
+  let cableResizeRaf = 0;
+
+  function scheduleCableRedraw() {
+    if (cableResizeRaf) return;
+    cableResizeRaf = requestAnimationFrame(() => {
+      cableResizeRaf = 0;
+      drawRackCables(document);
+    });
+  }
+
+  function observeStageResize() {
+    if (typeof ResizeObserver === "undefined") return;
+    const stage = document.querySelector(".studio-stage");
+    if (!stage || stage._bpObserved) return;
+    stage._bpObserved = true;
+    const ro = new ResizeObserver(() => scheduleCableRedraw());
+    ro.observe(stage);
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
+    restoreSavedPaletteState();
     restoreSavedZoom();
     drawRackCables(document);
+    observeStageResize();
     syncWidgetFormFields();
     connectSSE();
     startClock();
@@ -2106,19 +2411,107 @@
     }
   });
 
-  document.addEventListener("htmx:afterSwap", () => {
+  // Refresh rack elevations in-place whenever an HTMX inspector mutation sets HX-Trigger: {"bpRackDirty":true}.
+  document.body.addEventListener("bpRackDirty", () => {
+    const rackId = document.getElementById("rack-studio")?.dataset.rackId;
+    if (rackId) {
+      refreshRackElevations(rackId);
+    }
+  });
+
+  // Prevent out-of-order elevation refreshes from undoing a newer Front/Rear/Split face switch.
+  let elevSwapGen = 0;
+
+  document.addEventListener("htmx:beforeRequest", (e) => {
+    const faceBtn = e.detail?.elt?.closest?.("[data-face-switch]");
+    if (faceBtn?.dataset.faceSwitch && e.detail?.xhr) {
+      pendingFaceXhr = e.detail.xhr;
+    }
+    const target = e.detail?.target;
+    if (target && target.id === "rack-elevations-live" && e.detail?.xhr) {
+      e.detail.xhr._bpElevGen = ++elevSwapGen;
+    }
+  });
+
+  document.addEventListener("htmx:beforeSwap", (e) => {
+    const target = e.detail?.target;
+    if (target && target.id === "rack-elevations-live" && e.detail?.xhr?._bpElevGen) {
+      if (e.detail.xhr._bpElevGen !== elevSwapGen) {
+        e.detail.shouldSwap = false;
+      }
+    }
+  });
+
+  // Keep every Rack Studio HTMX request aligned with the current active face (single source of truth).
+  document.addEventListener("htmx:configRequest", (e) => {
+    const studio = document.getElementById("rack-studio");
+    if (!studio) return;
+    const elt = e.detail?.elt;
+    if (!elt || !studio.contains(elt) || elt.closest?.("[data-face-switch]")) return;
+    const curFace = studio.dataset.viewFace || "front";
+    const params = e.detail.parameters;
+    if (elt.matches?.("[data-palette-mount-form]")) {
+      params.face = curFace === "rear" ? "rear" : "front";
+      params.view_face = curFace;
+    } else if (params && Object.prototype.hasOwnProperty.call(params, "view_face")) {
+      params.view_face = curFace;
+    }
+    if (typeof e.detail.path === "string") {
+      if (/\/racks\/\d+\/(mode|update)$/.test(e.detail.path) && params && Object.prototype.hasOwnProperty.call(params, "face")) {
+        params.face = curFace;
+      }
+      if (/^\/actions\/devices\//.test(e.detail.path) && params) {
+        params.view_face = curFace;
+      }
+      // Slot picker ?face= specifies the clicked rail (front/rear), not the studio view mode (split).
+      const isSlotPicker = Boolean(elt.closest?.("[data-drop-face]")) || /\/racks\/\d+\/slot\/\d+/.test(e.detail.path);
+      if (!isSlotPicker && /[?&]face=/.test(e.detail.path)) {
+        e.detail.path = e.detail.path.replace(/([?&]face=)[^&]*/, `$1${encodeURIComponent(curFace)}`);
+      }
+    }
+  });
+
+  document.addEventListener("htmx:afterSwap", (e) => {
     if (activeHoverPort && !document.contains(activeHoverPort)) {
       hidePortCard();
     } else {
       clearTraceHighlights();
     }
-    restoreSavedZoom();
-    drawRackCables(document);
-    requestAnimationFrame(() => drawRackCables(document));
+    const target = e.detail?.target;
+    const touchedCanvas =
+      !target ||
+      target.id === "rack-elevations-live" ||
+      (target.querySelector && Boolean(target.querySelector("[data-rack-canvas]")));
+    if (touchedCanvas) {
+      const stageFaceEl = document.querySelector("#rack-elevations-live [data-stage-face]");
+      if (stageFaceEl?.dataset.stageFace) {
+        syncStudioFace(stageFaceEl.dataset.stageFace);
+      }
+      restoreSavedZoom();
+      drawRackCables(document);
+      rebindPatchStateAfterSwap();
+      restoreInspectedSelection();
+      requestAnimationFrame(() => drawRackCables(document));
+    }
+  });
+
+  document.addEventListener("htmx:afterRequest", (e) => {
+    if (pendingFaceXhr && e.detail?.xhr === pendingFaceXhr) {
+      pendingFaceXhr = null;
+      const queuedRack = dirtyRefreshRackId;
+      dirtyRefreshRackId = null;
+      if (queuedRack) {
+        refreshRackElevations(queuedRack);
+      }
+    }
+  });
+
+  document.addEventListener("htmx:responseError", (e) => {
+    const msg = (e.detail?.xhr?.responseText || "").trim();
+    showToast(msg || "Request failed — please try again", true);
   });
 
   window.addEventListener("resize", () => {
-    drawRackCables(document);
-    requestAnimationFrame(() => drawRackCables(document));
+    scheduleCableRedraw();
   });
 })();

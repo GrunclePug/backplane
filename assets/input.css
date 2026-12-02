@@ -94,6 +94,241 @@ body {
   transition: opacity 120ms ease;
 }
 
+/* Subtle dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2d333d transparent;
+}
+
+/* UniFi-inspired Slim Left Icon Rail */
+.bp-rail-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  color: var(--color-mute);
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.bp-rail-item:hover {
+  color: var(--color-ink);
+  background-color: rgba(255, 255, 255, 0.055);
+}
+
+.bp-rail-item.bp-rail-active {
+  color: #60a5fa;
+  background-color: rgba(47, 124, 246, 0.14);
+}
+
+.bp-rail-item.bp-rail-active::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: var(--color-accent);
+}
+
+.bp-rail-item[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%) translateX(-4px);
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: var(--color-raised);
+  border: 1px solid var(--color-line-strong);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+  transition: opacity 100ms ease, transform 100ms ease;
+  z-index: 60;
+}
+
+.bp-rail-item[data-tooltip]:hover::after,
+.bp-rail-item[data-tooltip]:focus-visible::after {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0);
+}
+
+/* Rack Studio Responsive Flex Workbench */
+.studio-body {
+  display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
+  flex-direction: column;
+}
+
+@media (min-width: 1024px) {
+  .studio-body {
+    flex-direction: row;
+    overflow: hidden;
+  }
+}
+
+.studio-palette {
+  width: 100%;
+  flex-shrink: 0;
+  transition: width 150ms ease, opacity 120ms ease;
+}
+
+@media (min-width: 1024px) {
+  .studio-palette {
+    width: 204px;
+  }
+}
+
+@media (min-width: 1400px) {
+  .studio-palette {
+    width: 232px;
+  }
+}
+
+@media (min-width: 1024px) {
+  #rack-studio[data-palette-collapsed="true"] .studio-palette {
+    display: none;
+  }
+}
+
+@media (max-height: 600px) {
+  .bp-rail-item {
+    height: 30px;
+    width: 34px;
+  }
+}
+
+.studio-stage {
+  flex: 1 1 0%;
+  min-width: 0;
+  position: relative;
+  container-type: inline-size;
+  container-name: rack-stage;
+}
+
+.studio-split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+@container rack-stage (min-width: 1120px) {
+  .studio-split-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.studio-inspector {
+  width: 100%;
+  flex-shrink: 0;
+}
+
+@media (min-width: 1024px) {
+  .studio-inspector {
+    width: 326px;
+  }
+}
+
+@media (min-width: 1400px) {
+  .studio-inspector {
+    width: 368px;
+  }
+}
+
+/* Calm UniFi-inspired Controls & Inspector Tabs */
+.bp-segmented {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 7px;
+  border: 1px solid var(--color-line);
+  background: var(--color-well);
+  padding: 2px;
+  gap: 1px;
+}
+
+.bp-tab-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--color-line);
+  margin: 0 -16px;
+  padding: 0 16px;
+}
+
+.bp-tab {
+  position: relative;
+  padding: 8px 10px 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-mute);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 120ms ease;
+}
+
+.bp-tab:hover {
+  color: var(--color-ink);
+}
+
+.bp-tab[aria-selected="true"] {
+  color: var(--color-ink);
+}
+
+.bp-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--color-accent);
+}
+
+.bp-card {
+  border-radius: 8px;
+  border: 1px solid var(--color-line);
+  background: rgba(13, 15, 18, 0.52);
+}
+
+.bp-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  padding: 3px 8px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--color-mute);
+  cursor: pointer;
+  transition: border-color 110ms ease, color 110ms ease, background-color 110ms ease;
+}
+
+.bp-chip:hover {
+  border-color: var(--color-line-strong);
+  color: var(--color-ink);
+}
+
+.bp-chip.bp-chip-active {
+  border-color: var(--color-accent);
+  background: rgba(47, 124, 246, 0.16);
+  color: #dbeafe;
+}
+
 /* Blueprint studio dot grid behind the physical rack cabinet */
 .bench-grid {
   background-color: #101216;
@@ -201,7 +436,7 @@ body {
 .patch-panel-row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
   width: 100%;
 }
 
@@ -210,11 +445,11 @@ body {
   min-width: 0;
   display: grid;
   grid-template-columns: repeat(var(--bay-cols, 6), minmax(0, 1fr));
-  gap: 2px;
+  gap: 1.5px;
   background: rgba(7, 9, 13, 0.92);
   border: 1px solid #2b3342;
   border-radius: 2px;
-  padding: 2px;
+  padding: 1.5px;
 }
 
 .patch-panel-bay .port-jack {

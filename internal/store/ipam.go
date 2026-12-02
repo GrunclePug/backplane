@@ -409,11 +409,15 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 		mac = strings.ToLower(strings.TrimSpace(mac))
 
 		var existingID int64
-		var existingStatus, existingHost, existingMAC string
+		var existingStatus, existingHost, existingMAC, existingRackMode string
 		err := s.db.QueryRowContext(ctx,
-			`SELECT id, status, hostname, mac FROM ip_allocations WHERE network_id = ? AND ip = ?`,
+			`SELECT a.id, a.status, a.hostname, a.mac, COALESCE(r.mode, 'live')
+			 FROM ip_allocations a
+			 LEFT JOIN devices d ON d.id = a.device_id
+			 LEFT JOIN racks r ON r.id = d.rack_id
+			 WHERE a.network_id = ? AND a.ip = ?`,
 			netID, ip,
-		).Scan(&existingID, &existingStatus, &existingHost, &existingMAC)
+		).Scan(&existingID, &existingStatus, &existingHost, &existingMAC, &existingRackMode)
 		if errors.Is(err, sql.ErrNoRows) {
 			_, err = s.db.ExecContext(ctx,
 				`INSERT INTO ip_allocations (network_id, ip, hostname, mac, status, device_id, last_seen_at)
@@ -426,8 +430,11 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 			return err
 		}
 
-		// Protect manual static/reserved entries from being clobbered by conflicting live leases.
-		if existingStatus == "static" || existingStatus == "reserved" {
+		// Manual "reserved" entries are ALWAYS protected (even when linked to planned Blueprint gear).
+		// Active "static" entries in Live racks are also protected and flag MAC conflicts.
+		// Paused "static" entries linked to Blueprint racks preserve their status & device link
+		// while suppressing conflict alerts until the rack returns to Live mode.
+		if existingStatus == "reserved" || (existingStatus == "static" && NormalizeRackMode(existingRackMode) != "blueprint") {
 			if existingMAC != "" && mac != "" && !strings.EqualFold(existingMAC, mac) {
 				_, err = s.db.ExecContext(ctx,
 					`UPDATE ip_allocations
@@ -451,6 +458,17 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 			return err
 		}
 
+		if existingStatus == "static" && NormalizeRackMode(existingRackMode) == "blueprint" {
+			_, err = s.db.ExecContext(ctx,
+				`UPDATE ip_allocations
+				 SET conflict_mac = '',
+				     conflict_hostname = ''
+				 WHERE id = ?`,
+				existingID,
+			)
+			return err
+		}
+
 		_, err = s.db.ExecContext(ctx,
 			`UPDATE ip_allocations
 			 SET hostname = CASE WHEN ? != '' THEN ? ELSE hostname END,
@@ -465,12 +483,12 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 		return err
 	}
 
-	// 1. Mounted rack devices with mgmt_ip (scoped by their rack's site_id).
+	// 1. Mounted live-rack devices with mgmt_ip (scoped by their rack's site_id; blueprint racks excluded).
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT d.id, r.site_id, d.name, d.mgmt_ip, d.mac, d.updated_at
 		 FROM devices d
 		 JOIN racks r ON r.id = d.rack_id
-		 WHERE d.mgmt_ip != ''`,
+		 WHERE d.mgmt_ip != '' AND r.mode != 'blueprint'`,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("query rack devices for ipam reconcile: %w", err)

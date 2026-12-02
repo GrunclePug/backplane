@@ -2,11 +2,41 @@ package views
 
 import "strconv"
 
-func topNavClass(active, current string) string {
+func ariaCurrentPage(active, current string) string {
 	if active == current {
-		return "relative h-12 px-3 inline-flex items-center text-[13px] font-medium text-ink after:content-[''] after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:bg-accent"
+		return "page"
 	}
-	return "h-12 px-3 inline-flex items-center text-[13px] text-mute hover:text-ink transition-colors"
+	return ""
+}
+
+func railItemClass(active, current string) string {
+	if active == current {
+		return "bp-rail-item bp-rail-active"
+	}
+	return "bp-rail-item"
+}
+
+func mobileNavClass(active, current string) string {
+	if active == current {
+		return "shrink-0 rounded-md bg-accent/15 px-2.5 py-1 text-xs font-medium text-ink"
+	}
+	return "shrink-0 rounded-md px-2.5 py-1 text-xs text-mute hover:text-ink transition-colors"
+}
+
+func mainColumnClass(fullBleed bool) string {
+	if fullBleed {
+		return "flex-1 min-w-0 min-h-screen lg:h-screen lg:overflow-hidden flex flex-col"
+	}
+	return "flex-1 min-w-0 min-h-screen flex flex-col"
+}
+
+templ BackplaneLogoSVG() {
+	<svg width="20" height="20" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+		<rect x="1" y="1" width="16" height="16" rx="2" stroke="#8C95A3" stroke-width="1.25"></rect>
+		<rect x="3.5" y="4" width="11" height="2.6" rx="0.6" fill="#D5DAE0"></rect>
+		<rect x="3.5" y="8" width="11" height="2.6" rx="0.6" fill="#2F7CF6"></rect>
+		<rect x="3.5" y="12" width="7" height="2.2" rx="0.6" fill="#596270"></rect>
+	</svg>
 }
 
 templ AppShell(meta PageMeta) {
@@ -15,74 +45,185 @@ templ AppShell(meta PageMeta) {
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
-			<meta name="htmx-config" content='{"allowEval":false}'/>
+			<meta name="htmx-config" content='{"allowEval":false,"historyCacheSize":0,"refreshOnHistoryMiss":true}'/>
 			<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect x='1' y='1' width='16' height='16' rx='2' fill='%23181b20' stroke='%238C95A3'/%3E%3Crect x='3.5' y='4' width='11' height='2.6' rx='0.6' fill='%23D5DAE0'/%3E%3Crect x='3.5' y='8' width='11' height='2.6' rx='0.6' fill='%232F7CF6'/%3E%3Crect x='3.5' y='12' width='7' height='2.2' rx='0.6' fill='%23596270'/%3E%3C/svg%3E"/>
 			<title>{ meta.Title } — backplane</title>
 			<link rel="stylesheet" href="/assets/app.css"/>
 			<script src="/assets/htmx.min.js" defer></script>
 			<script src="/assets/app.js" defer></script>
 		</head>
-		<body class="min-h-screen bg-base text-ink antialiased flex flex-col" data-sse-url={ meta.SSEURL }>
-			<header class="sticky top-0 z-30 h-12 shrink-0 border-b border-line bg-panel/95 backdrop-blur-sm px-4 flex items-center justify-between gap-4">
-				<div class="flex items-center gap-5 min-w-0">
-					<a href="/racks" class="flex items-center gap-2.5 text-ink shrink-0">
-						<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-							<rect x="1" y="1" width="16" height="16" rx="2" stroke="#8C95A3" stroke-width="1.25"></rect>
-							<rect x="3.5" y="4" width="11" height="2.6" rx="0.6" fill="#D5DAE0"></rect>
-							<rect x="3.5" y="8" width="11" height="2.6" rx="0.6" fill="#2F7CF6"></rect>
-							<rect x="3.5" y="12" width="7" height="2.2" rx="0.6" fill="#596270"></rect>
+		<body
+			class="min-h-screen bg-base text-ink antialiased flex flex-col md:flex-row"
+			if meta.SSEURL != "" {
+				data-sse-url={ meta.SSEURL }
+			}
+		>
+			<!-- Slim Left Icon Rail (Desktop md+, UniFi-inspired control-plane chrome) -->
+			<aside class="bp-rail hidden md:flex flex-col shrink-0 w-[52px] border-r border-line bg-panel sticky top-0 h-screen z-40 select-none">
+				<a
+					href="/racks"
+					class="h-[52px] flex items-center justify-center border-b border-line hover:bg-raised/60 transition-colors"
+					title="backplane"
+					aria-label="backplane"
+				>
+					@BackplaneLogoSVG()
+				</a>
+				<nav class="flex-1 flex flex-col items-center py-2.5 gap-1" aria-label="Primary">
+					<a href="/racks" class={ railItemClass(meta.Active, "racks") } aria-current={ ariaCurrentPage(meta.Active, "racks") } data-tooltip="Racks" aria-label="Racks">
+						<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<rect x="4" y="3" width="16" height="6" rx="1.5"></rect>
+							<rect x="4" y="9" width="16" height="6" rx="1.5"></rect>
+							<rect x="4" y="15" width="16" height="6" rx="1.5"></rect>
+							<line x1="8" y1="6" x2="8.01" y2="6"></line>
+							<line x1="8" y1="12" x2="8.01" y2="12"></line>
+							<line x1="8" y1="18" x2="8.01" y2="18"></line>
 						</svg>
-						<span class="text-sm font-semibold tracking-tight">backplane</span>
 					</a>
-					<nav class="flex items-center overflow-x-auto" aria-label="Primary">
-						<a href="/racks" class={ topNavClass(meta.Active, "racks") }>Racks</a>
-						<a href="/dashboards" class={ topNavClass(meta.Active, "dashboards") }>Dashboards</a>
-						<a href="/integrations" class={ topNavClass(meta.Active, "integrations") }>Integrations</a>
-						<a href="/clients" class={ topNavClass(meta.Active, "clients") }>Clients</a>
-						<a href="/ipam" class={ topNavClass(meta.Active, "ipam") }>Networks</a>
-						<a href="/probes" class={ topNavClass(meta.Active, "probes") }>Monitors</a>
-						<a href="/audit" class={ topNavClass(meta.Active, "audit") }>Activity</a>
-						<a href="/backups" class={ topNavClass(meta.Active, "backups") }>Backups</a>
-					</nav>
-				</div>
-				<div class="flex items-center gap-4 shrink-0 text-xs">
-					<div class="hidden sm:flex items-center gap-1.5 text-mute" title="Live telemetry stream">
-						<span id="sse-status-dot" class="h-2 w-2 rounded-full bg-warn"></span>
-						<span id="sse-status-label" class="font-mono text-[11px]">Connecting</span>
-					</div>
-					<div class="h-4 w-px bg-line hidden sm:block"></div>
-					<a href="/account" class="font-mono text-mute hover:text-ink transition-colors hidden md:inline" title="Account &amp; password">{ meta.Username }</a>
-					<form method="POST" action="/logout">
-						<button type="submit" class="rounded border border-line bg-raised px-2.5 py-1 text-xs text-mute hover:border-line-strong hover:text-ink transition-colors cursor-pointer">
-							Sign out
+					<a href="/dashboards" class={ railItemClass(meta.Active, "dashboards") } aria-current={ ariaCurrentPage(meta.Active, "dashboards") } data-tooltip="Dashboards" aria-label="Dashboards">
+						<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<rect x="3" y="3" width="8" height="8" rx="1.5"></rect>
+							<rect x="13" y="3" width="8" height="5" rx="1.5"></rect>
+							<rect x="13" y="10" width="8" height="11" rx="1.5"></rect>
+							<rect x="3" y="13" width="8" height="8" rx="1.5"></rect>
+						</svg>
+					</a>
+					<a href="/clients" class={ railItemClass(meta.Active, "clients") } aria-current={ ariaCurrentPage(meta.Active, "clients") } data-tooltip="Clients" aria-label="Clients">
+						<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<rect x="3" y="4" width="14" height="10" rx="1.5"></rect>
+							<path d="M7 18h6"></path>
+							<path d="M10 14v4"></path>
+							<rect x="15" y="11" width="6" height="9" rx="1.2"></rect>
+						</svg>
+					</a>
+					<a href="/ipam" class={ railItemClass(meta.Active, "ipam") } aria-current={ ariaCurrentPage(meta.Active, "ipam") } data-tooltip="Networks" aria-label="Networks">
+						<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<circle cx="12" cy="5" r="2.2"></circle>
+							<circle cx="6" cy="18" r="2.2"></circle>
+							<circle cx="18" cy="18" r="2.2"></circle>
+							<path d="M12 7.2V12"></path>
+							<path d="M12 12L6 15.8"></path>
+							<path d="M12 12L18 15.8"></path>
+						</svg>
+					</a>
+					<a href="/probes" class={ railItemClass(meta.Active, "probes") } aria-current={ ariaCurrentPage(meta.Active, "probes") } data-tooltip="Monitors" aria-label="Monitors">
+						<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<polyline points="3 12 7 12 10 5 14 19 17 12 21 12"></polyline>
+						</svg>
+					</a>
+					<a href="/integrations" class={ railItemClass(meta.Active, "integrations") } aria-current={ ariaCurrentPage(meta.Active, "integrations") } data-tooltip="Integrations" aria-label="Integrations">
+						<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<path d="M10 13a4.5 4.5 0 0 0 6.4 0l2.1-2.1a4.5 4.5 0 0 0-6.4-6.4L10.8 5.8"></path>
+							<path d="M14 11a4.5 4.5 0 0 0-6.4 0l-2.1 2.1a4.5 4.5 0 0 0 6.4 6.4l1.3-1.3"></path>
+						</svg>
+					</a>
+					<a href="/templates" class={ railItemClass(meta.Active, "templates") } aria-current={ ariaCurrentPage(meta.Active, "templates") } data-tooltip="Hardware templates" aria-label="Hardware templates">
+						<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<polygon points="12 3 3 8 12 13 21 8 12 3"></polygon>
+							<polyline points="3 12.5 12 17.5 21 12.5"></polyline>
+							<polyline points="3 17 12 22 21 17"></polyline>
+						</svg>
+					</a>
+				</nav>
+				<div class="border-t border-line py-2.5 flex flex-col items-center gap-1">
+					<a href="/audit" class={ railItemClass(meta.Active, "audit") } aria-current={ ariaCurrentPage(meta.Active, "audit") } data-tooltip="Activity" aria-label="Activity">
+						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<circle cx="12" cy="12" r="8.5"></circle>
+							<polyline points="12 7.5 12 12 15.2 13.8"></polyline>
+						</svg>
+					</a>
+					<a href="/backups" class={ railItemClass(meta.Active, "backups") } aria-current={ ariaCurrentPage(meta.Active, "backups") } data-tooltip="Backups" aria-label="Backups">
+						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<ellipse cx="12" cy="6" rx="7.5" ry="3"></ellipse>
+							<path d="M4.5 6v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V6"></path>
+							<path d="M4.5 12v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-6"></path>
+						</svg>
+					</a>
+					<a href="/account" class={ railItemClass(meta.Active, "account") } aria-current={ ariaCurrentPage(meta.Active, "account") } data-tooltip={ "Account (" + meta.Username + ")" } aria-label="Account">
+						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<circle cx="12" cy="8.5" r="3.5"></circle>
+							<path d="M5 19.5a7 7 0 0 1 14 0"></path>
+						</svg>
+					</a>
+					<form method="POST" action="/logout" class="w-full flex justify-center">
+						<button type="submit" class="bp-rail-item cursor-pointer" data-tooltip="Sign out" aria-label="Sign out">
+							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<path d="M10 17l5-5-5-5"></path>
+								<path d="M15 12H4"></path>
+								<path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H15"></path>
+							</svg>
 						</button>
 					</form>
 				</div>
+			</aside>
+			<!-- Mobile Compact Top Header (< md) -->
+			<header class="md:hidden sticky top-0 z-30 h-12 shrink-0 border-b border-line bg-panel/95 backdrop-blur-sm px-3 flex items-center justify-between gap-2">
+				<a href="/racks" class="flex items-center gap-2 text-ink shrink-0">
+					@BackplaneLogoSVG()
+					<span class="text-sm font-semibold tracking-tight">backplane</span>
+				</a>
+				<nav class="flex items-center gap-0.5 overflow-x-auto" aria-label="Mobile navigation">
+					<a href="/racks" class={ mobileNavClass(meta.Active, "racks") }>Racks</a>
+					<a href="/dashboards" class={ mobileNavClass(meta.Active, "dashboards") }>Dashboards</a>
+					<a href="/clients" class={ mobileNavClass(meta.Active, "clients") }>Clients</a>
+					<a href="/ipam" class={ mobileNavClass(meta.Active, "ipam") }>Networks</a>
+					<a href="/probes" class={ mobileNavClass(meta.Active, "probes") }>Monitors</a>
+					<a href="/integrations" class={ mobileNavClass(meta.Active, "integrations") }>Integrations</a>
+					<a href="/templates" class={ mobileNavClass(meta.Active, "templates") }>Templates</a>
+					<a href="/audit" class={ mobileNavClass(meta.Active, "audit") }>Activity</a>
+					<a href="/backups" class={ mobileNavClass(meta.Active, "backups") }>Backups</a>
+					<a href="/account" class={ mobileNavClass(meta.Active, "account") }>Account</a>
+				</nav>
+				<form method="POST" action="/logout" class="shrink-0">
+					<button type="submit" class="rounded border border-line bg-raised px-2 py-1 text-[11px] text-mute hover:text-ink cursor-pointer">Out</button>
+				</form>
 			</header>
-			if meta.Flash != "" {
-				<div class="border-b border-good/30 bg-good/10 px-5 py-2 text-xs text-emerald-200 font-mono">
-					{ meta.Flash }
-				</div>
-			}
-			if meta.FlashErr != "" {
-				<div class="border-b border-bad/40 bg-bad/15 px-5 py-2 text-xs text-red-200 font-mono">
-					{ meta.FlashErr }
-				</div>
-			}
-			if meta.FullBleed {
-				<main class="flex-1 min-h-0 flex flex-col">
-					{ children... }
-				</main>
-			} else {
-				<main class="flex-1 mx-auto w-full max-w-[1440px] px-5 py-6">
-					{ children... }
-				</main>
-			}
+			<!-- Main Content Column -->
+			<div class={ mainColumnClass(meta.FullBleed) }>
+				if !meta.FullBleed {
+					<!-- Clean UniFi-style Top Context Strip on Standard Pages -->
+					<header class="hidden md:flex sticky top-0 z-30 h-[52px] shrink-0 border-b border-line bg-panel/95 backdrop-blur-sm px-6 items-center justify-between gap-4">
+						<div class="flex items-center gap-3 min-w-0">
+							<span class="text-[13px] font-semibold tracking-tight text-ink">backplane</span>
+							<span class="h-3.5 w-px bg-line"></span>
+							<span class="text-[13px] font-medium text-mute truncate">{ meta.Title }</span>
+						</div>
+						<div class="flex items-center gap-4 text-xs shrink-0">
+							if meta.SSEURL != "" {
+								<div class="flex items-center gap-1.5 text-mute" title="Live telemetry stream">
+									<span id="sse-status-dot" class="h-2 w-2 rounded-full bg-warn"></span>
+									<span id="sse-status-label" class="font-mono text-[11px]">Connecting</span>
+								</div>
+								<span class="h-3.5 w-px bg-line"></span>
+							}
+							<a href="/account" class="font-mono text-xs text-mute hover:text-ink transition-colors">{ meta.Username }</a>
+						</div>
+					</header>
+				}
+				if meta.Flash != "" {
+					<div class="border-b border-good/30 bg-good/10 px-5 py-2 text-xs text-emerald-200 flex items-center justify-between gap-3">
+						<span>{ meta.Flash }</span>
+					</div>
+				}
+				if meta.FlashErr != "" {
+					<div class="border-b border-bad/40 bg-bad/15 px-5 py-2 text-xs text-red-200 flex items-center justify-between gap-3">
+						<span>{ meta.FlashErr }</span>
+					</div>
+				}
+				if meta.FullBleed {
+					<main class="flex-1 min-h-0 flex flex-col">
+						{ children... }
+					</main>
+				} else {
+					<main class="flex-1 mx-auto w-full max-w-[1440px] px-5 md:px-7 py-6">
+						{ children... }
+					</main>
+				}
+			</div>
 			<!-- Floating Port Hover Telemetry Card -->
 			<div
 				id="bp-port-tooltip"
 				hidden
-				class="fixed z-50 w-64 pointer-events-none rounded border border-line-strong bg-[#15181e]/98 p-2.5 shadow-2xl backdrop-blur-sm"
+				class="fixed z-50 w-64 pointer-events-none rounded-lg border border-line-strong bg-[#15181e]/98 p-2.5 shadow-2xl backdrop-blur-sm"
 			></div>
 			<!-- In-App Confirmation Modal -->
 			<div
@@ -90,21 +231,23 @@ templ AppShell(meta PageMeta) {
 				hidden
 				role="dialog"
 				aria-modal="true"
+				aria-labelledby="bp-confirm-title"
+				aria-describedby="bp-confirm-message"
 				class="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-4"
 			>
-				<div class="w-full max-w-md rounded-md border border-line-strong bg-panel shadow-2xl overflow-hidden">
+				<div class="w-full max-w-md rounded-lg border border-line-strong bg-panel shadow-2xl overflow-hidden">
 					<div class="border-b border-line px-4 py-3 flex items-center justify-between">
-						<h2 class="text-sm font-semibold text-ink">Confirm action</h2>
+						<h2 id="bp-confirm-title" class="text-sm font-semibold text-ink">Confirm action</h2>
 						<button type="button" data-confirm-cancel class="text-mute hover:text-ink text-sm px-1 cursor-pointer" aria-label="Close">×</button>
 					</div>
 					<div class="px-4 py-4">
 						<p id="bp-confirm-message" class="text-sm text-ink/90 leading-relaxed"></p>
 					</div>
 					<div class="border-t border-line bg-well/60 px-4 py-2.5 flex items-center justify-end gap-2">
-						<button type="button" data-confirm-cancel class="rounded border border-line bg-raised px-3 py-1.5 text-xs font-medium text-mute hover:text-ink cursor-pointer">
+						<button type="button" id="bp-confirm-cancel-btn" data-confirm-cancel class="rounded-md border border-line bg-raised px-3 py-1.5 text-xs font-medium text-mute hover:text-ink cursor-pointer">
 							Cancel
 						</button>
-						<button type="button" id="bp-confirm-ok" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
+						<button type="button" id="bp-confirm-ok" class="rounded-md bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
 							Confirm
 						</button>
 					</div>
@@ -120,7 +263,7 @@ templ KioskShell(title string, sseURL string, refreshSec int) {
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
-			<meta name="htmx-config" content='{"allowEval":false}'/>
+			<meta name="htmx-config" content='{"allowEval":false,"historyCacheSize":0,"refreshOnHistoryMiss":true}'/>
 			<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect x='1' y='1' width='16' height='16' rx='2' fill='%23181b20' stroke='%238C95A3'/%3E%3Crect x='3.5' y='4' width='11' height='2.6' rx='0.6' fill='%23D5DAE0'/%3E%3Crect x='3.5' y='8' width='11' height='2.6' rx='0.6' fill='%232F7CF6'/%3E%3Crect x='3.5' y='12' width='7' height='2.2' rx='0.6' fill='%23596270'/%3E%3C/svg%3E"/>
 			<title>{ title } — backplane</title>
 			<link rel="stylesheet" href="/assets/app.css"/>
@@ -132,15 +275,16 @@ templ KioskShell(title string, sseURL string, refreshSec int) {
 			data-sse-url={ sseURL }
 			data-refresh-sec={ strconv.Itoa(max(refreshSec, 2)) }
 		>
-			<header class="h-10 shrink-0 border-b border-line bg-panel px-4 flex items-center justify-between">
+			<header class="h-11 shrink-0 border-b border-line bg-panel px-4 flex items-center justify-between">
 				<div class="flex items-center gap-3">
+					@BackplaneLogoSVG()
 					<span id="sse-status-dot" class="h-2 w-2 rounded-full bg-warn"></span>
 					<span class="text-xs font-semibold tracking-tight text-ink">backplane</span>
 					<span class="h-3.5 w-px bg-line"></span>
 					<h1 class="text-xs font-medium text-mute">{ title }</h1>
 				</div>
 				<div class="flex items-center gap-3 font-mono text-xs tabular">
-					<span class="rounded border border-line bg-raised px-2 py-0.5 font-sans text-[11px] text-good">Read-only display</span>
+					<span class="rounded-md border border-line bg-raised px-2 py-0.5 font-sans text-[11px] text-good">Read-only display</span>
 					<span id="kiosk-clock" class="text-ink">--:--:--</span>
 				</div>
 			</header>
@@ -150,7 +294,7 @@ templ KioskShell(title string, sseURL string, refreshSec int) {
 			<div
 				id="bp-port-tooltip"
 				hidden
-				class="fixed z-50 w-64 pointer-events-none rounded border border-line-strong bg-[#15181e]/98 p-2.5 shadow-2xl"
+				class="fixed z-50 w-64 pointer-events-none rounded-lg border border-line-strong bg-[#15181e]/98 p-2.5 shadow-2xl"
 			></div>
 		</body>
 	</html>

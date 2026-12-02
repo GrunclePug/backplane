@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -10,6 +11,23 @@ import (
 	"github.com/grunclepug/backplane/internal/store"
 	"github.com/grunclepug/backplane/internal/views"
 )
+
+// isRackBlueprint returns true when rackID is in blueprint mode or cannot be verified (fail-closed).
+func (s *Server) isRackBlueprint(ctx context.Context, rackID int64) bool {
+	rk, err := s.store.GetRack(ctx, rackID)
+	if err != nil {
+		return true
+	}
+	return rk.IsBlueprint()
+}
+
+func actionViewFace(r *http.Request) string {
+	_ = r.ParseForm()
+	if f := strings.TrimSpace(r.FormValue("view_face")); f != "" {
+		return normalizeFaceParam(f)
+	}
+	return normalizeFaceParam(r.URL.Query().Get("face"))
+}
 
 func (s *Server) liveDeviceForMounted(dev store.Device) (store.LiveDevice, bool) {
 	if dev.IntegrationID == nil || dev.ExternalID == "" {
@@ -36,6 +54,10 @@ func (s *Server) handleActionRestartDevice(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "device not bound to an integration", http.StatusBadRequest)
 		return
 	}
+	if s.isRackBlueprint(r.Context(), dev.RackID) {
+		http.Error(w, "live actions are disabled on blueprint racks", http.StatusBadRequest)
+		return
+	}
 	ld, hasLive := s.liveDeviceForMounted(dev)
 	if !hasLive || !ld.HasCapability("restart") {
 		http.Error(w, "device does not support remote restart", http.StatusBadRequest)
@@ -57,6 +79,8 @@ func (s *Server) handleActionRestartDevice(w http.ResponseWriter, r *http.Reques
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	data.ViewFace = actionViewFace(r)
+	data.ActiveTab = "overview"
 	s.render(w, r, http.StatusOK, views.DeviceInspectorFragment(data))
 }
 
@@ -69,6 +93,10 @@ func (s *Server) handleActionLocateDevice(w http.ResponseWriter, r *http.Request
 	dev, err := s.store.GetDevice(r.Context(), devID)
 	if err != nil || dev.IntegrationID == nil || dev.ExternalID == "" {
 		http.Error(w, "device not bound to an integration", http.StatusBadRequest)
+		return
+	}
+	if s.isRackBlueprint(r.Context(), dev.RackID) {
+		http.Error(w, "live actions are disabled on blueprint racks", http.StatusBadRequest)
 		return
 	}
 	ld, hasLive := s.liveDeviceForMounted(dev)
@@ -98,6 +126,8 @@ func (s *Server) handleActionLocateDevice(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	data.ViewFace = actionViewFace(r)
+	data.ActiveTab = "overview"
 	s.render(w, r, http.StatusOK, views.DeviceInspectorFragment(data))
 }
 
@@ -110,6 +140,10 @@ func (s *Server) handleActionWOL(w http.ResponseWriter, r *http.Request) {
 	dev, err := s.store.GetDevice(r.Context(), devID)
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+	if s.isRackBlueprint(r.Context(), dev.RackID) {
+		http.Error(w, "live actions are disabled on blueprint racks", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(dev.MAC) == "" {
@@ -132,6 +166,8 @@ func (s *Server) handleActionWOL(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	data.ViewFace = actionViewFace(r)
+	data.ActiveTab = "overview"
 	s.render(w, r, http.StatusOK, views.DeviceInspectorFragment(data))
 }
 
@@ -147,6 +183,9 @@ func (s *Server) resolveDevicePort(r *http.Request) (store.Device, int, int64, *
 	dev, err := s.store.GetDevice(r.Context(), devID)
 	if err != nil || dev.IntegrationID == nil || dev.ExternalID == "" {
 		return store.Device{}, 0, 0, nil, fmt.Errorf("device not bound to an integration")
+	}
+	if s.isRackBlueprint(r.Context(), dev.RackID) {
+		return store.Device{}, 0, 0, nil, fmt.Errorf("live actions are disabled on blueprint racks")
 	}
 	ports, err := s.store.ListDevicePorts(r.Context(), dev.ID)
 	if err != nil {
@@ -212,6 +251,7 @@ func (s *Server) handleActionPoECycle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	data.ViewFace = actionViewFace(r)
 	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, okMsg, errStr))
 }
 
@@ -248,6 +288,7 @@ func (s *Server) handleActionTogglePoE(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	data.ViewFace = actionViewFace(r)
 	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, okMsg, errStr))
 }
 
@@ -284,6 +325,7 @@ func (s *Server) handleActionTogglePortAdmin(w http.ResponseWriter, r *http.Requ
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	data.ViewFace = actionViewFace(r)
 	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, okMsg, errStr))
 }
 
@@ -311,6 +353,10 @@ func (s *Server) handleOutletControl(w http.ResponseWriter, r *http.Request, act
 	dev, err := s.store.GetDevice(r.Context(), devID)
 	if err != nil || dev.IntegrationID == nil || dev.ExternalID == "" {
 		http.Error(w, "device not bound to an integration", http.StatusBadRequest)
+		return
+	}
+	if s.isRackBlueprint(r.Context(), dev.RackID) {
+		http.Error(w, "live actions are disabled on blueprint racks", http.StatusBadRequest)
 		return
 	}
 	outlets := s.ints.Live().ListOutletsForDevice(*dev.IntegrationID, dev.ExternalID)
@@ -353,6 +399,8 @@ func (s *Server) handleOutletControl(w http.ResponseWriter, r *http.Request, act
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	data.ViewFace = actionViewFace(r)
+	data.ActiveTab = "outlets"
 	s.render(w, r, http.StatusOK, views.DeviceInspectorFragment(data))
 }
 
@@ -421,6 +469,10 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "device not bound to a hypervisor integration", http.StatusBadRequest)
 		return
 	}
+	if s.isRackBlueprint(r.Context(), dev.RackID) {
+		http.Error(w, "live actions are disabled on blueprint racks", http.StatusBadRequest)
+		return
+	}
 	if ld, ok := s.liveDeviceForMounted(dev); ok {
 		if !ld.HasCapability("vm_control") {
 			http.Error(w, "mounted device does not support VM power controls", http.StatusBadRequest)
@@ -475,5 +527,7 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	data.ViewFace = actionViewFace(r)
+	data.ActiveTab = "overview"
 	s.render(w, r, http.StatusOK, views.DeviceInspectorFragment(data))
 }

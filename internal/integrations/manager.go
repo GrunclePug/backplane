@@ -401,6 +401,13 @@ func (m *Manager) SyncBoundDeviceHardware(ctx context.Context, dev store.Device,
 	if m.store == nil || dev.IntegrationID == nil || dev.ExternalID == "" {
 		return 0, 0, false, nil
 	}
+	rk, rerr := m.store.GetRack(ctx, dev.RackID)
+	if rerr != nil {
+		return 0, 0, false, rerr
+	}
+	if rk.IsBlueprint() {
+		return 0, 0, false, nil
+	}
 	intID := *dev.IntegrationID
 	var ports []store.LivePort
 	if includePorts {

@@ -1168,3 +1168,321 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 		t.Fatalf("expected 1 drive remaining after delete, got %d", len(afterDel))
 	}
 }
+
+func TestBlueprintBoundaryAndHTMXInspectorFlows(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	ctx := context.Background()
+	sessCookie := setupAdminCookie(t, srv)
+
+	// 1. Duplicate Rack 1 as a Blueprint rack via HTTP route.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/racks/1/duplicate-blueprint", strings.NewReader("name=Goal+Plan"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), "/racks/") {
+		t.Fatalf("duplicate-blueprint failed: %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	racks, _ := st.ListRacks(ctx)
+	var bpRack store.Rack
+	for _, rk := range racks {
+		if rk.Name == "Goal Plan" {
+			bpRack = rk
+			break
+		}
+	}
+	if bpRack.ID == 0 || !bpRack.IsBlueprint() {
+		t.Fatalf("expected Goal Plan blueprint rack created, got %+v", bpRack)
+	}
+	bpIDStr := strconv.FormatInt(bpRack.ID, 10)
+
+	// 2. GET Blueprint rack page omits data-sse-url & data-telemetry-url, shows Blueprint planning metrics, zero inline handlers.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+bpIDStr, nil)
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	bpHTML := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET blueprint rack failed: %d", rec.Code)
+	}
+	if !strings.Contains(bpHTML, `data-rack-mode="blueprint"`) {
+		t.Fatal("expected data-rack-mode=\"blueprint\" on blueprint studio")
+	}
+	if strings.Contains(bpHTML, `data-sse-url=`) || strings.Contains(bpHTML, `data-telemetry-url=`) {
+		t.Fatal("blueprint rack must NOT emit data-sse-url or data-telemetry-url")
+	}
+	if !strings.Contains(bpHTML, "Open ports by speed") {
+		t.Fatal("expected blueprint capacity summary to include Open ports by speed")
+	}
+	if strings.Contains(bpHTML, "onclick=") || strings.Contains(bpHTML, "onchange=") {
+		t.Fatal("blueprint rack HTML contains inline JS handler (violates CSP)")
+	}
+
+	// 3. GET /racks/{bpID}/telemetry.json returns static empty telemetry payload.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+bpIDStr+"/telemetry.json", nil)
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("blueprint telemetry.json failed: %d", rec.Code)
+	}
+	var bpTele rackTelemetryPayload
+	if err := json.Unmarshal(rec.Body.Bytes(), &bpTele); err != nil {
+		t.Fatalf("decode blueprint telemetry: %v", err)
+	}
+	if bpTele.OnlineCount != 0 || bpTele.PoEWattsKnown || len(bpTele.Ports) != 0 || len(bpTele.Devices) != 0 {
+		t.Fatalf("expected empty telemetry on blueprint rack, got %+v", bpTele)
+	}
+
+	// 4. Reject mounting live integration hardware onto a blueprint rack.
+	ints, _ := st.ListIntegrations(ctx)
+	mountBP := url.Values{
+		"integration_id": {strconv.FormatInt(ints[0].ID, 10)},
+		"rack_id":        {bpIDStr},
+		"external_id":    {"demo-ap-office"},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/integrations/mount", strings.NewReader(mountBP.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(strings.ToLower(rec.Header().Get("Location")), "blueprint") {
+		t.Fatalf("expected live integration mount onto blueprint rack rejected, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// 5. Switch live Rack 1 temporarily to Blueprint mode -> live actions return 400, /clients ignores blueprint switches,
+	//    and updating a bound device preserves its dormant binding!
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/1/mode", strings.NewReader("mode=blueprint&view_face=front"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("switch rack 1 to blueprint failed: %d", rec.Code)
+	}
+
+	r1Devs, _ := st.ListRackDevices(ctx, 1)
+	var r1SW, r1PVE, r1PDU store.Device
+	for _, d := range r1Devs {
+		switch d.ExternalID {
+		case "demo-sw-24":
+			r1SW = d
+		case "demo-pve-01":
+			r1PVE = d
+		case "demo-pdu-01":
+			r1PDU = d
+		}
+	}
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/actions/devices/" + strconv.FormatInt(r1SW.ID, 10) + "/restart", ""},
+		{"/actions/devices/" + strconv.FormatInt(r1SW.ID, 10) + "/locate", "enable=1"},
+		{"/actions/devices/" + strconv.FormatInt(r1SW.ID, 10) + "/wol", ""},
+		{"/actions/devices/" + strconv.FormatInt(r1SW.ID, 10) + "/ports/1/power-cycle", ""},
+		{"/actions/devices/" + strconv.FormatInt(r1SW.ID, 10) + "/ports/1/poe", "state=off"},
+		{"/actions/devices/" + strconv.FormatInt(r1SW.ID, 10) + "/ports/1/admin", "state=down"},
+		{"/actions/devices/" + strconv.FormatInt(r1PDU.ID, 10) + "/outlets/1/toggle", "state=off"},
+		{"/actions/devices/" + strconv.FormatInt(r1PVE.ID, 10) + "/vm", "vmid=101&op=vm_stop"},
+	} {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(sessCookie)
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 on blueprint live action %s, got %d: %s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// /clients must NOT link wired clients to blueprint rack switches.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/clients", nil)
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "highlight_port=") {
+		t.Fatalf("expected /clients to exclude blueprint racks from switch port mapping, got %d", rec.Code)
+	}
+
+	// Dashboards & public kiosk telemetry MUST NOT leak live telemetry/outlets/PoE for a rack in Blueprint mode!
+	dashes, _ := st.ListDashboards(ctx)
+	dashes[0].IsPublic = true
+	_ = st.UpdateDashboard(ctx, dashes[0])
+	_, _ = st.CreateDashboardWidget(ctx, store.DashboardWidget{
+		DashboardID: dashes[0].ID, Title: "BP PoE", Kind: "metric_tile", ColSpan: 4, RowSpan: 2,
+		ConfigJSON: `{"metric":"rack_poe_w","rack_id":1}`,
+	})
+	_, _ = st.CreateDashboardWidget(ctx, store.DashboardWidget{
+		DashboardID: dashes[0].ID, Title: "BP CPU", Kind: "metric_tile", ColSpan: 4, RowSpan: 2,
+		ConfigJSON: `{"metric":"device_cpu","device_id":` + strconv.FormatInt(r1SW.ID, 10) + `}`,
+	})
+	_, _ = st.CreateDashboardWidget(ctx, store.DashboardWidget{
+		DashboardID: dashes[0].ID, Title: "BP Outlets", Kind: "power_outlets", ColSpan: 4, RowSpan: 2,
+		ConfigJSON: `{"device_id":` + strconv.FormatInt(r1PDU.ID, 10) + `}`,
+	})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/d/rack-monitor/telemetry.json", nil)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Blueprint") || strings.Contains(rec.Body.String(), "Active PoE draw") {
+		t.Fatalf("expected kiosk telemetry.json to suppress Blueprint live PoE/CPU, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/dashboards/"+strconv.FormatInt(dashes[0].ID, 10), nil)
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Blueprint rack (live controls disabled)") {
+		t.Fatalf("expected dashboard power_outlets widget to disable Blueprint rack device, got %d", rec.Code)
+	}
+
+	// Updating metadata on a bound device while rack is in blueprint mode MUST preserve dormant IntegrationID & ExternalID!
+	updBP := url.Values{
+		"name":         {r1SW.Name},
+		"manufacturer": {r1SW.Manufacturer},
+		"model":        {r1SW.Model},
+		"category":     {r1SW.Category},
+		"u_height":     {strconv.Itoa(r1SW.UHeight)},
+		"face":         {r1SW.Face},
+		"notes":        {"Blueprint edit note"},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/1/devices/"+strconv.FormatInt(r1SW.ID, 10)+"/update", strings.NewReader(updBP.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("HX-Trigger"), `"bpRackDirty":true`) {
+		t.Fatalf("expected HTMX 200 + bpRackDirty on device update, got %d trigger=%q", rec.Code, rec.Header().Get("HX-Trigger"))
+	}
+	r1SWAfter, _ := st.GetDevice(ctx, r1SW.ID)
+	if r1SWAfter.IntegrationID == nil || r1SWAfter.ExternalID != "demo-sw-24" || r1SWAfter.Notes != "Blueprint edit note" {
+		t.Fatalf("expected dormant binding preserved on blueprint update, got int=%v ext=%q notes=%q", r1SWAfter.IntegrationID, r1SWAfter.ExternalID, r1SWAfter.Notes)
+	}
+
+	// Switch Rack 1 back to Live mode.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/1/mode", strings.NewReader("mode=live&view_face=front"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("switch rack 1 back to live failed: %d", rec.Code)
+	}
+
+	// 6. HTMX Zero-Reload Inspector endpoints on Blueprint rack (overview, settings, batch ports, port group, port delete, drives).
+	for _, ep := range []string{"/racks/" + bpIDStr + "/overview/inspector", "/racks/" + bpIDStr + "/settings/inspector"} {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, ep, nil)
+		req.Header.Set("HX-Request", "true")
+		req.AddCookie(sessCookie)
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d", ep, rec.Code)
+		}
+	}
+
+	bpDevs, _ := st.ListRackDevices(ctx, bpRack.ID)
+	var bpSrv store.Device
+	for _, d := range bpDevs {
+		if d.Name == "compute-01" {
+			bpSrv = d
+			break
+		}
+	}
+	if bpSrv.ID == 0 {
+		t.Fatal("missing compute-01 in cloned blueprint rack")
+	}
+	bpSrvID := strconv.FormatInt(bpSrv.ID, 10)
+	portsBefore, _ := st.ListDevicePorts(ctx, bpSrv.ID)
+
+	// Batch-add 3 SFP+ ports via HTMX with connector-aware default speed.
+	addPorts := url.Values{"count": {"3"}, "kind": {"sfp_plus"}, "speed_mbps": {"default"}, "port_face": {"front"}, "view_face": {"front"}}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+bpIDStr+"/devices/"+bpSrvID+"/ports", strings.NewReader(addPorts.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("HX-Trigger"), `"bpRackDirty":true`) || !strings.Contains(rec.Body.String(), "Added 3 SFP+ port(s)") {
+		t.Fatalf("HTMX batch add ports failed: code=%d trigger=%q", rec.Code, rec.Header().Get("HX-Trigger"))
+	}
+	portsAfterAdd, _ := st.ListDevicePorts(ctx, bpSrv.ID)
+	if len(portsAfterAdd) != len(portsBefore)+3 {
+		t.Fatalf("expected %d ports after batch add, got %d", len(portsBefore)+3, len(portsAfterAdd))
+	}
+	newPorts := portsAfterAdd[len(portsBefore):]
+	if newPorts[0].SpeedMbps != 10000 || newPorts[0].Kind != "sfp_plus" {
+		t.Fatalf("expected connector-aware 10G SFP+ default, got %+v", newPorts[0])
+	}
+
+	// Bulk-update the 3 new ports to SFP28 25G Rear via HTMX.
+	idCSV := strconv.FormatInt(newPorts[0].ID, 10) + "," + strconv.FormatInt(newPorts[1].ID, 10) + "," + strconv.FormatInt(newPorts[2].ID, 10)
+	grpForm := url.Values{"port_ids": {idCSV}, "kind": {"sfp28"}, "speed_mbps": {"25000"}, "port_face": {"rear"}, "view_face": {"front"}}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+bpIDStr+"/devices/"+bpSrvID+"/ports/group", strings.NewReader(grpForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("HX-Trigger"), `"bpRackDirty":true`) {
+		t.Fatalf("HTMX port group update failed: code=%d trigger=%q", rec.Code, rec.Header().Get("HX-Trigger"))
+	}
+
+	// Delete one uncabled new port via HTMX.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+bpIDStr+"/devices/"+bpSrvID+"/ports/"+strconv.FormatInt(newPorts[2].ID, 10)+"/delete", strings.NewReader("view_face=front"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("HX-Trigger"), `"bpRackDirty":true`) {
+		t.Fatalf("HTMX port delete failed: code=%d trigger=%q", rec.Code, rec.Header().Get("HX-Trigger"))
+	}
+	if finalPorts, _ := st.ListDevicePorts(ctx, bpSrv.ID); len(finalPorts) != len(portsBefore)+2 {
+		t.Fatalf("expected 1 port deleted, got %d total", len(finalPorts))
+	}
+
+	// Batch-add 2 manual drives via HTMX.
+	drvForm := url.Values{"drive_type": {"ssd"}, "size_gb": {"2000"}, "count": {"2"}, "pool": {"vmstore"}, "view_face": {"front"}}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+bpIDStr+"/devices/"+bpSrvID+"/drives", strings.NewReader(drvForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("HX-Trigger"), `"bpRackDirty":true`) || !strings.Contains(rec.Body.String(), "Added 2") {
+		t.Fatalf("HTMX batch add drives failed: code=%d trigger=%q", rec.Code, rec.Header().Get("HX-Trigger"))
+	}
+	if drvs, _ := st.ListDeviceDrives(ctx, bpSrv.ID); len(drvs) != 2 {
+		t.Fatalf("expected 2 drives added via HTMX, got %d", len(drvs))
+	}
+
+	// 7. Outlet action preserves Outlets tab & ViewFace!
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(r1PDU.ID, 10)+"/outlets/1/toggle", strings.NewReader("state=off&view_face=rear"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-active-tab="outlets"`) {
+		t.Fatalf("expected outlet toggle to keep active tab on outlets, got %d", rec.Code)
+	}
+
+	// 8. Palette HTMX mount onto a full 1U rack surfaces visible error message (not silent 200 overview)!
+	sites, _ := st.ListSites(ctx)
+	tinyRack, err := st.CreateRack(ctx, store.Rack{SiteID: sites[0].ID, Name: "Tiny 1U", UHeight: 1, Mode: "blueprint"})
+	if err != nil {
+		t.Fatalf("create 1U rack: %v", err)
+	}
+	_, _ = st.CreateDevice(ctx, store.Device{RackID: tinyRack.ID, Name: "blocker", Category: "switch", UPosition: 1, UHeight: 1, Face: "full"}, nil)
+	tmpls, _ := st.ListDeviceTemplates(ctx)
+	fullMount := url.Values{"template_id": {strconv.FormatInt(tmpls[0].ID, 10)}, "face": {"front"}, "view_face": {"front"}}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+strconv.FormatInt(tinyRack.ID, 10)+"/devices/from-template", strings.NewReader(fullMount.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(sessCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "no free") {
+		t.Fatalf("expected HTMX full-rack mount to render inline error message, got %d", rec.Code)
+	}
+}

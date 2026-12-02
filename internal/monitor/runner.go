@@ -88,7 +88,7 @@ func (r *Runner) Start(ctx context.Context) {
 			go func(id int64) {
 				defer r.wg.Done()
 				p, err := r.store.GetProbe(ctx, id)
-				if err != nil {
+				if err != nil || p.BlueprintRack {
 					return
 				}
 				r.CheckOne(ctx, p)
@@ -111,7 +111,7 @@ func (r *Runner) Tick(ctx context.Context, force bool) {
 
 probeLoop:
 	for _, p := range probes {
-		if !p.Enabled {
+		if !p.Enabled || p.BlueprintRack {
 			continue
 		}
 		interval := time.Duration(p.IntervalSec) * time.Second
@@ -174,9 +174,12 @@ func (r *Runner) CheckOne(ctx context.Context, p store.Probe) Result {
 		r.mu.Unlock()
 	}()
 
-	// Refresh latest state from DB so consecutive_failures is accurate.
+	// Refresh latest state from DB so consecutive_failures and rack mode are accurate.
 	if fresh, err := r.store.GetProbe(ctx, p.ID); err == nil {
 		p = fresh
+	}
+	if !p.Enabled || p.BlueprintRack {
+		return Result{Status: p.LastStatus}
 	}
 
 	res := RunProbe(ctx, p.Kind, p.Target, time.Duration(p.TimeoutMS)*time.Millisecond, p.ExpectedStatus, p.InsecureTLS)

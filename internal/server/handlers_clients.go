@@ -26,11 +26,16 @@ func (s *Server) handleClientsPage(w http.ResponseWriter, r *http.Request) {
 
 	racks, _ := s.store.ListRacks(r.Context())
 	rackNameByID := make(map[int64]string, len(racks))
+	blueprintRack := make(map[int64]bool, len(racks))
 	for _, rk := range racks {
 		rackNameByID[rk.ID] = rk.Name
+		if rk.IsBlueprint() {
+			blueprintRack[rk.ID] = true
+		}
 	}
 
 	// Build mounted device & port lookup so each wired client gets a clickable jump link straight to its rack port.
+	// Blueprint racks are excluded so cloned planning racks never hijack live client port links.
 	allDevs, _ := s.store.ListAllDevices(r.Context())
 	type devBindKey struct {
 		intID int64
@@ -39,6 +44,9 @@ func (s *Server) handleClientsPage(w http.ResponseWriter, r *http.Request) {
 	mountedByBind := make(map[devBindKey]store.Device, len(allDevs))
 	portsByDev := make(map[int64]map[int]store.DevicePort, len(allDevs))
 	for _, d := range allDevs {
+		if blueprintRack[d.RackID] {
+			continue
+		}
 		if d.IntegrationID != nil && d.ExternalID != "" {
 			mountedByBind[devBindKey{*d.IntegrationID, d.ExternalID}] = d
 			if plist, err := s.store.ListDevicePorts(r.Context(), d.ID); err == nil {
