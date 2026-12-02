@@ -40,6 +40,10 @@ type wsConn struct {
 }
 
 func dialWS(ctx context.Context, rawURL string, insecureTLS, requireTLS bool) (*wsConn, error) {
+	return dialWSWithHeaders(ctx, rawURL, insecureTLS, requireTLS, nil)
+}
+
+func dialWSWithHeaders(ctx context.Context, rawURL string, insecureTLS, requireTLS bool, extraHeaders http.Header) (*wsConn, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, fmt.Errorf("invalid websocket URL %q: %w", rawURL, err)
@@ -112,6 +116,11 @@ func dialWS(ctx context.Context, rawURL string, insecureTLS, requireTLS bool) (*
 	reqBuf.WriteString("Connection: Upgrade\r\n")
 	fmt.Fprintf(&reqBuf, "Sec-WebSocket-Key: %s\r\n", wsKey)
 	reqBuf.WriteString("Sec-WebSocket-Version: 13\r\n")
+	for k, vals := range extraHeaders {
+		for _, v := range vals {
+			fmt.Fprintf(&reqBuf, "%s: %s\r\n", k, v)
+		}
+	}
 	reqBuf.WriteString("\r\n")
 
 	if _, err := conn.Write(reqBuf.Bytes()); err != nil {

@@ -220,6 +220,20 @@ func (m *Manager) runWorker(ctx context.Context, w *integrationWorker) {
 		m.logger.Warn("integration sync failed", "integration", w.cfg.Name, "kind", w.cfg.Kind, "err", err)
 	}
 
+	// If the provider supports real-time push events, launch a supervised watcher tied to ctx.
+	if sub, ok := m.providers[w.cfg.Kind].(EventSubscriber); ok {
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			sub.WatchEvents(ctx, w.client, w.cfg, func() {
+				select {
+				case w.trigger <- struct{}{}:
+				default:
+				}
+			})
+		}()
+	}
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 

@@ -205,23 +205,98 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 		primaryRows = views.BuildRackRows(rk, devs, face)
 	}
 
+	var suggested []views.SuggestedCable
+	if !readOnly {
+		suggested = s.computeSuggestedRackCables(devs, portsByDev, cables)
+	}
+
 	return views.RackViewData{
-		Rack:         rk,
-		Face:         face,
-		Devices:      devs,
-		Rows:         primaryRows,
-		RearRows:     rearRows,
-		PortsByDev:   portsByDev,
-		Cables:       cables,
-		Live:         live,
-		Summary:      store.SummarizeRack(rk, devs, cables, live.Devices),
-		Templates:    templates,
-		Integrations: ints,
-		LiveDevices:  liveDevs,
-		WarmingUp:    s.isAnyIntegrationWarmingUp(ctx, devs),
-		ReadOnly:     readOnly,
-		Compact:      compact,
+		Rack:            rk,
+		Face:            face,
+		Devices:         devs,
+		Rows:            primaryRows,
+		RearRows:        rearRows,
+		PortsByDev:      portsByDev,
+		Cables:          cables,
+		SuggestedCables: suggested,
+		Live:            live,
+		Summary:         store.SummarizeRack(rk, devs, cables, live.Devices),
+		Templates:       templates,
+		Integrations:    ints,
+		LiveDevices:     liveDevs,
+		WarmingUp:       s.isAnyIntegrationWarmingUp(ctx, devs),
+		ReadOnly:        readOnly,
+		Compact:         compact,
 	}, nil
+}
+
+func (s *Server) computeSuggestedRackCables(devs []store.Device, portsByDev map[int64][]store.DevicePort, existing []store.Cable) []views.SuggestedCable {
+	type bindKey struct {
+		intID int64
+		extID string
+	}
+	devByBind := make(map[bindKey]store.Device, len(devs))
+	portLookup := make(map[int64]map[int]store.DevicePort, len(devs))
+	for _, d := range devs {
+		if d.IntegrationID != nil && d.ExternalID != "" {
+			devByBind[bindKey{*d.IntegrationID, d.ExternalID}] = d
+		}
+		pm := make(map[int]store.DevicePort, len(portsByDev[d.ID]))
+		for _, p := range portsByDev[d.ID] {
+			pm[p.PortIdx] = p
+		}
+		portLookup[d.ID] = pm
+	}
+
+	occupied := make(map[int64]bool, len(existing)*2)
+	for _, c := range existing {
+		occupied[c.PortAID] = true
+		occupied[c.PortBID] = true
+	}
+
+	var out []views.SuggestedCable
+	seenPair := make(map[string]bool)
+	for _, lk := range s.ints.Live().ListAllLinks() {
+		devA, okA := devByBind[bindKey{lk.IntegrationID, lk.DeviceAExtID}]
+		devB, okB := devByBind[bindKey{lk.IntegrationID, lk.DeviceBExtID}]
+		if !okA || !okB || devA.ID == devB.ID {
+			continue
+		}
+		portA, okPA := portLookup[devA.ID][lk.PortAIdx]
+		portB, okPB := portLookup[devB.ID][lk.PortBIdx]
+		if !okPA || !okPB || occupied[portA.ID] || occupied[portB.ID] {
+			continue
+		}
+		aID, bID := portA.ID, portB.ID
+		if aID > bID {
+			aID, bID = bID, aID
+		}
+		pairKey := fmt.Sprintf("%d-%d", aID, bID)
+		if seenPair[pairKey] {
+			continue
+		}
+		seenPair[pairKey] = true
+
+		cType := "cat6a"
+		color := "#3b82f6"
+		if strings.HasPrefix(portA.Kind, "sfp") || strings.HasPrefix(portB.Kind, "sfp") || portA.Kind == "qsfp" || portB.Kind == "qsfp" || lk.SpeedMbps >= 10000 {
+			cType = "dac"
+			color = "#a855f7"
+		}
+		out = append(out, views.SuggestedCable{
+			PortAID:     portA.ID,
+			PortBID:     portB.ID,
+			DeviceAName: devA.Name,
+			PortAName:   portA.Name,
+			DeviceBName: devB.Name,
+			PortBName:   portB.Name,
+			SpeedMbps:   lk.SpeedMbps,
+			CableType:   cType,
+			Color:       color,
+			Source:      lk.Source,
+		})
+	}
+	return out
 }
 
 func (s *Server) handleRackDetail(w http.ResponseWriter, r *http.Request) {
@@ -238,6 +313,9 @@ func (s *Server) handleRackDetail(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if hp, err := strconv.ParseInt(r.URL.Query().Get("highlight_port"), 10, 64); err == nil && hp > 0 {
+		data.HighlightPortID = hp
 	}
 	meta := s.pageMeta(r, data.Rack.Name, "racks")
 	meta.FullBleed = true
@@ -639,6 +717,8 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		Ports:        ports,
 		LiveDevice:   ldPtr,
 		LivePorts:    liveState.Ports[dev.ID],
+		Outlets:      liveState.Outlets[dev.ID],
+		Radios:       liveState.Radios[dev.ID],
 		Guests:       liveState.Guests[dev.ID],
 		Pools:        liveState.Pools[dev.ID],
 		Probes:       liveState.ProbesByDev[dev.ID],
@@ -698,6 +778,8 @@ func (s *Server) buildPortInspector(ctx context.Context, devID, portID int64) (v
 
 	var lpPtr *store.LivePort
 	canCycle := false
+	canTogglePoE := false
+	canToggleAdmin := false
 	if dev.IntegrationID != nil && dev.ExternalID != "" {
 		if lpMap := s.ints.Live().ListPortsForDevice(*dev.IntegrationID, dev.ExternalID); lpMap != nil {
 			if lp, ok := lpMap[target.PortIdx]; ok {
@@ -705,6 +787,8 @@ func (s *Server) buildPortInspector(ctx context.Context, devID, portID int64) (v
 				if lp.PoEEnabled || lp.PoEActive {
 					canCycle = true
 				}
+				canTogglePoE = lp.CanTogglePoE
+				canToggleAdmin = lp.CanToggleAdmin
 			}
 		}
 	}
@@ -719,12 +803,14 @@ func (s *Server) buildPortInspector(ctx context.Context, devID, portID int64) (v
 	}
 
 	return views.PortInspectorData{
-		Rack:          rk,
-		Device:        dev,
-		Port:          target,
-		LivePort:      lpPtr,
-		Cable:         cablePtr,
-		CanPowerCycle: canCycle,
+		Rack:           rk,
+		Device:         dev,
+		Port:           target,
+		LivePort:       lpPtr,
+		Cable:          cablePtr,
+		CanPowerCycle:  canCycle,
+		CanTogglePoE:   canTogglePoE,
+		CanToggleAdmin: canToggleAdmin,
 	}, nil
 }
 
@@ -806,6 +892,56 @@ func (s *Server) handleDeleteCable(w http.ResponseWriter, r *http.Request) {
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_cable", "rack", strconv.FormatInt(rackID, 10), fmt.Sprintf("cable:%d", cableID), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
 	http.Redirect(w, r, fmt.Sprintf("/racks/%d", rackID), http.StatusSeeOther)
+}
+
+func (s *Server) handleApplySuggestedCables(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	devs, err := s.store.ListRackDevices(r.Context(), rackID)
+	if err != nil {
+		redirectWithMsg(w, r, fmt.Sprintf("/racks/%d", rackID), "err", err.Error())
+		return
+	}
+	portsByDev, _ := s.store.ListRackPorts(r.Context(), rackID)
+	existing, _ := s.store.ListRackCables(r.Context(), rackID)
+	suggestions := s.computeSuggestedRackCables(devs, portsByDev, existing)
+
+	applyAll := r.FormValue("apply_all") == "1"
+	wantA, _ := strconv.ParseInt(r.FormValue("port_a_id"), 10, 64)
+	wantB, _ := strconv.ParseInt(r.FormValue("port_b_id"), 10, 64)
+
+	created := 0
+	for _, sg := range suggestions {
+		if !applyAll && !((sg.PortAID == wantA && sg.PortBID == wantB) || (sg.PortAID == wantB && sg.PortBID == wantA)) {
+			continue
+		}
+		label := fmt.Sprintf("%s:%s — %s:%s (%s)", sg.DeviceAName, sg.PortAName, sg.DeviceBName, sg.PortBName, strings.ToUpper(sg.Source))
+		if _, err := s.store.CreateCable(r.Context(), store.Cable{
+			RackID:    rackID,
+			PortAID:   sg.PortAID,
+			PortBID:   sg.PortBID,
+			CableType: sg.CableType,
+			Color:     sg.Color,
+			LengthM:   0.5,
+			Label:     label,
+		}); err == nil {
+			created++
+		}
+	}
+	if created == 0 {
+		redirectWithMsg(w, r, fmt.Sprintf("/racks/%d", rackID), "err", "No eligible suggested cables applied (ports may already be cabled)")
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "apply_lldp_cables", "rack", strconv.FormatInt(rackID, 10), fmt.Sprintf("applied %d suggested cable(s)", created), "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	redirectWithMsg(w, r, fmt.Sprintf("/racks/%d", rackID), "ok", fmt.Sprintf("Applied %d LLDP-discovered cable(s)", created))
 }
 
 // --- Custom Hardware Template Builder (P06) ---

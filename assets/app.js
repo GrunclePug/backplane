@@ -164,25 +164,33 @@
   let lastPointerEvt = null;
 
   function renderPortCardHTML(info) {
-    const stateColor = info.up
-      ? info.speed >= 2500
-        ? "text-fast"
-        : info.speed >= 1000
-          ? "text-good"
-          : "text-warn"
-      : "text-mute";
+    const stateColor = info.admin_disabled
+      ? "text-bad"
+      : info.up
+        ? info.speed >= 2500
+          ? "text-fast"
+          : info.speed >= 1000
+            ? "text-good"
+            : "text-warn"
+        : "text-mute";
+    const stateText = info.admin_disabled ? "Disabled" : info.up ? `${info.speed} Mbps` : "Down";
 
     const lines = [
       `<div class="flex items-center justify-between gap-4 border-b border-line pb-1.5 mb-1.5">
          <span class="font-medium text-ink">${escapeHTML(info.device)} · ${escapeHTML(info.port)}</span>
-         <span class="font-mono text-[11px] ${stateColor}">${info.up ? `${info.speed} Mbps` : "Down"}</span>
+         <span class="font-mono text-[11px] ${stateColor}">${stateText}</span>
        </div>`,
       `<div class="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] font-mono">
          <span class="text-mute">Connector</span><span class="text-right text-ink">${escapeHTML(info.kind || "RJ45")}</span>`,
     ];
 
-    if (info.vlan) {
-      lines.push(`<span class="text-mute">VLAN</span><span class="text-right text-ink">${escapeHTML(info.vlan)}</span>`);
+    if (info.native_net || info.vlan) {
+      const netLabel = info.native_net
+        ? info.vlan
+          ? `${info.native_net} (${info.vlan})`
+          : info.native_net
+        : `VLAN ${info.vlan}`;
+      lines.push(`<span class="text-mute">Network</span><span class="text-right text-ink truncate">${escapeHTML(netLabel)}</span>`);
     }
 
     if (info.poe_active) {
@@ -195,6 +203,18 @@
       }
     } else if (info.poe_enabled) {
       lines.push(`<span class="text-mute">PoE</span><span class="text-right text-mute">Ready</span>`);
+    }
+
+    if (info.sfp_present) {
+      const opt = `${Number(info.sfp_rx_dbm || 0).toFixed(1)} / ${Number(info.sfp_tx_dbm || 0).toFixed(1)} dBm`;
+      lines.push(`<span class="text-mute">SFP DOM</span><span class="text-right text-fast">${escapeHTML(opt)}</span>`);
+      if (info.sfp_temp_c) {
+        lines.push(`<span class="text-mute">SFP Temp</span><span class="text-right text-ink">${Number(info.sfp_temp_c).toFixed(1)}°C</span>`);
+      }
+    }
+
+    if (info.lldp_neighbor) {
+      lines.push(`<span class="text-mute">LLDP</span><span class="text-right text-accent truncate">${escapeHTML(info.lldp_neighbor)}</span>`);
     }
 
     if (info.rx || info.tx) {
@@ -1147,6 +1167,17 @@
     syncWidgetFormFields();
     connectSSE();
     startClock();
+
+    // Auto-focus and inspect a port linked from /clients (?highlight_port=<id>).
+    const studio = document.getElementById("rack-studio");
+    const hlPort = studio?.dataset?.highlightPort;
+    if (hlPort && hlPort !== "0") {
+      const btn = document.querySelector(`[data-port-id="${hlPort}"]`);
+      if (btn) {
+        btn.scrollIntoView({ behavior: "smooth", block: "center" });
+        btn.click();
+      }
+    }
   });
 
   document.addEventListener("htmx:afterSwap", () => {

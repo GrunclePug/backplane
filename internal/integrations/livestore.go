@@ -16,6 +16,12 @@ type IntegrationSnapshot struct {
 	Devices       []store.LiveDevice
 	DevicesByExt  map[string]store.LiveDevice
 	PortsByDev    map[string]map[int]store.LivePort
+	OutletsByDev  map[string][]store.LiveOutlet
+	RadiosByDev   map[string][]store.LiveRadio
+	WLANs         []store.LiveWLAN
+	WANs          []store.LiveWAN
+	Networks      []store.LiveNetwork
+	Links         []store.DiscoveredLink
 	Clients       []store.LiveClient
 	Guests        []store.LiveGuest
 	Pools         []store.LivePool
@@ -104,12 +110,72 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 		pools[i] = pl
 	}
 
+	outletsByDev := make(map[string][]store.LiveOutlet)
+	for _, o := range payload.Outlets {
+		o.IntegrationID = integrationID
+		if o.UpdatedAt.IsZero() {
+			o.UpdatedAt = now
+		}
+		outletsByDev[o.DeviceExternalID] = append(outletsByDev[o.DeviceExternalID], o)
+	}
+	for devExt := range outletsByDev {
+		slices.SortFunc(outletsByDev[devExt], func(a, b store.LiveOutlet) int { return a.Index - b.Index })
+	}
+
+	radiosByDev := make(map[string][]store.LiveRadio)
+	for _, r := range payload.Radios {
+		r.IntegrationID = integrationID
+		if r.UpdatedAt.IsZero() {
+			r.UpdatedAt = now
+		}
+		radiosByDev[r.DeviceExternalID] = append(radiosByDev[r.DeviceExternalID], r)
+	}
+
+	wlans := make([]store.LiveWLAN, len(payload.WLANs))
+	for i, w := range payload.WLANs {
+		w.IntegrationID = integrationID
+		w.SiteID = siteID
+		if w.UpdatedAt.IsZero() {
+			w.UpdatedAt = now
+		}
+		wlans[i] = w
+	}
+
+	wans := make([]store.LiveWAN, len(payload.WANs))
+	for i, w := range payload.WANs {
+		w.IntegrationID = integrationID
+		w.SiteID = siteID
+		if w.UpdatedAt.IsZero() {
+			w.UpdatedAt = now
+		}
+		wans[i] = w
+	}
+
+	networks := make([]store.LiveNetwork, len(payload.Networks))
+	for i, n := range payload.Networks {
+		n.IntegrationID = integrationID
+		n.SiteID = siteID
+		networks[i] = n
+	}
+
+	links := make([]store.DiscoveredLink, len(payload.Links))
+	for i, lk := range payload.Links {
+		lk.IntegrationID = integrationID
+		links[i] = lk
+	}
+
 	snap := &IntegrationSnapshot{
 		IntegrationID: integrationID,
 		SiteID:        siteID,
 		Devices:       devs,
 		DevicesByExt:  devsByExt,
 		PortsByDev:    portsByDev,
+		OutletsByDev:  outletsByDev,
+		RadiosByDev:   radiosByDev,
+		WLANs:         wlans,
+		WANs:          wans,
+		Networks:      networks,
+		Links:         links,
 		Clients:       clients,
 		Guests:        guests,
 		Pools:         pools,
@@ -264,6 +330,134 @@ func (ls *LiveStore) ListClients() []store.LiveClient {
 	return out
 }
 
+// FindClient looks up a live client by integrationID and ClientID (or MAC).
+func (ls *LiveStore) FindClient(integrationID int64, clientID string) (store.LiveClient, bool) {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	snap, ok := ls.snaps[integrationID]
+	if !ok {
+		return store.LiveClient{}, false
+	}
+	for _, c := range snap.Clients {
+		if c.ClientID == clientID || strings.EqualFold(c.MAC, clientID) {
+			return c, true
+		}
+	}
+	return store.LiveClient{}, false
+}
+
+// GetLiveDevice looks up a single live device by integrationID and externalID.
+func (ls *LiveStore) GetLiveDevice(integrationID int64, externalID string) (store.LiveDevice, bool) {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	snap, ok := ls.snaps[integrationID]
+	if !ok {
+		return store.LiveDevice{}, false
+	}
+	ld, ok := snap.DevicesByExt[externalID]
+	if ok && len(ld.Capabilities) > 0 {
+		ld.Capabilities = slices.Clone(ld.Capabilities)
+	}
+	return ld, ok
+}
+
+// ListOutletsForDevice returns live controllable outlets for a device.
+func (ls *LiveStore) ListOutletsForDevice(integrationID int64, externalID string) []store.LiveOutlet {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	snap, ok := ls.snaps[integrationID]
+	if !ok {
+		return nil
+	}
+	return slices.Clone(snap.OutletsByDev[externalID])
+}
+
+// ListRadiosForDevice returns live AP radios for a device.
+func (ls *LiveStore) ListRadiosForDevice(integrationID int64, externalID string) []store.LiveRadio {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	snap, ok := ls.snaps[integrationID]
+	if !ok {
+		return nil
+	}
+	return slices.Clone(snap.RadiosByDev[externalID])
+}
+
+// ListWANs returns all live WAN/ISP uplinks across integrations.
+func (ls *LiveStore) ListWANs() []store.LiveWAN {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	var out []store.LiveWAN
+	for _, snap := range ls.snaps {
+		out = append(out, snap.WANs...)
+	}
+	slices.SortFunc(out, func(a, b store.LiveWAN) int {
+		if a.IntegrationID != b.IntegrationID {
+			if a.IntegrationID < b.IntegrationID {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+// ListWLANs returns all live wireless SSID broadcasts across integrations.
+func (ls *LiveStore) ListWLANs() []store.LiveWLAN {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	var out []store.LiveWLAN
+	for _, snap := range ls.snaps {
+		out = append(out, snap.WLANs...)
+	}
+	slices.SortFunc(out, func(a, b store.LiveWLAN) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+// ListAllRadios returns all live AP radios across integrations, along with a device name lookup.
+func (ls *LiveStore) ListAllRadios() []store.LiveRadio {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	var out []store.LiveRadio
+	for _, snap := range ls.snaps {
+		for _, rs := range snap.RadiosByDev {
+			out = append(out, rs...)
+		}
+	}
+	return out
+}
+
+// ListNetworks returns all controller-discovered VLANs/subnets across integrations.
+func (ls *LiveStore) ListNetworks() []store.LiveNetwork {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	var out []store.LiveNetwork
+	for _, snap := range ls.snaps {
+		out = append(out, snap.Networks...)
+	}
+	slices.SortFunc(out, func(a, b store.LiveNetwork) int {
+		if a.VLANID != b.VLANID {
+			return a.VLANID - b.VLANID
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+// ListAllLinks returns all LLDP/uplink discovered neighbor edges across integrations.
+func (ls *LiveStore) ListAllLinks() []store.DiscoveredLink {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	var out []store.DiscoveredLink
+	for _, snap := range ls.snaps {
+		out = append(out, snap.Links...)
+	}
+	return out
+}
+
 // ListGuests returns live Proxmox VMs/LXCs, optionally filtered by integrationID and nodeName.
 func (ls *LiveStore) ListGuests(integrationID int64, nodeName string) []store.LiveGuest {
 	ls.mu.RLock()
@@ -339,6 +533,8 @@ func (ls *LiveStore) LoadRackLiveState(devices []store.Device, probesByDev map[i
 	state := store.RackLiveState{
 		Devices:     make(map[int64]store.LiveDevice),
 		Ports:       make(map[int64]map[int]store.LivePort),
+		Outlets:     make(map[int64][]store.LiveOutlet),
+		Radios:      make(map[int64][]store.LiveRadio),
 		Guests:      make(map[int64][]store.LiveGuest),
 		Pools:       make(map[int64][]store.LivePool),
 		ProbesByDev: probesByDev,
@@ -362,6 +558,9 @@ func (ls *LiveStore) LoadRackLiveState(devices []store.Device, probesByDev map[i
 		if !ok {
 			continue
 		}
+		if len(ld.Capabilities) > 0 {
+			ld.Capabilities = slices.Clone(ld.Capabilities)
+		}
 		state.Devices[d.ID] = ld
 
 		if portMap := snap.PortsByDev[d.ExternalID]; len(portMap) > 0 {
@@ -373,6 +572,12 @@ func (ls *LiveStore) LoadRackLiveState(devices []store.Device, probesByDev map[i
 				cp[idx] = p
 			}
 			state.Ports[d.ID] = cp
+		}
+		if outlets := snap.OutletsByDev[d.ExternalID]; len(outlets) > 0 {
+			state.Outlets[d.ID] = slices.Clone(outlets)
+		}
+		if radios := snap.RadiosByDev[d.ExternalID]; len(radios) > 0 {
+			state.Radios[d.ID] = slices.Clone(radios)
 		}
 
 		if ld.Kind == "proxmox_node" {
@@ -401,6 +606,12 @@ func cloneSnapshot(src *IntegrationSnapshot) IntegrationSnapshot {
 		Devices:       slices.Clone(src.Devices),
 		DevicesByExt:  make(map[string]store.LiveDevice, len(src.DevicesByExt)),
 		PortsByDev:    make(map[string]map[int]store.LivePort, len(src.PortsByDev)),
+		OutletsByDev:  make(map[string][]store.LiveOutlet, len(src.OutletsByDev)),
+		RadiosByDev:   make(map[string][]store.LiveRadio, len(src.RadiosByDev)),
+		WLANs:         slices.Clone(src.WLANs),
+		WANs:          slices.Clone(src.WANs),
+		Networks:      slices.Clone(src.Networks),
+		Links:         slices.Clone(src.Links),
 		Clients:       slices.Clone(src.Clients),
 		Guests:        slices.Clone(src.Guests),
 		Pools:         slices.Clone(src.Pools),
@@ -411,7 +622,15 @@ func cloneSnapshot(src *IntegrationSnapshot) IntegrationSnapshot {
 		Capabilities:  slices.Clone(src.Capabilities),
 		WarmedUp:      src.WarmedUp,
 	}
+	for i := range cp.Devices {
+		if len(cp.Devices[i].Capabilities) > 0 {
+			cp.Devices[i].Capabilities = slices.Clone(cp.Devices[i].Capabilities)
+		}
+	}
 	for k, v := range src.DevicesByExt {
+		if len(v.Capabilities) > 0 {
+			v.Capabilities = slices.Clone(v.Capabilities)
+		}
 		cp.DevicesByExt[k] = v
 	}
 	for devID, pm := range src.PortsByDev {
@@ -423,6 +642,12 @@ func cloneSnapshot(src *IntegrationSnapshot) IntegrationSnapshot {
 			inner[idx] = p
 		}
 		cp.PortsByDev[devID] = inner
+	}
+	for devID, os := range src.OutletsByDev {
+		cp.OutletsByDev[devID] = slices.Clone(os)
+	}
+	for devID, rs := range src.RadiosByDev {
+		cp.RadiosByDev[devID] = slices.Clone(rs)
 	}
 	return cp
 }

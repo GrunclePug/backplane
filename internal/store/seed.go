@@ -88,6 +88,26 @@ func (s *Store) SeedBuiltins(ctx context.Context) error {
 			Ports: makeUDMPorts(), IsBuiltin: true,
 		},
 		{
+			Manufacturer: "Ubiquiti", Model: "UDM Pro Max", Category: "gateway",
+			UHeight: 1, DepthMM: 286, WeightKG: 4.7, WattageW: 50, FaceStyle: "unifi_silver",
+			Ports: makeUDMPorts(), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "UCG Ultra / Max / Fiber", Category: "gateway",
+			UHeight: 1, DepthMM: 142, WeightKG: 0.7, WattageW: 16, FaceStyle: "unifi_silver",
+			Ports: makeSwitchPorts(5, false, 2, "sfp_plus"), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "EFG (Enterprise Fortress Gateway)", Category: "gateway",
+			UHeight: 1, DepthMM: 400, WeightKG: 7.3, WattageW: 85, FaceStyle: "unifi_silver",
+			Ports: makeSwitchPorts(2, false, 4, "sfp28"), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USW Pro Max 16 PoE", Category: "switch",
+			UHeight: 1, DepthMM: 160, WeightKG: 2.1, WattageW: 30, FaceStyle: "unifi_silver",
+			Ports: makeSwitchPorts(16, true, 2, "sfp_plus"), IsBuiltin: true,
+		},
+		{
 			Manufacturer: "Ubiquiti", Model: "USW Pro Max 24 PoE", Category: "switch",
 			UHeight: 1, DepthMM: 325, WeightKG: 5.1, WattageW: 50, FaceStyle: "unifi_silver",
 			Ports: makeSwitchPorts(24, true, 2, "sfp_plus"), IsBuiltin: true,
@@ -98,9 +118,39 @@ func (s *Store) SeedBuiltins(ctx context.Context) error {
 			Ports: makeSwitchPorts(48, true, 4, "sfp_plus"), IsBuiltin: true,
 		},
 		{
+			Manufacturer: "Ubiquiti", Model: "USW Pro HD 24 PoE", Category: "switch",
+			UHeight: 1, DepthMM: 325, WeightKG: 5.4, WattageW: 60, FaceStyle: "unifi_silver",
+			Ports: makeSwitchPorts(24, true, 4, "sfp_plus"), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USW Enterprise 24 PoE", Category: "switch",
+			UHeight: 1, DepthMM: 325, WeightKG: 5.1, WattageW: 50, FaceStyle: "unifi_silver",
+			Ports: makeSwitchPorts(24, true, 2, "sfp_plus"), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USW Lite 16 PoE", Category: "switch",
+			UHeight: 1, DepthMM: 185, WeightKG: 1.2, WattageW: 15, FaceStyle: "unifi_silver",
+			Ports: makeSwitchPorts(16, true, 0, ""), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USW Flex 2.5G 8 PoE", Category: "switch",
+			UHeight: 1, DepthMM: 120, WeightKG: 0.6, WattageW: 14, FaceStyle: "unifi_silver",
+			Ports: makeSwitchPorts(8, true, 1, "sfp_plus"), IsBuiltin: true,
+		},
+		{
 			Manufacturer: "Ubiquiti", Model: "USW Aggregation (8-Port SFP+)", Category: "switch",
 			UHeight: 1, DepthMM: 120, WeightKG: 2.65, WattageW: 30, FaceStyle: "unifi_silver",
 			Ports: makeSwitchPorts(0, false, 8, "sfp_plus"), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USW Pro Aggregation", Category: "switch",
+			UHeight: 1, DepthMM: 325, WeightKG: 4.6, WattageW: 60, FaceStyle: "unifi_silver",
+			Ports: append(makeSwitchPorts(0, false, 28, "sfp_plus"),
+				TemplatePort{Idx: 29, Name: "SFP28 1", Kind: "sfp28"},
+				TemplatePort{Idx: 30, Name: "SFP28 2", Kind: "sfp28"},
+				TemplatePort{Idx: 31, Name: "SFP28 3", Kind: "sfp28"},
+				TemplatePort{Idx: 32, Name: "SFP28 4", Kind: "sfp28"},
+			), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USW Pro 24", Category: "switch",
@@ -108,9 +158,44 @@ func (s *Store) SeedBuiltins(ctx context.Context) error {
 			Ports: makeSwitchPorts(24, false, 2, "sfp_plus"), IsBuiltin: true,
 		},
 		{
+			Manufacturer: "Ubiquiti", Model: "U7 Pro / U7 Pro Max (AP)", Category: "ap",
+			UHeight: 1, DepthMM: 206, WeightKG: 0.7, WattageW: 21, FaceStyle: "unifi_silver",
+			Ports: []TemplatePort{{Idx: 1, Name: "2.5GbE PoE In", Kind: "rj45"}}, IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "U6 Pro / U6 Enterprise (AP)", Category: "ap",
+			UHeight: 1, DepthMM: 197, WeightKG: 0.6, WattageW: 15, FaceStyle: "unifi_silver",
+			Ports: []TemplatePort{{Idx: 1, Name: "GbE PoE In", Kind: "rj45"}}, IsBuiltin: true,
+		},
+		{
 			Manufacturer: "Ubiquiti", Model: "USP PDU Pro", Category: "pdu",
 			UHeight: 2, DepthMM: 221, WeightKG: 3.4, WattageW: 15, FaceStyle: "pdu",
 			Ports: makePDUPorts(16), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USP Plug (Smart Power Plug)", Category: "pdu",
+			UHeight: 1, DepthMM: 70, WeightKG: 0.2, WattageW: 2, FaceStyle: "pdu",
+			Ports: makePDUPorts(1), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USP RPS (Redundant Power)", Category: "ups",
+			UHeight: 1, DepthMM: 325, WeightKG: 5.5, WattageW: 25, FaceStyle: "unifi_silver",
+			Ports: makePDUPorts(6), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "MikroTik", Model: "CRS309-1G-8S+IN", Category: "switch",
+			UHeight: 1, DepthMM: 141, WeightKG: 1.0, WattageW: 23, FaceStyle: "server_dark",
+			Ports: makeSwitchPorts(1, false, 8, "sfp_plus"), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "OPNsense / pfSense", Model: "1U Firewall Appliance", Category: "gateway",
+			UHeight: 1, DepthMM: 250, WeightKG: 3.8, WattageW: 35, FaceStyle: "server_dark",
+			Ports: makeSwitchPorts(4, false, 2, "sfp_plus"), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Dell", Model: "PowerEdge R640 (1U)", Category: "server",
+			UHeight: 1, DepthMM: 715, WeightKG: 21.9, WattageW: 180, FaceStyle: "server_dark",
+			Ports: makeServerPorts(4, 2, true), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Generic", Model: "24-Port Keystone Patch Panel", Category: "patch_panel",
@@ -303,7 +388,7 @@ func (s *Store) SeedDemoData(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = mount("USP PDU Pro", "pdu-01", 4, "192.0.2.4", "02:00:5e:10:00:04", "", "Rack switched power distribution")
+	_, err = mount("USP PDU Pro", "pdu-01", 4, "192.0.2.4", "02:00:5e:10:00:04", "demo-pdu-01", "Rack switched power distribution")
 	if err != nil {
 		return err
 	}

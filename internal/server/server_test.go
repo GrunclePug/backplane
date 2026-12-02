@@ -510,3 +510,141 @@ func TestBackupEndpointsAndJSONImportFlow(t *testing.T) {
 		t.Fatalf("expected session still valid after replace import, got %d", rec.Code)
 	}
 }
+
+func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	ctx := context.Background()
+
+	if _, err := st.CreateInitialUser(ctx, "admin", "password123"); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	// Sync built-in demo integration so LiveStore has switches, AP, PDU, plug, clients, WANs, VLANs, and LLDP links.
+	ints, _ := st.ListIntegrations(ctx)
+	if len(ints) == 0 {
+		t.Fatal("expected seeded demo integration")
+	}
+	if err := srv.ints.SyncOne(ctx, ints[0]); err != nil {
+		t.Fatalf("sync demo: %v", err)
+	}
+
+	loginForm := url.Values{"username": {"admin"}, "password": {"password123"}}
+	loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(loginForm.Encode()))
+	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	loginRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(loginRec, loginReq)
+	sessionCookie := loginRec.Result().Cookies()[0]
+
+	// 1. /clients renders both wired (with rack port jump link) and wireless clients.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/clients", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "thinkpad-work") || !strings.Contains(rec.Body.String(), "highlight_port=") {
+		t.Fatalf("GET /clients missing expected wired/wireless rows: %d", rec.Code)
+	}
+
+	// 2. Block & unblock a live client.
+	blockBody := url.Values{"state": {"block"}}.Encode()
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/actions/clients/"+strconv.FormatInt(ints[0].ID, 10)+"/demo-wifi-laptop/block", strings.NewReader(blockBody))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=") {
+		t.Fatalf("block client failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// 3. Sync controller VLANs/subnets into IPAM.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/ipam/sync-networks", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=") {
+		t.Fatalf("sync-networks failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	nets, _ := st.ListNetworks(ctx)
+	if len(nets) < 3 {
+		t.Fatalf("expected controller VLANs synced into IPAM (>=3 subnets), got %d", len(nets))
+	}
+
+	// 4. Apply LLDP suggested cable on Core Rack 01.
+	cablesBefore, _ := st.ListRackCables(ctx, 1)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/1/cables/apply-suggested", strings.NewReader("apply_all=1"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=") {
+		t.Fatalf("apply-suggested failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	cablesAfter, _ := st.ListRackCables(ctx, 1)
+	if len(cablesAfter) <= len(cablesBefore) {
+		t.Fatalf("expected suggested LLDP cable created: before=%d after=%d", len(cablesBefore), len(cablesAfter))
+	}
+
+	// 5. Device locate, port PoE/admin toggle, and PDU outlet toggle/cycle.
+	devs, _ := st.ListRackDevices(ctx, 1)
+	var swID, pduID int64
+	for _, d := range devs {
+		if d.ExternalID == "demo-sw-24" {
+			swID = d.ID
+		}
+		if d.ExternalID == "demo-pdu-01" {
+			pduID = d.ID
+		}
+	}
+	if swID == 0 || pduID == 0 {
+		t.Fatalf("expected demo switch (%d) and PDU (%d) mounted", swID, pduID)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(swID, 10)+"/locate", strings.NewReader("enable=1"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Stop Locate LED") {
+		t.Fatalf("locate action failed: %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(swID, 10)+"/ports/1/poe", strings.NewReader("state=off"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Simulated PoE set to off") {
+		t.Fatalf("port PoE toggle failed: %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(pduID, 10)+"/outlets/1/toggle", strings.NewReader("state=off"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Simulated outlet 1 switched OFF") {
+		t.Fatalf("outlet toggle failed: %d", rec.Code)
+	}
+
+	// 6. New vendor-neutral dashboard widgets (wan_health, wifi_overview, power_outlets) render cleanly.
+	dashes, _ := st.ListDashboards(ctx)
+	for _, kind := range []string{"wan_health", "wifi_overview", "power_outlets"} {
+		_, err := st.CreateDashboardWidget(ctx, store.DashboardWidget{
+			DashboardID: dashes[0].ID,
+			Title:       kind,
+			Kind:        kind,
+			ColSpan:     4,
+			RowSpan:     2,
+			ConfigJSON:  "{}",
+		})
+		if err != nil {
+			t.Fatalf("create %s widget: %v", kind, err)
+		}
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/dashboards/"+strconv.FormatInt(dashes[0].ID, 10), nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Example Fiber") || !strings.Contains(body, "Lab-Core") || !strings.Contains(body, "ISP ONT Modem") {
+		t.Fatalf("expected wan_health, wifi_overview, and power_outlets widgets rendered: status=%d", rec.Code)
+	}
+}

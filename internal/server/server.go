@@ -124,6 +124,7 @@ func (s *Server) routes() {
 	auth("GET /racks/{id}/devices/{devId}/inspector", s.handleDeviceInspector)
 	auth("GET /racks/{id}/devices/{devId}/ports/{portId}/inspector", s.handlePortInspector)
 	auth("POST /racks/{id}/cables", s.handleCreateCable)
+	auth("POST /racks/{id}/cables/apply-suggested", s.handleApplySuggestedCables)
 	auth("POST /racks/{id}/cables/{cableId}/delete", s.handleDeleteCable)
 
 	auth("GET /templates", s.handleTemplatesPage)
@@ -131,11 +132,21 @@ func (s *Server) routes() {
 	auth("POST /templates/{id}/update", s.handleUpdateTemplate)
 	auth("POST /templates/{id}/delete", s.handleDeleteTemplate)
 
-	// Audited live actions.
+	// Audited live actions (capability-driven across providers).
 	auth("POST /actions/devices/{devId}/restart", s.handleActionRestartDevice)
+	auth("POST /actions/devices/{devId}/locate", s.handleActionLocateDevice)
 	auth("POST /actions/devices/{devId}/wol", s.handleActionWOL)
 	auth("POST /actions/devices/{devId}/ports/{portIdx}/power-cycle", s.handleActionPoECycle)
+	auth("POST /actions/devices/{devId}/ports/{portIdx}/poe", s.handleActionTogglePoE)
+	auth("POST /actions/devices/{devId}/ports/{portIdx}/admin", s.handleActionTogglePortAdmin)
+	auth("POST /actions/devices/{devId}/outlets/{outletIdx}/power-cycle", s.handleActionOutletCycle)
+	auth("POST /actions/devices/{devId}/outlets/{outletIdx}/toggle", s.handleActionOutletToggle)
 	auth("POST /actions/devices/{devId}/vm", s.handleActionProxmoxVM)
+	auth("POST /actions/clients/{intId}/{clientId}/reconnect", s.handleActionClientReconnect)
+	auth("POST /actions/clients/{intId}/{clientId}/block", s.handleActionClientBlock)
+
+	// Clients explorer.
+	auth("GET /clients", s.handleClientsPage)
 
 	// Integrations.
 	auth("GET /integrations", s.handleIntegrationsPage)
@@ -157,6 +168,7 @@ func (s *Server) routes() {
 	auth("POST /ipam/allocations/{id}/clear-conflict", s.handleClearIPConflict)
 	auth("POST /ipam/allocations/{id}/delete", s.handleDeleteAllocation)
 	auth("POST /ipam/reconcile", s.handleReconcileIPAM)
+	auth("POST /ipam/sync-networks", s.handleSyncIPAMNetworks)
 
 	// Probes & Alerts.
 	auth("GET /probes", s.handleProbesPage)

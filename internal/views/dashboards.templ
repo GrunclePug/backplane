@@ -161,6 +161,9 @@ templ DashboardEditorPage(meta PageMeta, data DashboardViewData) {
 							<option value="rack_elevation">Live rack elevation</option>
 							<option value="device_ports">Switch port strip</option>
 							<option value="metric_tile">Metric KPI tile</option>
+							<option value="wan_health">WAN / ISP uplinks</option>
+							<option value="wifi_overview">Wi-Fi &amp; AP radios</option>
+							<option value="power_outlets">Smart power outlets (PDU / Plug)</option>
 							<option value="probe_group">Monitor group</option>
 							<option value="quick_links">Quick links</option>
 							<option value="ipam_summary">Subnet utilization</option>
@@ -186,7 +189,7 @@ templ DashboardEditorPage(meta PageMeta, data DashboardViewData) {
 							}
 						</select>
 					</div>
-					<div class="sm:col-span-3" data-widget-for="device_ports,metric_tile">
+					<div class="sm:col-span-3" data-widget-for="device_ports,metric_tile,power_outlets">
 						<label class="block text-[11px] text-mute mb-0.5">Device</label>
 						<select name="device_id" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
 							<option value="">Select device</option>
@@ -449,6 +452,129 @@ templ DashboardGridFragment(data DashboardViewData) {
 													<span class="font-mono text-[11px] text-mute truncate">{ a.Message }</span>
 												</div>
 											}
+										</div>
+									}
+								case "wan_health":
+									if len(w.WANs) == 0 {
+										<p class="text-xs text-mute">No WAN telemetry available yet.</p>
+									} else {
+										<div class="space-y-2 text-xs">
+											for _, wan := range w.WANs {
+												<div class="rounded border border-line bg-well/70 p-2.5">
+													<div class="flex items-center justify-between gap-2">
+														<span class="inline-flex items-center gap-1.5 font-medium text-ink">
+															if wan.Status == "up" {
+																<span class="h-1.5 w-1.5 rounded-full bg-good"></span>
+															} else if wan.Status == "failover" {
+																<span class="h-1.5 w-1.5 rounded-full bg-warn"></span>
+															} else {
+																<span class="h-1.5 w-1.5 rounded-full bg-bad"></span>
+															}
+															{ wan.Name }
+															if wan.ISP != "" {
+																<span class="text-mute font-normal">· { wan.ISP }</span>
+															}
+														</span>
+														<span class="font-mono text-[11px] text-mute tabular">
+															if wan.LatencyMS > 0 {
+																{ fmt.Sprintf("%.1f ms", wan.LatencyMS) }
+															} else {
+																{ wan.Status }
+															}
+														</span>
+													</div>
+													<div class="flex items-center justify-between font-mono text-[11px] text-mute tabular mt-1.5">
+														<span class="text-ink">{ wan.IP }</span>
+														if wan.RxBps > 0 || wan.TxBps > 0 {
+															<span><span class="text-fast">{ FormatBps(wan.RxBps) }</span> / <span class="text-good">{ FormatBps(wan.TxBps) }</span></span>
+														}
+													</div>
+												</div>
+											}
+										</div>
+									}
+								case "wifi_overview":
+									if len(w.WLANs) == 0 && len(w.Radios) == 0 {
+										<p class="text-xs text-mute">No Wi-Fi SSIDs or AP radios discovered yet.</p>
+									} else {
+										<div class="space-y-3 text-xs">
+											if len(w.WLANs) > 0 {
+												<div class="divide-y divide-line rounded border border-line bg-well/60">
+													for _, wl := range w.WLANs {
+														<div class="px-2.5 py-1.5 flex items-center justify-between gap-2">
+															<span class="inline-flex items-center gap-1.5 font-medium text-ink">
+																if wl.Enabled {
+																	<span class="h-1.5 w-1.5 rounded-full bg-good"></span>
+																} else {
+																	<span class="h-1.5 w-1.5 rounded-full bg-faint"></span>
+																}
+																{ wl.Name }
+															</span>
+															<span class="font-mono text-[10px] text-mute tabular">
+																if wl.Bands != "" {
+																	{ wl.Bands } ·
+																}
+																{ fmt.Sprintf("%d clients", wl.ClientsCount) }
+															</span>
+														</div>
+													}
+												</div>
+											}
+											if len(w.Radios) > 0 {
+												<div class="divide-y divide-line rounded border border-line bg-well/60 font-mono text-[11px] tabular">
+													for _, rad := range w.Radios {
+														<div class="px-2.5 py-1.5 flex items-center justify-between gap-2">
+															<span class="text-ink truncate">
+																{ w.RadioDevNames[rad.DeviceExternalID] }
+																<span class="text-accent ml-1.5">{ rad.Band }</span>
+																if rad.Channel > 0 {
+																	<span class="text-mute ml-1">ch { strconv.Itoa(rad.Channel) }</span>
+																}
+															</span>
+															<span class="text-mute shrink-0">
+																if rad.UtilizationPct > 0 {
+																	{ fmt.Sprintf("%d%% ", rad.UtilizationPct) }
+																}
+																{ fmt.Sprintf("(%d)", rad.ClientsCount) }
+															</span>
+														</div>
+													}
+												</div>
+											}
+										</div>
+									}
+								case "power_outlets":
+									if len(w.Outlets) == 0 {
+										<p class="text-xs text-mute">No smart power outlets bound yet.</p>
+									} else {
+										<div class="space-y-1.5 text-xs">
+											if w.OutletDevName != "" {
+												<div class="font-mono text-[11px] text-mute mb-1">{ w.OutletDevName }</div>
+											}
+											<div class="divide-y divide-line rounded border border-line bg-well/60">
+												for _, o := range w.Outlets {
+													<div class="px-2.5 py-1.5 flex items-center justify-between gap-2">
+														<span class="inline-flex items-center gap-1.5 min-w-0">
+															if o.RelayState {
+																<span class="h-1.5 w-1.5 rounded-full bg-good shrink-0"></span>
+															} else {
+																<span class="h-1.5 w-1.5 rounded-full bg-faint shrink-0"></span>
+															}
+															<span class="font-mono text-[10px] text-faint">#{ strconv.Itoa(o.Index) }</span>
+															<span class="text-ink truncate">{ o.Name }</span>
+														</span>
+														<span class="font-mono text-[11px] tabular shrink-0">
+															if o.HasMetering {
+																<span class="text-warn">{ fmt.Sprintf("%.1f W", o.PowerW) }</span>
+															} else if o.RelayState {
+																<span class="text-good">ON</span>
+															} else {
+																<span class="text-mute">OFF</span>
+															}
+														</span>
+													</div>
+												}
+											</div>
 										</div>
 									}
 							}

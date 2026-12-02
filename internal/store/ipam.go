@@ -543,6 +543,104 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 	return touched, nil
 }
 
+// SyncLiveNetworks imports or updates VLANs/subnets discovered from network controllers
+// (such as UniFi Network) into IPAM without deleting existing user networks or overwriting
+// user-written descriptions.
+func (s *Store) SyncLiveNetworks(ctx context.Context, liveNets []LiveNetwork) (created int, updated int, err error) {
+	if len(liveNets) == 0 {
+		return 0, 0, nil
+	}
+	existing, err := s.ListNetworks(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	type netKey struct {
+		siteID int64
+		cidr   string
+	}
+	byKey := make(map[netKey]Network, len(existing))
+	for _, n := range existing {
+		p, err := netip.ParsePrefix(strings.TrimSpace(n.CIDR))
+		if err != nil {
+			continue
+		}
+		byKey[netKey{n.SiteID, p.Masked().String()}] = n
+	}
+
+	for _, ln := range liveNets {
+		if ln.SiteID <= 0 || strings.TrimSpace(ln.CIDR) == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(strings.TrimSpace(ln.CIDR))
+		if err != nil {
+			continue
+		}
+		cidr := p.Masked().String()
+		name := strings.TrimSpace(ln.Name)
+		if name == "" {
+			name = cidr
+		}
+		vlanID := ln.VLANID
+		if vlanID <= 0 {
+			vlanID = 1
+		}
+		gw := strings.TrimSpace(ln.Gateway)
+		if gw == "" && p.Addr().Is4() {
+			gw = p.Addr().Next().String()
+		}
+		dns := strings.TrimSpace(ln.DNS)
+
+		key := netKey{ln.SiteID, cidr}
+		if cur, ok := byKey[key]; ok {
+			// Update VLAN/gateway/DNS only when missing or changed from controller defaults; preserve Description.
+			nextVLAN := cur.VLANID
+			if ln.VLANID > 0 {
+				nextVLAN = ln.VLANID
+			}
+			nextGW := cur.Gateway
+			if nextGW == "" && gw != "" {
+				nextGW = gw
+			}
+			nextDNS := cur.DNS
+			if nextDNS == "" && dns != "" {
+				nextDNS = dns
+			}
+			if nextVLAN != cur.VLANID || nextGW != cur.Gateway || nextDNS != cur.DNS {
+				if _, err := s.db.ExecContext(ctx,
+					`UPDATE networks SET vlan_id = ?, gateway = ?, dns = ? WHERE id = ?`,
+					nextVLAN, nextGW, nextDNS, cur.ID,
+				); err != nil {
+					return created, updated, fmt.Errorf("update synced network %s: %w", cidr, err)
+				}
+				updated++
+			}
+			continue
+		}
+
+		desc := ""
+		if ln.Purpose != "" {
+			desc = "Synced from controller (" + ln.Purpose + ")"
+		} else {
+			desc = "Synced from controller"
+		}
+		n, err := s.CreateNetwork(ctx, Network{
+			SiteID:      ln.SiteID,
+			Name:        name,
+			CIDR:        cidr,
+			VLANID:      vlanID,
+			Gateway:     gw,
+			DNS:         dns,
+			Description: desc,
+		})
+		if err != nil {
+			return created, updated, fmt.Errorf("create synced network %s: %w", cidr, err)
+		}
+		byKey[key] = n
+		created++
+	}
+	return created, updated, nil
+}
+
 func cidrUsableCount(cidr string) int {
 	p, err := netip.ParsePrefix(cidr)
 	if err != nil || !p.Addr().Is4() {

@@ -13,15 +13,18 @@ import (
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-// ActionRequest describes an audited control action targeting an external device or guest.
+// ActionRequest describes an audited control action targeting an external device, port, outlet, guest, or client.
 type ActionRequest struct {
-	Action         string   // power_cycle_port, restart_device, vm_start, vm_stop, vm_shutdown, vm_reboot, wol
-	ExternalID     string   // UniFi device ID or Proxmox node name
+	Action         string   // power_cycle_port, toggle_poe_port, toggle_port_admin, restart_device, locate_device, power_cycle_outlet, toggle_outlet, reconnect_client, block_client, unblock_client, vm_start, vm_stop, vm_shutdown, vm_reboot, wol
+	ExternalID     string   // External device ID or Proxmox node name
 	PortIdx        int      // 1-based port index for port actions
+	OutletIdx      int      // 1-based outlet index for smart plug / PDU actions
+	ClientID       string   // Client ID (or MAC) for client actions
+	Enable         bool     // Target state for toggle actions (locate, PoE, port admin, outlet relay)
 	GuestType      string   // qemu | lxc
 	VMID           int      // Proxmox guest ID
-	MAC            string   // target MAC for Wake-on-LAN
-	BroadcastAddrs []string // optional directed broadcast addresses for Wake-on-LAN
+	MAC            string   // Target MAC for Wake-on-LAN or controller client/device lookup
+	BroadcastAddrs []string // Optional directed broadcast addresses for Wake-on-LAN
 }
 
 // ActionResult captures the verified outcome of a dispatched control action.
@@ -35,6 +38,13 @@ type ActionResult struct {
 type Provider interface {
 	Poll(ctx context.Context, client *http.Client, cfg store.Integration, prev *IntegrationSnapshot) (store.SnapshotPayload, error)
 	ExecuteAction(ctx context.Context, client *http.Client, cfg store.Integration, req ActionRequest) (ActionResult, error)
+}
+
+// EventSubscriber is an optional interface for providers that support real-time push
+// notifications (such as UniFi WebSocket event streams). Implementations must exit
+// promptly when ctx is canceled; calling notify triggers a debounced poll refresh.
+type EventSubscriber interface {
+	WatchEvents(ctx context.Context, client *http.Client, cfg store.Integration, notify func())
 }
 
 func newHTTPClient(insecureTLS bool, timeout time.Duration) *http.Client {

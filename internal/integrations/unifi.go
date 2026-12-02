@@ -9,7 +9,9 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +23,8 @@ import (
 const unifiPageLimit = 200
 
 // UniFiProvider talks to the official UniFi Network Integration API v1 (both UniFi OS
-// consoles and self-hosted Network servers) with optional local classic-controller enrichment.
+// consoles and self-hosted Network servers) with optional local classic-controller enrichment
+// and real-time WebSocket push notifications.
 type UniFiProvider struct{}
 
 func unifiBaseCandidates(baseURL string) []string {
@@ -46,6 +49,21 @@ func unifiRootURL(baseURL string) string {
 		}
 	}
 	return b
+}
+
+func unifiConsoleDeviceURL(baseURL, siteInternalRef, mac string) string {
+	root := unifiRootURL(baseURL)
+	if root == "" {
+		return ""
+	}
+	site := strings.TrimSpace(siteInternalRef)
+	if site == "" {
+		site = "default"
+	}
+	if mac != "" {
+		return fmt.Sprintf("%s/network/%s/devices", root, url.PathEscape(site))
+	}
+	return fmt.Sprintf("%s/network/%s", root, url.PathEscape(site))
 }
 
 func (u *UniFiProvider) doJSON(ctx context.Context, client *http.Client, cfg store.Integration, apiBase, method, path string, body any, out any) (int, error) {
@@ -100,6 +118,27 @@ func (u *UniFiProvider) doJSON(ctx context.Context, client *http.Client, cfg sto
 	return resp.StatusCode, nil
 }
 
+// flexFloat decodes JSON numbers or stringified numbers (common in UniFi classic API fields).
+type flexFloat float64
+
+func (f *flexFloat) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" || s == `""` {
+		*f = 0
+		return nil
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = s[1 : len(s)-1]
+	}
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil {
+		*f = 0
+		return nil
+	}
+	*f = flexFloat(v)
+	return nil
+}
+
 type unifiPageResp[T any] struct {
 	Offset     int `json:"offset"`
 	Limit      int `json:"limit"`
@@ -115,13 +154,14 @@ type unifiSite struct {
 }
 
 type unifiDeviceSummary struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Model           string `json:"model"`
-	MACAddress      string `json:"macAddress"`
-	IPAddress       string `json:"ipAddress"`
-	State           string `json:"state"`
-	FirmwareVersion string `json:"firmwareVersion"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Model           string   `json:"model"`
+	MACAddress      string   `json:"macAddress"`
+	IPAddress       string   `json:"ipAddress"`
+	State           string   `json:"state"`
+	FirmwareVersion string   `json:"firmwareVersion"`
+	Features        []string `json:"features"`
 }
 
 type unifiDeviceDetail struct {
@@ -132,8 +172,12 @@ type unifiDeviceDetail struct {
 	IPAddress       string `json:"ipAddress"`
 	State           string `json:"state"`
 	FirmwareVersion string `json:"firmwareVersion"`
-	Interfaces      struct {
-		Ports []unifiPort `json:"ports"`
+	Uplink          *struct {
+		DeviceID string `json:"deviceId"`
+	} `json:"uplink"`
+	Interfaces struct {
+		Ports  []unifiPort  `json:"ports"`
+		Radios []unifiRadio `json:"radios"`
 	} `json:"interfaces"`
 }
 
@@ -150,6 +194,14 @@ type unifiPort struct {
 		State    string   `json:"state"`
 		PowerW   *float64 `json:"powerWatts"`
 	} `json:"poe"`
+}
+
+type unifiRadio struct {
+	WlanStandard string  `json:"wlanStandard"`
+	FrequencyGHz float64 `json:"frequencyGHz"`
+	ChannelWidth int     `json:"channelWidthMHz"`
+	Channel      int     `json:"channel"`
+	TxPowerDBm   int     `json:"txPowerDbm"`
 }
 
 type unifiStats struct {
@@ -171,6 +223,35 @@ type unifiClient struct {
 	IPAddress      string `json:"ipAddress"`
 	UplinkDeviceID string `json:"uplinkDeviceId"`
 	UplinkPortIdx  int    `json:"uplinkPortIdx"`
+}
+
+type unifiV1Network struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	VLANID  int    `json:"vlanId"`
+	IPv4    *struct {
+		HostIPAddress string `json:"hostIpAddress"`
+		PrefixLength  int    `json:"prefixLength"`
+		Subnet        string `json:"subnet"`
+	} `json:"ipv4Configuration"`
+}
+
+type unifiV1WAN struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type unifiV1WLAN struct {
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Enabled               bool   `json:"enabled"`
+	SecurityConfiguration any    `json:"securityConfiguration"`
+	BroadcastingFreqGHz   []any  `json:"broadcastingFrequenciesGHz"`
+	Network               *struct {
+		Type      string `json:"type"`
+		NetworkID string `json:"networkId"`
+	} `json:"network"`
 }
 
 func fetchAllUniFiPages[T any](ctx context.Context, u *UniFiProvider, client *http.Client, cfg store.Integration, apiBase, basePath string) ([]T, error) {
@@ -210,11 +291,10 @@ func (u *UniFiProvider) resolveBaseAndSite(ctx context.Context, client *http.Cli
 	}
 
 	ref := strings.TrimSpace(cfg.SiteRef)
-	needClassic := strings.TrimSpace(cfg.LocalUsername) != "" && strings.TrimSpace(cfg.LocalPassword) != ""
+	needClassic := hasUniFiLocalCreds(cfg)
 
 	var lastErr error
 	for _, cand := range candidates {
-		// If caller provided an explicit UUID and doesn't need classic enrichment, verify base with a lightweight /sites fetch or direct use.
 		var page unifiPageResp[unifiSite]
 		code, err := u.doJSON(ctx, client, cfg, cand, http.MethodGet, "/sites?limit=200", nil, &page)
 		if err != nil {
@@ -222,7 +302,6 @@ func (u *UniFiProvider) resolveBaseAndSite(ctx context.Context, client *http.Cli
 			if code == http.StatusNotFound {
 				continue
 			}
-			// If caller passed an explicit UUID and /sites failed with 403/405, allow using UUID directly on first candidate.
 			if isUUID(ref) && !needClassic {
 				return cand, ref, "default", nil
 			}
@@ -270,8 +349,12 @@ func (u *UniFiProvider) resolveBaseAndSite(ctx context.Context, client *http.Cli
 	return "", "", "", errors.New("failed to resolve UniFi API base URL")
 }
 
-// Poll fetches adopted devices, paginated clients, bounded-concurrent per-device port/stats details,
-// and optional classic local controller enrichment from UniFi.
+func hasUniFiLocalCreds(cfg store.Integration) bool {
+	return strings.TrimSpace(cfg.LocalUsername) != "" && strings.TrimSpace(cfg.LocalPassword) != ""
+}
+
+// Poll fetches adopted devices, paginated clients, networks/VLANs, WANs, Wi-Fi broadcasts,
+// bounded-concurrent per-device port/radio/stats details, and optional classic local controller enrichment.
 func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store.Integration, prev *IntegrationSnapshot) (store.SnapshotPayload, error) {
 	if client == nil {
 		client = newHTTPClient(cfg.InsecureTLS, 15*time.Second)
@@ -288,11 +371,76 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 	}
 
 	var snap store.SnapshotPayload
-	snap.Capabilities = []string{"v1"}
+	snap.Capabilities = []string{"v1", "locate", "client_control"}
 
 	clients, cerr := fetchAllUniFiPages[unifiClient](ctx, u, client, cfg, apiBase, "/sites/"+escSite+"/clients")
 	if cerr != nil {
 		snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("clients: %v", cerr))
+	}
+
+	// Best-effort v1 networks, WANs, and Wi-Fi broadcasts (older controllers may return 404).
+	if v1Nets, nerr := fetchAllUniFiPages[unifiV1Network](ctx, u, client, cfg, apiBase, "/sites/"+escSite+"/networks"); nerr == nil {
+		for _, n := range v1Nets {
+			ln := store.LiveNetwork{
+				IntegrationID: cfg.ID,
+				SiteID:        cfg.SiteID,
+				ExternalID:    n.ID,
+				Name:          n.Name,
+				VLANID:        n.VLANID,
+				Enabled:       n.Enabled,
+			}
+			if n.IPv4 != nil {
+				if n.IPv4.Subnet != "" {
+					ln.CIDR = n.IPv4.Subnet
+				} else if n.IPv4.HostIPAddress != "" && n.IPv4.PrefixLength > 0 {
+					if addr, err := netip.ParseAddr(n.IPv4.HostIPAddress); err == nil {
+						p := netip.PrefixFrom(addr, n.IPv4.PrefixLength)
+						ln.CIDR = p.Masked().String()
+						ln.Gateway = addr.String()
+					}
+				}
+			}
+			snap.Networks = append(snap.Networks, ln)
+		}
+		if len(v1Nets) > 0 {
+			snap.Capabilities = append(snap.Capabilities, "ipam_networks")
+		}
+	}
+
+	if v1WANs, werr := fetchAllUniFiPages[unifiV1WAN](ctx, u, client, cfg, apiBase, "/sites/"+escSite+"/wans"); werr == nil {
+		for _, w := range v1WANs {
+			snap.WANs = append(snap.WANs, store.LiveWAN{
+				IntegrationID: cfg.ID,
+				SiteID:        cfg.SiteID,
+				Name:          w.Name,
+				Interface:     w.ID,
+				Status:        "up",
+			})
+		}
+	}
+
+	if v1WLANs, werr := fetchAllUniFiPages[unifiV1WLAN](ctx, u, client, cfg, apiBase, "/sites/"+escSite+"/wifi/broadcasts"); werr == nil {
+		for _, w := range v1WLANs {
+			var bands []string
+			for _, f := range w.BroadcastingFreqGHz {
+				bands = append(bands, fmt.Sprintf("%v GHz", f))
+			}
+			sec := ""
+			if m, ok := w.SecurityConfiguration.(map[string]any); ok {
+				if t, ok := m["type"].(string); ok {
+					sec = t
+				}
+			}
+			snap.WLANs = append(snap.WLANs, store.LiveWLAN{
+				IntegrationID: cfg.ID,
+				SiteID:        cfg.SiteID,
+				ID:            w.ID,
+				Name:          w.Name,
+				Enabled:       w.Enabled,
+				Security:      sec,
+				Bands:         strings.Join(bands, " / "),
+			})
+		}
 	}
 
 	type portClientKey struct {
@@ -324,6 +472,8 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 			ConnectionType: connType,
 			UplinkDeviceID: c.UplinkDeviceID,
 			UplinkPortIdx:  c.UplinkPortIdx,
+			CanReconnect:   true,
+			CanBlock:       true,
 		}
 		snap.Clients = append(snap.Clients, lc)
 		if c.UplinkDeviceID != "" && c.UplinkPortIdx > 0 {
@@ -335,6 +485,7 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 	type devFetchResult struct {
 		dev          store.LiveDevice
 		ports        []store.LivePort
+		radios       []store.LiveRadio
 		partialError string
 	}
 	results := make([]devFetchResult, len(devices))
@@ -373,8 +524,10 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 			}
 
 			var ports []store.LivePort
+			var radios []store.LiveRadio
 			var poeTotal float64
 			poeKnown := false
+			hasPoEPort := false
 
 			if detErr == nil {
 				for _, p := range detail.Interfaces.Ports {
@@ -394,6 +547,9 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 					if p.PoE != nil {
 						lp.PoEEnabled = p.PoE.Enabled
 						lp.PoEStandard = p.PoE.Standard
+						if p.PoE.Enabled {
+							hasPoEPort = true
+						}
 						if p.PoE.PowerW != nil {
 							lp.PoEPowerW = *p.PoE.PowerW
 							lp.PoEWattsKnown = true
@@ -407,15 +563,31 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 					}
 					ports = append(ports, lp)
 				}
+				for _, rad := range detail.Interfaces.Radios {
+					if rad.FrequencyGHz <= 0 {
+						continue
+					}
+					radios = append(radios, store.LiveRadio{
+						IntegrationID:    cfg.ID,
+						DeviceExternalID: d.ID,
+						Band:             formatFreqBand(rad.FrequencyGHz),
+						Channel:          rad.Channel,
+						WidthMHz:         rad.ChannelWidth,
+						TxPowerDBm:       rad.TxPowerDBm,
+					})
+				}
 			} else if prev != nil {
-				// Retain previous ports on partial detail failure instead of wiping port telemetry.
 				for _, oldPort := range prev.PortsByDev[d.ID] {
 					ports = append(ports, oldPort)
+					if oldPort.PoEEnabled {
+						hasPoEPort = true
+					}
 					if oldPort.PoEWattsKnown {
 						poeKnown = true
 						poeTotal += oldPort.PoEPowerW
 					}
 				}
+				radios = append(radios, prev.RadiosByDev[d.ID]...)
 			}
 
 			var txBps, rxBps int64
@@ -435,6 +607,11 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 				rxBps = prevDev.UplinkRxBps
 			}
 
+			caps := []string{"restart", "locate"}
+			if hasPoEPort {
+				caps = append(caps, "poe_cycle")
+			}
+
 			partialMsg := strings.Join(errs, "; ")
 			results[idx] = devFetchResult{
 				dev: store.LiveDevice{
@@ -444,8 +621,10 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 					Name:          d.Name,
 					Model:         d.Model,
 					Kind:          "unifi_device",
+					ProductLine:   inferUniFiProductLine(d.Model, d.Features),
 					MAC:           strings.ToLower(d.MACAddress),
 					IP:            d.IPAddress,
+					ConsoleURL:    unifiConsoleDeviceURL(cfg.BaseURL, siteInternalRef, d.MACAddress),
 					State:         normalizeUniFiState(d.State),
 					Firmware:      d.FirmwareVersion,
 					UptimeSec:     uptime,
@@ -455,9 +634,11 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 					PoEWattsKnown: poeKnown,
 					UplinkTxBps:   txBps,
 					UplinkRxBps:   rxBps,
+					Capabilities:  caps,
 					PartialError:  partialMsg,
 				},
 				ports:        ports,
+				radios:       radios,
 				partialError: partialMsg,
 			}
 		}(i, d)
@@ -470,27 +651,42 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 		}
 		snap.Devices = append(snap.Devices, r.dev)
 		snap.Ports = append(snap.Ports, r.ports...)
+		snap.Radios = append(snap.Radios, r.radios...)
 		if r.partialError != "" {
 			snap.PartialErrors = append(snap.PartialErrors, r.partialError)
 		}
 	}
 
 	// Optional classic local-controller enrichment ONLY when explicit local credentials are provided.
-	if strings.TrimSpace(cfg.LocalUsername) != "" && strings.TrimSpace(cfg.LocalPassword) != "" {
+	if hasUniFiLocalCreds(cfg) {
 		if err := u.enrichFromClassic(ctx, client, cfg, siteInternalRef, &snap); err != nil {
 			snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("classic enrichment: %v", err))
 		} else {
-			snap.Capabilities = append(snap.Capabilities, "classic_enrichment")
+			snap.Capabilities = append(snap.Capabilities, "classic_enrichment", "sfp_dom", "lldp_links", "outlets", "port_overrides", "realtime_ws")
 		}
 	}
 
 	return snap, nil
 }
 
-func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Client, cfg store.Integration, siteInternalRef string, snap *store.SnapshotPayload) error {
+// classicSession holds an authenticated local UniFi controller session (UniFi OS or standalone).
+type classicSession struct {
+	root      string
+	apiPrefix string // "/proxy/network/api/s/" or "/api/s/"
+	wsPrefix  string // "/proxy/network/wss/s/" or "/wss/s/"
+	cookies   []*http.Cookie
+	csrfToken string
+	siteRef   string
+	isUniFiOS bool
+}
+
+func (u *UniFiProvider) loginClassic(ctx context.Context, client *http.Client, cfg store.Integration, siteInternalRef string) (*classicSession, error) {
 	root := unifiRootURL(cfg.BaseURL)
 	if root == "" {
-		return errors.New("empty unifi root URL")
+		return nil, errors.New("empty unifi root URL")
+	}
+	if !hasUniFiLocalCreds(cfg) {
+		return nil, errors.New("local UniFi username and password are required for this feature")
 	}
 	if siteInternalRef == "" {
 		siteInternalRef = "default"
@@ -501,23 +697,21 @@ func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Clie
 		"password": cfg.LocalPassword,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	type classicAttempt struct {
+	type attempt struct {
 		loginPath string
 		apiPrefix string
+		wsPrefix  string
+		unifiOS   bool
 	}
-	attempts := []classicAttempt{
-		{loginPath: "/api/auth/login", apiPrefix: "/proxy/network/api/s/"},
-		{loginPath: "/api/login", apiPrefix: "/api/s/"},
+	attempts := []attempt{
+		{loginPath: "/api/auth/login", apiPrefix: "/proxy/network/api/s/", wsPrefix: "/proxy/network/wss/s/", unifiOS: true},
+		{loginPath: "/api/login", apiPrefix: "/api/s/", wsPrefix: "/wss/s/", unifiOS: false},
 	}
 
-	var cookies []*http.Cookie
-	var csrf string
-	var apiPrefix string
 	var loginErr error
-
 	for _, a := range attempts {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, root+a.loginPath, bytes.NewReader(creds))
 		if err != nil {
@@ -538,79 +732,340 @@ func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Clie
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("classic login %s returned %d", a.loginPath, resp.StatusCode)
+			return nil, fmt.Errorf("classic login %s returned %d", a.loginPath, resp.StatusCode)
 		}
-		cookies = resp.Cookies()
-		csrf = resp.Header.Get("X-Csrf-Token")
-		apiPrefix = a.apiPrefix
-		loginErr = nil
-		break
+		return &classicSession{
+			root:      root,
+			apiPrefix: a.apiPrefix,
+			wsPrefix:  a.wsPrefix,
+			cookies:   resp.Cookies(),
+			csrfToken: resp.Header.Get("X-Csrf-Token"),
+			siteRef:   siteInternalRef,
+			isUniFiOS: a.unifiOS,
+		}, nil
 	}
-	if loginErr != nil {
-		return loginErr
-	}
+	return nil, loginErr
+}
 
-	doClassicGET := func(path string, out any) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, root+path, nil)
+func (cs *classicSession) do(ctx context.Context, client *http.Client, method, relPath string, body any, out any) error {
+	var bodyReader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		req.Header.Set("Accept", "application/json")
-		if csrf != "" {
-			req.Header.Set("X-Csrf-Token", csrf)
+		bodyReader = bytes.NewReader(raw)
+	}
+	fullURL := cs.root + cs.apiPrefix + url.PathEscape(cs.siteRef) + relPath
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if cs.csrfToken != "" {
+		req.Header.Set("X-Csrf-Token", cs.csrfToken)
+	}
+	for _, c := range cs.cookies {
+		req.AddCookie(c)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(raw))
+		if len(msg) > 160 {
+			msg = msg[:160]
 		}
-		for _, c := range cookies {
-			req.AddCookie(c)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = resp.Body.Close() }()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		if err != nil {
-			return err
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("classic GET %s returned %d", path, resp.StatusCode)
-		}
+		return fmt.Errorf("classic %s %s returned %d: %s", method, relPath, resp.StatusCode, msg)
+	}
+	if out != nil && len(raw) > 0 {
 		return json.Unmarshal(raw, out)
 	}
+	return nil
+}
 
-	escSite := url.PathEscape(siteInternalRef)
-
-	var statDev struct {
-		Data []struct {
-			MAC       string `json:"mac"`
-			PortTable []struct {
-				PortIdx  int     `json:"port_idx"`
-				Name     string  `json:"name"`
-				PoEPower string  `json:"poe_power"`
-				PoEMode  string  `json:"poe_mode"`
-				TxRate   float64 `json:"tx_bytes-r"`
-				RxRate   float64 `json:"rx_bytes-r"`
-			} `json:"port_table"`
-		} `json:"data"`
+func (cs *classicSession) cookieHeader() string {
+	parts := make([]string, 0, len(cs.cookies))
+	for _, c := range cs.cookies {
+		parts = append(parts, c.Name+"="+c.Value)
 	}
-	if err := doClassicGET(apiPrefix+escSite+"/stat/device", &statDev); err != nil {
+	return strings.Join(parts, "; ")
+}
+
+func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Client, cfg store.Integration, siteInternalRef string, snap *store.SnapshotPayload) error {
+	cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
+	if err != nil {
 		return err
 	}
 
-	var statSta struct {
+	// 1. Network configs (for VLAN/CIDR IPAM sync and resolving port native_networkconf_id -> names).
+	netNameByID := make(map[string]string)
+	netVLANByID := make(map[string]string)
+	var restNet struct {
 		Data []struct {
-			MAC      string `json:"mac"`
-			Hostname string `json:"hostname"`
-			Name     string `json:"name"`
-			IP       string `json:"ip"`
-			SwMAC    string `json:"sw_mac"`
-			SwPort   int    `json:"sw_port"`
-			VLAN     int    `json:"vlan"`
-			IsWired  bool   `json:"is_wired"`
+			ID          string `json:"_id"`
+			Name        string `json:"name"`
+			Purpose     string `json:"purpose"`
+			VLANEnabled bool   `json:"vlan_enabled"`
+			VLAN        int    `json:"vlan"`
+			IPSubnet    string `json:"ip_subnet"`
+			DHCPDNS1    string `json:"dhcpd_dns_1"`
+			DHCPDNS2    string `json:"dhcpd_dns_2"`
+			Enabled     *bool  `json:"enabled"`
 		} `json:"data"`
 	}
-	_ = doClassicGET(apiPrefix+escSite+"/stat/sta", &statSta)
+	if err := cs.do(ctx, client, http.MethodGet, "/rest/networkconf", nil, &restNet); err == nil {
+		existingCIDR := make(map[string]int, len(snap.Networks))
+		for i, n := range snap.Networks {
+			if n.CIDR != "" {
+				existingCIDR[n.CIDR] = i
+			}
+		}
+		for _, rn := range restNet.Data {
+			netNameByID[rn.ID] = rn.Name
+			vlan := rn.VLAN
+			if vlan <= 0 {
+				vlan = 1
+			}
+			if rn.VLAN > 0 {
+				netVLANByID[rn.ID] = strconv.Itoa(rn.VLAN)
+			}
+			if rn.Purpose == "wan" || rn.Purpose == "wan2" || strings.TrimSpace(rn.IPSubnet) == "" {
+				continue
+			}
+			p, err := netip.ParsePrefix(strings.TrimSpace(rn.IPSubnet))
+			if err != nil {
+				continue
+			}
+			cidr := p.Masked().String()
+			gw := p.Addr().String()
+			var dnsList []string
+			if strings.TrimSpace(rn.DHCPDNS1) != "" {
+				dnsList = append(dnsList, strings.TrimSpace(rn.DHCPDNS1))
+			}
+			if strings.TrimSpace(rn.DHCPDNS2) != "" {
+				dnsList = append(dnsList, strings.TrimSpace(rn.DHCPDNS2))
+			}
+			enabled := rn.Enabled == nil || *rn.Enabled
+			if idx, ok := existingCIDR[cidr]; ok {
+				if snap.Networks[idx].Gateway == "" {
+					snap.Networks[idx].Gateway = gw
+				}
+				if snap.Networks[idx].DNS == "" {
+					snap.Networks[idx].DNS = strings.Join(dnsList, ", ")
+				}
+				if snap.Networks[idx].Purpose == "" {
+					snap.Networks[idx].Purpose = rn.Purpose
+				}
+				if snap.Networks[idx].VLANID <= 0 {
+					snap.Networks[idx].VLANID = vlan
+				}
+			} else {
+				existingCIDR[cidr] = len(snap.Networks)
+				snap.Networks = append(snap.Networks, store.LiveNetwork{
+					IntegrationID: cfg.ID,
+					SiteID:        cfg.SiteID,
+					ExternalID:    rn.ID,
+					Name:          rn.Name,
+					CIDR:          cidr,
+					VLANID:        vlan,
+					Gateway:       gw,
+					DNS:           strings.Join(dnsList, ", "),
+					Purpose:       rn.Purpose,
+					Enabled:       enabled,
+				})
+			}
+		}
+		if len(snap.Networks) > 0 && !slices.Contains(snap.Capabilities, "ipam_networks") {
+			snap.Capabilities = append(snap.Capabilities, "ipam_networks")
+		}
+	}
 
-	// Map device MAC -> ExternalID.
+	// 2. Full stat/device payload: ports (PoE watts, SFP DOM, admin enable), LLDP, AP radios, smart outlets, temps/fans.
+	var statDev struct {
+		Data []struct {
+			ID          string    `json:"_id"`
+			MAC         string    `json:"mac"`
+			Model       string    `json:"model"`
+			Type        string    `json:"type"`
+			Locating    bool      `json:"locating"`
+			Upgradable  bool      `json:"upgradable"`
+			GeneralTemp flexFloat `json:"general_temperature"`
+			FanLevel    int       `json:"fan_level"`
+			NumSta      int       `json:"num_sta"`
+			Uplink      *struct {
+				UplinkMAC        string `json:"uplink_mac"`
+				UplinkRemotePort int    `json:"uplink_remote_port"`
+				PortIdx          int    `json:"port_idx"`
+				Speed            int    `json:"speed"`
+			} `json:"uplink"`
+			PortTable []struct {
+				PortIdx       int       `json:"port_idx"`
+				Name          string    `json:"name"`
+				Enable        *bool     `json:"enable"`
+				FullDuplex    bool      `json:"full_duplex"`
+				PoEEnable     bool      `json:"poe_enable"`
+				PoEPower      flexFloat `json:"poe_power"`
+				PoEMode       string    `json:"poe_mode"`
+				TxRate        float64   `json:"tx_bytes-r"`
+				RxRate        float64   `json:"rx_bytes-r"`
+				NativeNetID   string    `json:"native_networkconf_id"`
+				SFPFound      bool      `json:"sfp_found"`
+				SFPVendor     string    `json:"sfp_vendor"`
+				SFPPart       string    `json:"sfp_part"`
+				SFPTemp       flexFloat `json:"sfp_temperature"`
+				SFPRxPower    flexFloat `json:"sfp_rxpower"`
+				SFPTxPower    flexFloat `json:"sfp_txpower"`
+				SFPCompliance string    `json:"sfp_compliance"`
+			} `json:"port_table"`
+			LLDPTable []struct {
+				LocalPortIdx int    `json:"local_port_idx"`
+				ChassisID    string `json:"chassis_id"`
+				PortID       string `json:"port_id"`
+				PortDesc     string `json:"port_desc"`
+				SysName      string `json:"sys_name"`
+			} `json:"lldp_table"`
+			RadioTable []struct {
+				Name    string `json:"name"`
+				Radio   string `json:"radio"` // ng, na, 6e
+				Channel any    `json:"channel"`
+				HT      any    `json:"ht"`
+				TxPower any    `json:"tx_power"`
+			} `json:"radio_table"`
+			RadioTableStats []struct {
+				Name    string `json:"name"`
+				Radio   string `json:"radio"`
+				Channel int    `json:"channel"`
+				TxPower int    `json:"tx_power"`
+				CuTotal int    `json:"cu_total"`
+				NumSta  int    `json:"num_sta"`
+			} `json:"radio_table_stats"`
+			OutletTable []struct {
+				Index         int       `json:"index"`
+				Name          string    `json:"name"`
+				RelayState    bool      `json:"relay_state"`
+				CycleEnabled  bool      `json:"cycle_enabled"`
+				OutletCaps    int       `json:"outlet_caps"`
+				OutletPower   flexFloat `json:"outlet_power"`
+				OutletCurrent flexFloat `json:"outlet_current"`
+				OutletVoltage flexFloat `json:"outlet_voltage"`
+			} `json:"outlet_table"`
+		} `json:"data"`
+	}
+	if err := cs.do(ctx, client, http.MethodGet, "/stat/device", nil, &statDev); err != nil {
+		return err
+	}
+
+	// 3. Active stations (wired + wireless clients with SSID, signal dBm, channel, band, rates, uptime).
+	var statSta struct {
+		Data []struct {
+			MAC      string  `json:"mac"`
+			Hostname string  `json:"hostname"`
+			Name     string  `json:"name"`
+			IP       string  `json:"ip"`
+			FixedIP  string  `json:"fixed_ip"`
+			SwMAC    string  `json:"sw_mac"`
+			SwPort   int     `json:"sw_port"`
+			APMAC    string  `json:"ap_mac"`
+			VLAN     int     `json:"vlan"`
+			Network  string  `json:"network"`
+			ESSID    string  `json:"essid"`
+			Signal   int     `json:"signal"`
+			Channel  int     `json:"channel"`
+			Radio    string  `json:"radio"`
+			Uptime   int64   `json:"uptime"`
+			TxRate   float64 `json:"tx_bytes-r"`
+			RxRate   float64 `json:"rx_bytes-r"`
+			IsWired  bool    `json:"is_wired"`
+			Blocked  bool    `json:"blocked"`
+		} `json:"data"`
+	}
+	_ = cs.do(ctx, client, http.MethodGet, "/stat/sta", nil, &statSta)
+
+	// 4. Site health (WAN status, ISP, latency, WAN throughput).
+	var statHealth struct {
+		Data []struct {
+			Subsystem string    `json:"subsystem"`
+			Status    string    `json:"status"`
+			WANIP     string    `json:"wan_ip"`
+			ISPName   string    `json:"isp_name"`
+			GWMac     string    `json:"gw_mac"`
+			Latency   flexFloat `json:"latency"`
+			TxRate    float64   `json:"tx_bytes-r"`
+			RxRate    float64   `json:"rx_bytes-r"`
+			Uptime    flexFloat `json:"uptime"`
+			Gateways  []string  `json:"gateways"`
+		} `json:"data"`
+	}
+	if err := cs.do(ctx, client, http.MethodGet, "/stat/health", nil, &statHealth); err == nil {
+		for _, h := range statHealth.Data {
+			if h.Subsystem != "wan" && h.Subsystem != "wan2" {
+				continue
+			}
+			st := "down"
+			if strings.EqualFold(h.Status, "ok") {
+				st = "up"
+			} else if strings.EqualFold(h.Status, "warning") {
+				st = "failover"
+			}
+			gw := ""
+			if len(h.Gateways) > 0 {
+				gw = h.Gateways[0]
+			}
+			wanName := "WAN 1"
+			if h.Subsystem == "wan2" {
+				wanName = "WAN 2"
+			}
+			matched := false
+			for i := range snap.WANs {
+				if strings.EqualFold(snap.WANs[i].Interface, h.Subsystem) || strings.EqualFold(snap.WANs[i].Name, wanName) || (h.Subsystem == "wan" && i == 0) {
+					snap.WANs[i].Status = st
+					if h.WANIP != "" {
+						snap.WANs[i].IP = h.WANIP
+					}
+					if gw != "" {
+						snap.WANs[i].Gateway = gw
+					}
+					if h.ISPName != "" {
+						snap.WANs[i].ISP = h.ISPName
+					}
+					if h.Latency > 0 {
+						snap.WANs[i].LatencyMS = float64(h.Latency)
+					}
+					snap.WANs[i].TxBps = int64(h.TxRate * 8)
+					snap.WANs[i].RxBps = int64(h.RxRate * 8)
+					matched = true
+					break
+				}
+			}
+			if !matched && (h.WANIP != "" || h.ISPName != "" || h.Status != "") {
+				snap.WANs = append(snap.WANs, store.LiveWAN{
+					IntegrationID: cfg.ID,
+					SiteID:        cfg.SiteID,
+					Name:          wanName,
+					Interface:     h.Subsystem,
+					Status:        st,
+					IP:            h.WANIP,
+					Gateway:       gw,
+					ISP:           h.ISPName,
+					LatencyMS:     float64(h.Latency),
+					TxBps:         int64(h.TxRate * 8),
+					RxBps:         int64(h.RxRate * 8),
+				})
+			}
+		}
+	}
+
+	// Build device lookups by MAC and ExternalID.
 	devExtByMAC := make(map[string]string, len(snap.Devices))
 	devIdxByExt := make(map[string]int, len(snap.Devices))
 	for i, d := range snap.Devices {
@@ -627,12 +1082,59 @@ func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Clie
 		portIdxPos[portKey{p.DeviceExternalID, p.PortIdx}] = i
 	}
 
-	// Apply per-port PoE watts, custom names, and throughput rates.
+	seenLinks := make(map[string]bool)
+	addLink := func(devA string, portA int, devB string, portB int, speed int, src string) {
+		if devA == "" || devB == "" || devA == devB || portA <= 0 || portB <= 0 {
+			return
+		}
+		a, pA, b, pB := devA, portA, devB, portB
+		if a > b || (a == b && pA > pB) {
+			a, pA, b, pB = b, pB, a, pA
+		}
+		k := fmt.Sprintf("%s:%d-%s:%d", a, pA, b, pB)
+		if seenLinks[k] {
+			return
+		}
+		seenLinks[k] = true
+		snap.Links = append(snap.Links, store.DiscoveredLink{
+			IntegrationID: cfg.ID,
+			DeviceAExtID:  a,
+			PortAIdx:      pA,
+			DeviceBExtID:  b,
+			PortBIdx:      pB,
+			SpeedMbps:     speed,
+			Source:        src,
+		})
+	}
+
+	// Apply per-device and per-port classic telemetry.
+	classicRadiosByDev := make(map[string][]store.LiveRadio)
 	for _, cd := range statDev.Data {
 		extID, ok := devExtByMAC[strings.ToLower(cd.MAC)]
 		if !ok {
 			continue
 		}
+		dIdx := devIdxByExt[extID]
+		dev := &snap.Devices[dIdx]
+
+		dev.Locating = cd.Locating
+		dev.UpdateAvailable = cd.Upgradable
+		if cd.GeneralTemp > 0 {
+			dev.TempC = float64(cd.GeneralTemp)
+		}
+		if cd.FanLevel > 0 {
+			dev.FanPct = cd.FanLevel
+		}
+		if cd.NumSta > 0 {
+			dev.ClientsCount = cd.NumSta
+		}
+		if pl := productLineFromClassicType(cd.Type, cd.Model); pl != "" {
+			dev.ProductLine = pl
+		}
+		if len(cd.PortTable) > 0 {
+			dev.Capabilities = appendUniqueStr(dev.Capabilities, "port_toggle", "poe_toggle")
+		}
+
 		var devPoE float64
 		hasPoE := false
 		for _, pt := range cd.PortTable {
@@ -644,66 +1146,251 @@ func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Clie
 			if strings.TrimSpace(pt.Name) != "" {
 				lp.Name = strings.TrimSpace(pt.Name)
 			}
+			if pt.Enable != nil {
+				lp.AdminDisabled = !*pt.Enable
+			}
+			lp.FullDuplex = pt.FullDuplex
+			lp.PoEMode = strings.TrimSpace(pt.PoEMode)
+			lp.CanToggleAdmin = true
+			if lp.PoEEnabled || pt.PoEEnable || lp.PoEMode != "" {
+				lp.CanTogglePoE = true
+			}
 			if pt.TxRate > 0 {
 				lp.TxBps = int64(pt.TxRate * 8)
 			}
 			if pt.RxRate > 0 {
 				lp.RxBps = int64(pt.RxRate * 8)
 			}
-			if strings.TrimSpace(pt.PoEPower) != "" {
-				if w, err := strconv.ParseFloat(strings.TrimSpace(pt.PoEPower), 64); err == nil {
-					lp.PoEPowerW = math.Round(w*10) / 10
-					lp.PoEWattsKnown = true
-					if w > 0 {
-						lp.PoEActive = true
-					}
-					devPoE += w
-					hasPoE = true
+			if pt.NativeNetID != "" {
+				if name, ok := netNameByID[pt.NativeNetID]; ok {
+					lp.NativeNetwork = name
 				}
+				if v, ok := netVLANByID[pt.NativeNetID]; ok && lp.VLAN == "" {
+					lp.VLAN = v
+				}
+			}
+			if pt.PoEPower > 0 || (pt.PoEEnable && strings.EqualFold(pt.PoEMode, "auto")) {
+				w := float64(pt.PoEPower)
+				lp.PoEPowerW = math.Round(w*10) / 10
+				lp.PoEWattsKnown = true
+				if w > 0 {
+					lp.PoEActive = true
+				}
+				devPoE += w
+				hasPoE = true
+			}
+			if pt.SFPFound {
+				lp.SFPPresent = true
+				lp.SFPVendor = strings.TrimSpace(pt.SFPVendor)
+				lp.SFPPart = strings.TrimSpace(pt.SFPPart)
+				lp.SFPTempC = math.Round(float64(pt.SFPTemp)*10) / 10
+				lp.SFPRxDBm = math.Round(float64(pt.SFPRxPower)*100) / 100
+				lp.SFPTxDBm = math.Round(float64(pt.SFPTxPower)*100) / 100
+				lp.SFPCompliance = strings.TrimSpace(pt.SFPCompliance)
 			}
 		}
 		if hasPoE {
-			dIdx := devIdxByExt[extID]
-			snap.Devices[dIdx].PoETotalW = math.Round(devPoE*10) / 10
-			snap.Devices[dIdx].PoEWattsKnown = true
+			dev.PoETotalW = math.Round(devPoE*10) / 10
+			dev.PoEWattsKnown = true
+		}
+
+		// LLDP neighbors + discovered inter-device links.
+		for _, ll := range cd.LLDPTable {
+			pos, found := portIdxPos[portKey{extID, ll.LocalPortIdx}]
+			if found {
+				snap.Ports[pos].LLDPNeighborName = strings.TrimSpace(ll.SysName)
+				snap.Ports[pos].LLDPNeighborMAC = strings.ToLower(strings.TrimSpace(ll.ChassisID))
+				portLabel := strings.TrimSpace(ll.PortDesc)
+				if portLabel == "" {
+					portLabel = strings.TrimSpace(ll.PortID)
+				}
+				snap.Ports[pos].LLDPNeighborPort = portLabel
+			}
+			if remoteExt, ok := devExtByMAC[strings.ToLower(strings.TrimSpace(ll.ChassisID))]; ok {
+				if remotePort := parsePortIndexHint(ll.PortID, ll.PortDesc); remotePort > 0 {
+					speed := 0
+					if found {
+						speed = snap.Ports[pos].SpeedMbps
+					}
+					addLink(extID, ll.LocalPortIdx, remoteExt, remotePort, speed, "lldp")
+				}
+			}
+		}
+		if cd.Uplink != nil && cd.Uplink.UplinkMAC != "" && cd.Uplink.UplinkRemotePort > 0 && cd.Uplink.PortIdx > 0 {
+			if remoteExt, ok := devExtByMAC[strings.ToLower(cd.Uplink.UplinkMAC)]; ok {
+				addLink(extID, cd.Uplink.PortIdx, remoteExt, cd.Uplink.UplinkRemotePort, cd.Uplink.Speed, "uplink")
+			}
+		}
+
+		// AP Radio table stats.
+		if len(cd.RadioTableStats) > 0 {
+			widthByRadio := make(map[string]int, len(cd.RadioTable))
+			for _, rt := range cd.RadioTable {
+				widthByRadio[rt.Name] = parseFlexIntAny(rt.HT)
+			}
+			for _, rs := range cd.RadioTableStats {
+				classicRadiosByDev[extID] = append(classicRadiosByDev[extID], store.LiveRadio{
+					IntegrationID:    cfg.ID,
+					DeviceExternalID: extID,
+					Band:             classicRadioBand(rs.Radio),
+					Channel:          rs.Channel,
+					WidthMHz:         widthByRadio[rs.Name],
+					TxPowerDBm:       rs.TxPower,
+					UtilizationPct:   rs.CuTotal,
+					ClientsCount:     rs.NumSta,
+				})
+			}
+		}
+
+		// Smart power outlets (USP-Plug, USP-Strip, USP-PDU-Pro).
+		if len(cd.OutletTable) > 0 {
+			dev.Capabilities = appendUniqueStr(dev.Capabilities, "outlet_cycle", "outlet_toggle")
+			for _, ot := range cd.OutletTable {
+				name := strings.TrimSpace(ot.Name)
+				if name == "" {
+					name = fmt.Sprintf("Outlet %d", ot.Index)
+				}
+				hasMeter := ot.OutletPower > 0 || ot.OutletCurrent > 0 || ot.OutletVoltage > 0 || (ot.OutletCaps&2) != 0
+				snap.Outlets = append(snap.Outlets, store.LiveOutlet{
+					IntegrationID:    cfg.ID,
+					DeviceExternalID: extID,
+					Index:            ot.Index,
+					Name:             name,
+					RelayState:       ot.RelayState,
+					CycleEnabled:     ot.CycleEnabled,
+					HasMetering:      hasMeter,
+					PowerW:           math.Round(float64(ot.OutletPower)*10) / 10,
+					CurrentA:         math.Round(float64(ot.OutletCurrent)*100) / 100,
+					VoltageV:         math.Round(float64(ot.OutletVoltage)*10) / 10,
+					CanCycle:         true,
+					CanToggle:        true,
+				})
+			}
 		}
 	}
 
-	// Apply wired client-to-switch-port mapping from stat/sta.
+	if len(classicRadiosByDev) > 0 {
+		// Replace v1 radio shells with richer classic radio_table_stats (includes channel utilization + client counts).
+		kept := snap.Radios[:0]
+		for _, r := range snap.Radios {
+			if _, replaced := classicRadiosByDev[r.DeviceExternalID]; !replaced {
+				kept = append(kept, r)
+			}
+		}
+		for _, rs := range classicRadiosByDev {
+			kept = append(kept, rs...)
+		}
+		snap.Radios = kept
+	}
+
+	// Enrich clients (both wired and wireless) and map wired clients to switch ports.
+	clientIdxByMAC := make(map[string]int, len(snap.Clients))
+	for i, c := range snap.Clients {
+		if c.MAC != "" {
+			clientIdxByMAC[strings.ToLower(c.MAC)] = i
+		}
+	}
+	clientsByWLAN := make(map[string]int)
 	classicClientsByPort := make(map[portKey][]store.LiveClient)
+
 	for _, st := range statSta.Data {
-		if !st.IsWired || st.SwMAC == "" || st.SwPort <= 0 {
+		mac := strings.ToLower(strings.TrimSpace(st.MAC))
+		if mac == "" {
 			continue
 		}
-		extID, ok := devExtByMAC[strings.ToLower(st.SwMAC)]
-		if !ok {
-			continue
-		}
-		name := st.Name
+		name := strings.TrimSpace(st.Name)
 		if name == "" {
-			name = st.Hostname
+			name = strings.TrimSpace(st.Hostname)
 		}
 		if name == "" {
-			name = st.MAC
+			name = mac
 		}
 		vlan := ""
 		if st.VLAN > 0 {
 			vlan = strconv.Itoa(st.VLAN)
 		}
-		k := portKey{extID, st.SwPort}
-		classicClientsByPort[k] = append(classicClientsByPort[k], store.LiveClient{
+		connType := "wireless"
+		uplinkExt := devExtByMAC[strings.ToLower(st.APMAC)]
+		uplinkPort := 0
+		if st.IsWired {
+			connType = "wired"
+			uplinkExt = devExtByMAC[strings.ToLower(st.SwMAC)]
+			uplinkPort = st.SwPort
+		} else if st.ESSID != "" {
+			clientsByWLAN[st.ESSID]++
+		}
+
+		enriched := store.LiveClient{
 			IntegrationID:  cfg.ID,
 			SiteID:         cfg.SiteID,
-			ClientID:       strings.ToLower(st.MAC),
+			ClientID:       mac,
 			Name:           name,
 			Hostname:       st.Hostname,
-			MAC:            strings.ToLower(st.MAC),
+			MAC:            mac,
 			IP:             st.IP,
-			ConnectionType: "wired",
-			UplinkDeviceID: extID,
-			UplinkPortIdx:  st.SwPort,
+			FixedIP:        st.FixedIP,
+			ConnectionType: connType,
+			UplinkDeviceID: uplinkExt,
+			UplinkPortIdx:  uplinkPort,
 			VLAN:           vlan,
-		})
+			NetworkName:    st.Network,
+			SSID:           st.ESSID,
+			SignalDBm:      st.Signal,
+			Channel:        st.Channel,
+			RadioBand:      classicRadioBand(st.Radio),
+			UptimeSec:      st.Uptime,
+			TxBps:          int64(st.TxRate * 8),
+			RxBps:          int64(st.RxRate * 8),
+			IsBlocked:      st.Blocked,
+			CanReconnect:   true,
+			CanBlock:       true,
+		}
+
+		if idx, exists := clientIdxByMAC[mac]; exists {
+			cur := &snap.Clients[idx]
+			if cur.Name == "" || cur.Name == cur.MAC {
+				cur.Name = enriched.Name
+			}
+			if cur.Hostname == "" {
+				cur.Hostname = enriched.Hostname
+			}
+			if cur.IP == "" {
+				cur.IP = enriched.IP
+			}
+			cur.FixedIP = enriched.FixedIP
+			if cur.UplinkDeviceID == "" {
+				cur.UplinkDeviceID = enriched.UplinkDeviceID
+			}
+			if cur.UplinkPortIdx <= 0 {
+				cur.UplinkPortIdx = enriched.UplinkPortIdx
+			}
+			if cur.VLAN == "" {
+				cur.VLAN = enriched.VLAN
+			}
+			cur.NetworkName = enriched.NetworkName
+			cur.SSID = enriched.SSID
+			cur.SignalDBm = enriched.SignalDBm
+			cur.Channel = enriched.Channel
+			cur.RadioBand = enriched.RadioBand
+			cur.UptimeSec = enriched.UptimeSec
+			cur.TxBps = enriched.TxBps
+			cur.RxBps = enriched.RxBps
+			cur.IsBlocked = enriched.IsBlocked
+		} else {
+			clientIdxByMAC[mac] = len(snap.Clients)
+			snap.Clients = append(snap.Clients, enriched)
+		}
+
+		if st.IsWired && uplinkExt != "" && uplinkPort > 0 {
+			k := portKey{uplinkExt, uplinkPort}
+			classicClientsByPort[k] = append(classicClientsByPort[k], enriched)
+		}
+	}
+
+	for i := range snap.WLANs {
+		if cnt, ok := clientsByWLAN[snap.WLANs[i].Name]; ok {
+			snap.WLANs[i].ClientsCount = cnt
+		}
 	}
 	for k, clist := range classicClientsByPort {
 		if pos, ok := portIdxPos[k]; ok {
@@ -735,12 +1422,12 @@ func applyPortClients(lp *store.LivePort, clist []store.LiveClient) {
 	lp.ConnectedClientMAC = strings.ToLower(first.MAC)
 }
 
-// ExecuteAction runs UniFi v1 port power-cycle or device restart actions.
+// ExecuteAction runs audited day-2 operational actions via UniFi v1 API with classic controller support.
 func (u *UniFiProvider) ExecuteAction(ctx context.Context, client *http.Client, cfg store.Integration, req ActionRequest) (ActionResult, error) {
 	if client == nil {
 		client = newHTTPClient(cfg.InsecureTLS, 15*time.Second)
 	}
-	apiBase, siteID, _, err := u.resolveBaseAndSite(ctx, client, cfg)
+	apiBase, siteID, siteInternalRef, err := u.resolveBaseAndSite(ctx, client, cfg)
 	if err != nil {
 		return ActionResult{Status: "error"}, err
 	}
@@ -774,9 +1461,357 @@ func (u *UniFiProvider) ExecuteAction(ctx context.Context, client *http.Client, 
 			Message: "Device restart triggered via UniFi API",
 		}, nil
 
+	case "locate_device":
+		// Use classic set-locate/unset-locate when local credentials are available so toggling OFF works cleanly too.
+		if hasUniFiLocalCreds(cfg) && strings.TrimSpace(req.MAC) != "" {
+			cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
+			if err != nil {
+				return ActionResult{Status: "error"}, err
+			}
+			cmd := "set-locate"
+			msg := "Locate LED enabled"
+			if !req.Enable {
+				cmd = "unset-locate"
+				msg = "Locate LED disabled"
+			}
+			if err := cs.do(ctx, client, http.MethodPost, "/cmd/devmgr", map[string]string{
+				"cmd": cmd,
+				"mac": strings.ToLower(strings.TrimSpace(req.MAC)),
+			}, nil); err != nil {
+				return ActionResult{Status: "error"}, err
+			}
+			return ActionResult{Status: "ok", Message: msg}, nil
+		}
+		if req.ExternalID == "" {
+			return ActionResult{Status: "error"}, errors.New("device ID is required for locate")
+		}
+		path := fmt.Sprintf("/sites/%s/devices/%s/actions", escSite, escDev)
+		if _, err := u.doJSON(ctx, client, cfg, apiBase, http.MethodPost, path, map[string]string{"action": "LOCATE"}, nil); err != nil {
+			return ActionResult{Status: "error"}, err
+		}
+		return ActionResult{Status: "ok", Message: "Locate LED triggered via UniFi API"}, nil
+
+	case "toggle_poe_port":
+		if req.PortIdx < 1 || strings.TrimSpace(req.MAC) == "" {
+			return ActionResult{Status: "error"}, errors.New("device MAC and port index are required for PoE toggle")
+		}
+		mode := "off"
+		if req.Enable {
+			mode = "auto"
+		}
+		if err := u.updateClassicPortOverride(ctx, client, cfg, siteInternalRef, req.MAC, req.PortIdx, func(ov map[string]any) {
+			ov["poe_mode"] = mode
+		}); err != nil {
+			return ActionResult{Status: "error"}, err
+		}
+		return ActionResult{Status: "ok", Message: fmt.Sprintf("Port %d PoE set to %s", req.PortIdx, mode)}, nil
+
+	case "toggle_port_admin":
+		if req.PortIdx < 1 || strings.TrimSpace(req.MAC) == "" {
+			return ActionResult{Status: "error"}, errors.New("device MAC and port index are required for port enable/disable")
+		}
+		disabled := !req.Enable
+		if err := u.updateClassicPortOverride(ctx, client, cfg, siteInternalRef, req.MAC, req.PortIdx, func(ov map[string]any) {
+			ov["disabled"] = disabled
+		}); err != nil {
+			return ActionResult{Status: "error"}, err
+		}
+		stateLabel := "enabled"
+		if disabled {
+			stateLabel = "disabled"
+		}
+		return ActionResult{Status: "ok", Message: fmt.Sprintf("Port %d administratively %s", req.PortIdx, stateLabel)}, nil
+
+	case "power_cycle_outlet":
+		if req.OutletIdx < 1 || strings.TrimSpace(req.MAC) == "" {
+			return ActionResult{Status: "error"}, errors.New("device MAC and outlet index are required for outlet power cycle")
+		}
+		cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
+		if err != nil {
+			return ActionResult{Status: "error"}, err
+		}
+		if err := cs.do(ctx, client, http.MethodPost, "/cmd/devmgr", map[string]any{
+			"cmd":      "power-cycle",
+			"mac":      strings.ToLower(strings.TrimSpace(req.MAC)),
+			"port_idx": req.OutletIdx,
+		}, nil); err != nil {
+			return ActionResult{Status: "error"}, err
+		}
+		return ActionResult{Status: "ok", Message: fmt.Sprintf("Power-cycled outlet %d", req.OutletIdx)}, nil
+
+	case "toggle_outlet":
+		if req.OutletIdx < 1 || strings.TrimSpace(req.MAC) == "" {
+			return ActionResult{Status: "error"}, errors.New("device MAC and outlet index are required for outlet toggle")
+		}
+		if err := u.updateClassicOutletOverride(ctx, client, cfg, siteInternalRef, req.MAC, req.OutletIdx, req.Enable); err != nil {
+			return ActionResult{Status: "error"}, err
+		}
+		label := "OFF"
+		if req.Enable {
+			label = "ON"
+		}
+		return ActionResult{Status: "ok", Message: fmt.Sprintf("Outlet %d switched %s", req.OutletIdx, label)}, nil
+
+	case "reconnect_client", "block_client", "unblock_client":
+		return u.executeClientAction(ctx, client, cfg, apiBase, siteID, siteInternalRef, req)
+
 	default:
 		return ActionResult{Status: "error"}, fmt.Errorf("unsupported UniFi action %q", req.Action)
 	}
+}
+
+func (u *UniFiProvider) executeClientAction(ctx context.Context, client *http.Client, cfg store.Integration, apiBase, siteID, siteInternalRef string, req ActionRequest) (ActionResult, error) {
+	v1Action := ""
+	classicCmd := ""
+	okMsg := ""
+	switch req.Action {
+	case "reconnect_client":
+		v1Action = "RECONNECT"
+		classicCmd = "kick-sta"
+		okMsg = "Client reconnect triggered"
+	case "block_client":
+		v1Action = "BLOCK"
+		classicCmd = "block-sta"
+		okMsg = "Client blocked"
+	case "unblock_client":
+		v1Action = "UNBLOCK"
+		classicCmd = "unblock-sta"
+		okMsg = "Client unblocked"
+	}
+
+	if isUUID(req.ClientID) {
+		path := fmt.Sprintf("/sites/%s/clients/%s/actions", url.PathEscape(siteID), url.PathEscape(req.ClientID))
+		if _, err := u.doJSON(ctx, client, cfg, apiBase, http.MethodPost, path, map[string]string{"action": v1Action}, nil); err == nil {
+			return ActionResult{Status: "ok", Message: okMsg}, nil
+		} else if !hasUniFiLocalCreds(cfg) {
+			return ActionResult{Status: "error"}, err
+		}
+	}
+
+	mac := strings.ToLower(strings.TrimSpace(req.MAC))
+	if mac == "" {
+		mac = strings.ToLower(strings.TrimSpace(req.ClientID))
+	}
+	if mac == "" {
+		return ActionResult{Status: "error"}, errors.New("client ID or MAC address is required")
+	}
+	cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
+	if err != nil {
+		return ActionResult{Status: "error"}, err
+	}
+	if err := cs.do(ctx, client, http.MethodPost, "/cmd/stamgr", map[string]string{
+		"cmd": classicCmd,
+		"mac": mac,
+	}, nil); err != nil {
+		return ActionResult{Status: "error"}, err
+	}
+	return ActionResult{Status: "ok", Message: okMsg}, nil
+}
+
+func (u *UniFiProvider) updateClassicPortOverride(ctx context.Context, client *http.Client, cfg store.Integration, siteInternalRef, mac string, portIdx int, mutate func(map[string]any)) error {
+	cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
+	if err != nil {
+		return err
+	}
+	devID, overrides, err := cs.fetchDeviceOverrides(ctx, client, mac, "port_overrides")
+	if err != nil {
+		return err
+	}
+	found := false
+	for i := range overrides {
+		if parseFlexIntAny(overrides[i]["port_idx"]) == portIdx {
+			mutate(overrides[i])
+			found = true
+			break
+		}
+	}
+	if !found {
+		entry := map[string]any{
+			"port_idx":           portIdx,
+			"setting_preference": "manual",
+		}
+		mutate(entry)
+		overrides = append(overrides, entry)
+	}
+	return cs.do(ctx, client, http.MethodPut, "/rest/device/"+url.PathEscape(devID), map[string]any{
+		"port_overrides": overrides,
+	}, nil)
+}
+
+func (u *UniFiProvider) updateClassicOutletOverride(ctx context.Context, client *http.Client, cfg store.Integration, siteInternalRef, mac string, outletIdx int, relayState bool) error {
+	cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
+	if err != nil {
+		return err
+	}
+	devID, overrides, err := cs.fetchDeviceOverrides(ctx, client, mac, "outlet_overrides")
+	if err != nil {
+		return err
+	}
+	found := false
+	for i := range overrides {
+		if parseFlexIntAny(overrides[i]["index"]) == outletIdx {
+			overrides[i]["relay_state"] = relayState
+			found = true
+			break
+		}
+	}
+	if !found {
+		overrides = append(overrides, map[string]any{
+			"index":       outletIdx,
+			"relay_state": relayState,
+		})
+	}
+	return cs.do(ctx, client, http.MethodPut, "/rest/device/"+url.PathEscape(devID), map[string]any{
+		"outlet_overrides": overrides,
+	}, nil)
+}
+
+func (cs *classicSession) fetchDeviceOverrides(ctx context.Context, client *http.Client, mac, field string) (string, []map[string]any, error) {
+	var resp struct {
+		Data []map[string]any `json:"data"`
+	}
+	cleanMAC := strings.ToLower(strings.TrimSpace(mac))
+	if err := cs.do(ctx, client, http.MethodGet, "/stat/device/"+url.PathEscape(cleanMAC), nil, &resp); err != nil || len(resp.Data) == 0 {
+		// Fallback to full /stat/device scan when single-MAC path isn't supported.
+		if err2 := cs.do(ctx, client, http.MethodGet, "/stat/device", nil, &resp); err2 != nil {
+			if err != nil {
+				return "", nil, err
+			}
+			return "", nil, err2
+		}
+	}
+	for _, dev := range resp.Data {
+		dmac, _ := dev["mac"].(string)
+		if !strings.EqualFold(strings.TrimSpace(dmac), cleanMAC) {
+			continue
+		}
+		devID, _ := dev["_id"].(string)
+		if devID == "" {
+			return "", nil, errors.New("unifi device missing internal _id")
+		}
+		var overrides []map[string]any
+		if rawList, ok := dev[field].([]any); ok {
+			for _, item := range rawList {
+				if m, ok := item.(map[string]any); ok {
+					overrides = append(overrides, m)
+				}
+			}
+		}
+		return devID, overrides, nil
+	}
+	return "", nil, fmt.Errorf("device %s not found on local UniFi controller", cleanMAC)
+}
+
+func inferUniFiProductLine(model string, features []string) string {
+	m := strings.ToUpper(strings.TrimSpace(model))
+	switch {
+	case strings.Contains(m, "USP-PLUG") || strings.Contains(m, "USPPLUG") || strings.Contains(m, "PLUG"):
+		return "plug"
+	case strings.Contains(m, "PDU") || strings.Contains(m, "STRIP"):
+		return "pdu"
+	case strings.Contains(m, "UDM") || strings.Contains(m, "UCG") || strings.Contains(m, "UXG") || strings.Contains(m, "EFG") || strings.Contains(m, "USG"):
+		return "gateway"
+	case strings.Contains(m, "USW") || strings.Contains(m, "SWITCH") || strings.Contains(m, "AGG"):
+		return "switch"
+	case strings.Contains(m, "U7") || strings.Contains(m, "U6") || strings.Contains(m, "UAP") || strings.Contains(m, "AP"):
+		return "ap"
+	}
+	for _, f := range features {
+		switch strings.ToLower(f) {
+		case "switching":
+			return "switch"
+		case "accesspoint":
+			return "ap"
+		}
+	}
+	return "switch"
+}
+
+func productLineFromClassicType(typ, model string) string {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "udm", "ugw", "uxg":
+		return "gateway"
+	case "usw":
+		return "switch"
+	case "uap":
+		return "ap"
+	case "usp":
+		if strings.Contains(strings.ToUpper(model), "PLUG") {
+			return "plug"
+		}
+		return "pdu"
+	default:
+		return ""
+	}
+}
+
+func formatFreqBand(ghz float64) string {
+	switch {
+	case ghz >= 5.9:
+		return "6 GHz"
+	case ghz >= 4.5:
+		return "5 GHz"
+	default:
+		return "2.4 GHz"
+	}
+}
+
+func classicRadioBand(code string) string {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "ng", "2g", "2.4":
+		return "2.4 GHz"
+	case "na", "5g", "5":
+		return "5 GHz"
+	case "6e", "6g", "6":
+		return "6 GHz"
+	default:
+		return strings.TrimSpace(code)
+	}
+}
+
+func parseFlexIntAny(v any) int {
+	switch x := v.(type) {
+	case float64:
+		return int(x)
+	case int:
+		return x
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(x))
+		return n
+	default:
+		return 0
+	}
+}
+
+func parsePortIndexHint(portID, portDesc string) int {
+	for _, cand := range []string{portID, portDesc} {
+		s := strings.TrimSpace(cand)
+		if s == "" {
+			continue
+		}
+		if n, err := strconv.Atoi(s); err == nil && n > 0 && n <= 128 {
+			return n
+		}
+		lower := strings.ToLower(s)
+		for _, prefix := range []string{"port ", "port", "eth", "gi0/", "te0/", "sfp"} {
+			if strings.HasPrefix(lower, prefix) {
+				rest := strings.TrimSpace(s[len(prefix):])
+				if n, err := strconv.Atoi(rest); err == nil && n > 0 && n <= 128 {
+					return n
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func appendUniqueStr(slice []string, items ...string) []string {
+	for _, item := range items {
+		if !slices.Contains(slice, item) {
+			slice = append(slice, item)
+		}
+	}
+	return slice
 }
 
 func normalizeUniFiConnector(s string) string {

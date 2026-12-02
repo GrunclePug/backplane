@@ -215,7 +215,27 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	templates, _ := s.store.ListDeviceTemplates(r.Context())
+	matchedTmpl := matchTemplateForLiveDevice(*target, templates)
+
 	uHeight, category, faceStyle, mfr := inferMountedDeviceDefaults(*target)
+	var tmplID *int64
+	depthMM := 300
+	weightKG := 4.0
+	wattageW := 30
+	var tmplPorts []store.TemplatePort
+	if matchedTmpl != nil {
+		id := matchedTmpl.ID
+		tmplID = &id
+		uHeight = max(1, matchedTmpl.UHeight)
+		category = matchedTmpl.Category
+		faceStyle = matchedTmpl.FaceStyle
+		mfr = matchedTmpl.Manufacturer
+		depthMM = matchedTmpl.DepthMM
+		weightKG = matchedTmpl.WeightKG
+		wattageW = matchedTmpl.WattageW
+		tmplPorts = matchedTmpl.Ports
+	}
 
 	uPos, err := s.store.FindFreeSlot(r.Context(), rackID, uHeight, "front")
 	if err != nil {
@@ -225,7 +245,7 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 
 	var ports []store.TemplatePort
 	if livePorts := s.ints.Live().ListPortsForDevice(intID, extID); len(livePorts) > 0 {
-		// Sort port indices so non-contiguous UniFi port numbers are never skipped.
+		// Sort port indices so non-contiguous switch port numbers are never skipped.
 		indices := make([]int, 0, len(livePorts))
 		for idx := range livePorts {
 			indices = append(indices, idx)
@@ -240,10 +260,18 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 				PoE:  lp.PoEEnabled || lp.PoEActive,
 			})
 		}
+	} else if len(tmplPorts) > 0 {
+		ports = tmplPorts
+	}
+
+	mgmtURL := ""
+	if strings.HasPrefix(target.ConsoleURL, "http://") || strings.HasPrefix(target.ConsoleURL, "https://") {
+		mgmtURL = target.ConsoleURL
 	}
 
 	dev, err := s.store.CreateDevice(r.Context(), store.Device{
 		RackID:        rackID,
+		TemplateID:    tmplID,
 		Name:          target.Name,
 		Manufacturer:  mfr,
 		Model:         target.Model,
@@ -251,8 +279,12 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 		UPosition:     uPos,
 		UHeight:       uHeight,
 		Face:          "front",
+		DepthMM:       depthMM,
+		WeightKG:      weightKG,
+		WattageW:      wattageW,
 		FaceStyle:     faceStyle,
 		MgmtIP:        target.IP,
+		MgmtURL:       mgmtURL,
 		MAC:           target.MAC,
 		IntegrationID: &intID,
 		ExternalID:    extID,
@@ -266,6 +298,83 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/racks/%d", rackID), http.StatusSeeOther)
 }
 
+func matchTemplateForLiveDevice(ld store.LiveDevice, templates []store.DeviceTemplate) *store.DeviceTemplate {
+	if len(templates) == 0 {
+		return nil
+	}
+	norm := func(s string) string {
+		s = strings.ToUpper(strings.TrimSpace(s))
+		s = strings.NewReplacer("-", "", " ", "", "_", "").Replace(s)
+		return s
+	}
+	m := norm(ld.Model)
+	if m == "" {
+		return nil
+	}
+
+	// Canonical short UniFi / vendor model codes -> built-in template model names.
+	aliasToModel := []struct {
+		contains string
+		model    string
+	}{
+		{"UDMPROMAX", "UDM Pro Max"},
+		{"UDMPROSE", "UDM Pro / SE"},
+		{"UDMSE", "UDM Pro / SE"},
+		{"UDMPRO", "UDM Pro / SE"},
+		{"UCG", "UCG Ultra / Max / Fiber"},
+		{"EFG", "EFG (Enterprise Fortress Gateway)"},
+		{"USWPROMAX48", "USW Pro Max 48 PoE"},
+		{"USWPM48", "USW Pro Max 48 PoE"},
+		{"USWPROMAX24", "USW Pro Max 24 PoE"},
+		{"USWPM24", "USW Pro Max 24 PoE"},
+		{"USWPROMAX16", "USW Pro Max 16 PoE"},
+		{"USWPM16", "USW Pro Max 16 PoE"},
+		{"USWPROHD24", "USW Pro HD 24 PoE"},
+		{"USWENTERPRISE24", "USW Enterprise 24 PoE"},
+		{"USWENT24", "USW Enterprise 24 PoE"},
+		{"USWLITE16", "USW Lite 16 PoE"},
+		{"USWFLEX25G8", "USW Flex 2.5G 8 PoE"},
+		{"USWAGGREGATIONPRO", "USW Pro Aggregation"},
+		{"USWPROAGGREGATION", "USW Pro Aggregation"},
+		{"USWAGGPRO", "USW Pro Aggregation"},
+		{"USWAGG", "USW Aggregation (8-Port SFP+)"},
+		{"USWPRO24", "USW Pro 24"},
+		{"U7PRO", "U7 Pro / U7 Pro Max (AP)"},
+		{"U6PRO", "U6 Pro / U6 Enterprise (AP)"},
+		{"U6ENT", "U6 Pro / U6 Enterprise (AP)"},
+		{"USPPDU", "USP PDU Pro"},
+		{"USPPLUG", "USP Plug (Smart Power Plug)"},
+		{"USPRPS", "USP RPS (Redundant Power)"},
+		{"CRS309", "CRS309-1G-8S+IN"},
+		{"PROXMOX", "2U Hypervisor Server"},
+		{"TRUENAS", "4U Storage NAS (12-Bay)"},
+	}
+
+	findByExactModel := func(want string) *store.DeviceTemplate {
+		for i := range templates {
+			if strings.EqualFold(templates[i].Model, want) {
+				return &templates[i]
+			}
+		}
+		return nil
+	}
+
+	// Exact normalized match first (supports custom user templates too).
+	for i := range templates {
+		if norm(templates[i].Model) == m {
+			return &templates[i]
+		}
+	}
+	for _, a := range aliasToModel {
+		if strings.Contains(m, a.contains) {
+			if tmpl := findByExactModel(a.model); tmpl != nil {
+				return tmpl
+			}
+		}
+	}
+	return nil
+}
+
 func inferMountedDeviceDefaults(ld store.LiveDevice) (uHeight int, category, faceStyle, mfr string) {
 	switch ld.Kind {
 	case "proxmox_node":
@@ -275,12 +384,14 @@ func inferMountedDeviceDefaults(ld store.LiveDevice) (uHeight int, category, fac
 	default:
 		modelUpper := strings.ToUpper(ld.Model)
 		switch {
-		case strings.Contains(modelUpper, "UDM"), strings.Contains(modelUpper, "UXG"), strings.Contains(modelUpper, "USG"), strings.Contains(modelUpper, "UCG"), strings.Contains(modelUpper, "GATEWAY"):
-			return 1, "gateway", "unifi_silver", "Ubiquiti"
-		case strings.Contains(modelUpper, "U6"), strings.Contains(modelUpper, "U7"), strings.Contains(modelUpper, "UAP"), strings.Contains(modelUpper, "ACCESS POINT"):
-			return 1, "ap", "unifi_silver", "Ubiquiti"
-		case strings.Contains(modelUpper, "PDU"):
+		case ld.ProductLine == "plug" || strings.Contains(modelUpper, "PLUG"):
+			return 1, "pdu", "pdu", "Ubiquiti"
+		case ld.ProductLine == "pdu" || strings.Contains(modelUpper, "PDU"):
 			return 2, "pdu", "pdu", "Ubiquiti"
+		case ld.ProductLine == "gateway" || strings.Contains(modelUpper, "UDM") || strings.Contains(modelUpper, "UXG") || strings.Contains(modelUpper, "USG") || strings.Contains(modelUpper, "UCG") || strings.Contains(modelUpper, "EFG") || strings.Contains(modelUpper, "GATEWAY"):
+			return 1, "gateway", "unifi_silver", "Ubiquiti"
+		case ld.ProductLine == "ap" || strings.Contains(modelUpper, "U6") || strings.Contains(modelUpper, "U7") || strings.Contains(modelUpper, "UAP") || strings.Contains(modelUpper, "ACCESS POINT"):
+			return 1, "ap", "unifi_silver", "Ubiquiti"
 		default:
 			return 1, "switch", "unifi_silver", "Ubiquiti"
 		}

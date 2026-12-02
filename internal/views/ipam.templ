@@ -6,18 +6,27 @@ import (
 	"strconv"
 )
 
-templ IPAMPage(meta PageMeta, sites []store.Site, networks []store.Network, selected *store.Network, allocs []store.IPAllocation, devices []store.Device) {
+templ IPAMPage(meta PageMeta, sites []store.Site, networks []store.Network, selected *store.Network, allocs []store.IPAllocation, devices []store.Device, controllerNetCount int) {
 	@AppShell(meta) {
 		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
 			<div>
 				<h1 class="text-xl font-semibold tracking-tight text-ink">Networks</h1>
 				<p class="text-sm text-mute mt-1">Site-scoped subnets, VLANs, next-free IP allocation, and live conflict detection.</p>
 			</div>
-			<form method="POST" action="/ipam/reconcile">
-				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
-					Reconcile live IPs
-				</button>
-			</form>
+			<div class="flex flex-wrap items-center gap-2">
+				if controllerNetCount > 0 {
+					<form method="POST" action="/ipam/sync-networks">
+						<button type="submit" class="rounded border border-line-strong bg-raised px-3.5 py-1.5 text-xs font-medium text-ink hover:border-accent cursor-pointer">
+							Sync controller VLANs ({ strconv.Itoa(controllerNetCount) })
+						</button>
+					</form>
+				}
+				<form method="POST" action="/ipam/reconcile">
+					<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
+						Reconcile live IPs
+					</button>
+				</form>
+			</div>
 		</div>
 		<div class="grid grid-cols-1 lg:grid-cols-12 border border-line rounded-md bg-panel overflow-hidden">
 			<!-- Left Rail: Subnets & New Subnet -->

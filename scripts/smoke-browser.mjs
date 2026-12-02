@@ -379,7 +379,15 @@ async function main() {
     }
     console.log(`PASS: IPAM Next Free IP populated ${nextIP}`);
 
-    // 7. Spot-check Dashboards, Probes, Integrations, Templates, Account, and Backups (+ local snapshot creation)
+    // 7. Spot-check Clients (with jump-to-port link), Dashboards, Probes, Integrations, Templates, Account, and Backups
+    await navigate("/clients");
+    await waitForCondition(
+      cdp,
+      `document.body?.textContent?.includes("thinkpad-work") && !!document.querySelector('a[href*="highlight_port="]')`,
+      "clients explorer loaded with wired port link"
+    );
+    console.log("PASS: Clients explorer rendered wired port links and wireless clients");
+
     for (const p of ["/dashboards/1", "/probes", "/integrations", "/templates", "/account"]) {
       await navigate(p);
     }

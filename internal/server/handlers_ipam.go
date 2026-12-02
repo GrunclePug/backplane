@@ -36,10 +36,11 @@ func (s *Server) handleIPAMPage(w http.ResponseWriter, r *http.Request) {
 	if selected != nil {
 		allocs, _ = s.store.ListIPAllocations(r.Context(), selected.ID)
 	}
+	liveNets := s.ints.Live().ListNetworks()
 
 	s.render(w, r, http.StatusOK, views.IPAMPage(
 		s.pageMeta(r, "IPAM & VLANs", "ipam"),
-		sites, networks, selected, allocs, devices,
+		sites, networks, selected, allocs, devices, len(liveNets),
 	))
 }
 
@@ -213,4 +214,20 @@ func (s *Server) handleReconcileIPAM(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "reconcile_ipam", "ipam", "all", fmt.Sprintf("%d addresses reconciled", n), "ok")
 	redirectWithMsg(w, r, "/ipam", "ok", fmt.Sprintf("Reconciled %d IP entries from live inventory", n))
+}
+
+func (s *Server) handleSyncIPAMNetworks(w http.ResponseWriter, r *http.Request) {
+	liveNets := s.ints.Live().ListNetworks()
+	if len(liveNets) == 0 {
+		redirectWithMsg(w, r, "/ipam", "err", "No VLANs/subnets discovered from connected controllers yet (sync your integration first)")
+		return
+	}
+	created, updated, err := s.store.SyncLiveNetworks(r.Context(), liveNets)
+	if err != nil {
+		redirectWithMsg(w, r, "/ipam", "err", err.Error())
+		return
+	}
+	detail := fmt.Sprintf("created=%d updated=%d", created, updated)
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "sync_ipam_networks", "ipam", "controller", detail, "ok")
+	redirectWithMsg(w, r, "/ipam", "ok", fmt.Sprintf("Synced controller VLANs/subnets: %d added, %d updated", created, updated))
 }

@@ -7,8 +7,16 @@ import (
 	"strings"
 
 	"github.com/grunclepug/backplane/internal/integrations"
+	"github.com/grunclepug/backplane/internal/store"
 	"github.com/grunclepug/backplane/internal/views"
 )
+
+func (s *Server) liveDeviceForMounted(dev store.Device) (store.LiveDevice, bool) {
+	if dev.IntegrationID == nil || dev.ExternalID == "" {
+		return store.LiveDevice{}, false
+	}
+	return s.ints.Live().GetLiveDevice(*dev.IntegrationID, dev.ExternalID)
+}
 
 func (s *Server) handleActionRestartDevice(w http.ResponseWriter, r *http.Request) {
 	devID, err := parseID(r.PathValue("devId"))
@@ -21,15 +29,64 @@ func (s *Server) handleActionRestartDevice(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "device not bound to an integration", http.StatusBadRequest)
 		return
 	}
-	it, err := s.store.GetIntegration(r.Context(), *dev.IntegrationID)
-	if err != nil || (it.Kind != "unifi" && it.Kind != "demo") {
-		http.Error(w, "device restart is only supported on UniFi devices", http.StatusBadRequest)
+	ld, hasLive := s.liveDeviceForMounted(dev)
+	if !hasLive || !ld.HasCapability("restart") {
+		http.Error(w, "device does not support remote restart", http.StatusBadRequest)
 		return
+	}
+	mac := dev.MAC
+	if mac == "" {
+		mac = ld.MAC
 	}
 
 	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, dev.Name, integrations.ActionRequest{
 		Action:     "restart_device",
 		ExternalID: dev.ExternalID,
+		MAC:        mac,
+	})
+	errStr := ""
+	if actErr != nil {
+		errStr = actErr.Error()
+	}
+	data, err := s.buildDeviceInspector(r.Context(), devID, res.Message, errStr)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, http.StatusOK, views.DeviceInspectorFragment(data))
+}
+
+func (s *Server) handleActionLocateDevice(w http.ResponseWriter, r *http.Request) {
+	devID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.IntegrationID == nil || dev.ExternalID == "" {
+		http.Error(w, "device not bound to an integration", http.StatusBadRequest)
+		return
+	}
+	ld, hasLive := s.liveDeviceForMounted(dev)
+	if !hasLive || !ld.HasCapability("locate") {
+		http.Error(w, "device does not support chassis locate LED", http.StatusBadRequest)
+		return
+	}
+	_ = r.ParseForm()
+	enable := !ld.Locating
+	if raw := strings.TrimSpace(r.FormValue("enable")); raw != "" {
+		enable = raw == "1" || strings.EqualFold(raw, "true")
+	}
+	mac := dev.MAC
+	if mac == "" {
+		mac = ld.MAC
+	}
+
+	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, dev.Name, integrations.ActionRequest{
+		Action:     "locate_device",
+		ExternalID: dev.ExternalID,
+		MAC:        mac,
+		Enable:     enable,
 	})
 	errStr := ""
 	if actErr != nil {
@@ -80,53 +137,62 @@ func (s *Server) handleActionWOL(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, views.DeviceInspectorFragment(data))
 }
 
-func (s *Server) handleActionPoECycle(w http.ResponseWriter, r *http.Request) {
+func (s *Server) resolveDevicePort(r *http.Request) (store.Device, int, int64, *store.LivePort, error) {
 	devID, err := parseID(r.PathValue("devId"))
 	if err != nil {
-		http.NotFound(w, r)
-		return
+		return store.Device{}, 0, 0, nil, store.ErrNotFound
 	}
 	portIdx, err := strconv.Atoi(r.PathValue("portIdx"))
 	if err != nil || portIdx < 1 {
-		http.Error(w, "invalid port index", http.StatusBadRequest)
-		return
+		return store.Device{}, 0, 0, nil, fmt.Errorf("invalid port index")
 	}
 	dev, err := s.store.GetDevice(r.Context(), devID)
 	if err != nil || dev.IntegrationID == nil || dev.ExternalID == "" {
-		http.Error(w, "device not bound to UniFi integration", http.StatusBadRequest)
-		return
+		return store.Device{}, 0, 0, nil, fmt.Errorf("device not bound to an integration")
 	}
-	it, err := s.store.GetIntegration(r.Context(), *dev.IntegrationID)
-	if err != nil || (it.Kind != "unifi" && it.Kind != "demo") {
-		http.Error(w, "PoE power cycle is only supported on UniFi switches", http.StatusBadRequest)
-		return
-	}
-
-	// Verify port exists on device and is PoE-capable before dispatching.
 	ports, err := s.store.ListDevicePorts(r.Context(), dev.ID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return store.Device{}, 0, 0, nil, err
 	}
 	var portID int64
-	poeCapable := false
 	for _, p := range ports {
 		if p.PortIdx == portIdx {
 			portID = p.ID
-			poeCapable = p.PoECapable
 			break
 		}
 	}
 	if portID == 0 {
-		http.Error(w, fmt.Sprintf("port %d does not exist on %s", portIdx, dev.Name), http.StatusBadRequest)
-		return
+		return store.Device{}, 0, 0, nil, fmt.Errorf("port %d does not exist on %s", portIdx, dev.Name)
 	}
+	var lpPtr *store.LivePort
 	if lpMap := s.ints.Live().ListPortsForDevice(*dev.IntegrationID, dev.ExternalID); lpMap != nil {
 		if lp, ok := lpMap[portIdx]; ok {
-			if lp.PoEEnabled || lp.PoEActive {
-				poeCapable = true
-			} else if !lp.PoEEnabled && !lp.PoEActive {
-				poeCapable = false
+			cp := lp
+			lpPtr = &cp
+		}
+	}
+	return dev, portIdx, portID, lpPtr, nil
+}
+
+func (s *Server) handleActionPoECycle(w http.ResponseWriter, r *http.Request) {
+	dev, portIdx, portID, lp, err := s.resolveDevicePort(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if ld, ok := s.liveDeviceForMounted(dev); ok && !ld.HasCapability("poe_cycle") {
+		http.Error(w, "device does not support PoE power cycling", http.StatusBadRequest)
+		return
+	}
+	poeCapable := false
+	if lp != nil {
+		poeCapable = lp.PoEEnabled || lp.PoEActive
+	} else {
+		ports, _ := s.store.ListDevicePorts(r.Context(), dev.ID)
+		for _, p := range ports {
+			if p.PortIdx == portIdx {
+				poeCapable = p.PoECapable
+				break
 			}
 		}
 	}
@@ -139,6 +205,7 @@ func (s *Server) handleActionPoECycle(w http.ResponseWriter, r *http.Request) {
 		Action:     "power_cycle_port",
 		ExternalID: dev.ExternalID,
 		PortIdx:    portIdx,
+		MAC:        dev.MAC,
 	})
 	errStr := ""
 	if actErr != nil {
@@ -153,6 +220,210 @@ func (s *Server) handleActionPoECycle(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, res.Message, errStr))
 }
 
+func (s *Server) handleActionTogglePoE(w http.ResponseWriter, r *http.Request) {
+	dev, portIdx, portID, lp, err := s.resolveDevicePort(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if lp == nil || !lp.CanTogglePoE {
+		http.Error(w, "PoE on/off toggle requires a controller integration with port override permissions", http.StatusBadRequest)
+		return
+	}
+	_ = r.ParseForm()
+	enable := strings.EqualFold(strings.TrimSpace(r.FormValue("state")), "on")
+	mac := dev.MAC
+	if mac == "" {
+		if ld, ok := s.liveDeviceForMounted(dev); ok {
+			mac = ld.MAC
+		}
+	}
+
+	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, fmt.Sprintf("%s:P%d", dev.Name, portIdx), integrations.ActionRequest{
+		Action:     "toggle_poe_port",
+		ExternalID: dev.ExternalID,
+		PortIdx:    portIdx,
+		MAC:        mac,
+		Enable:     enable,
+	})
+	errStr := ""
+	if actErr != nil {
+		errStr = actErr.Error()
+	}
+
+	data, err := s.buildPortInspector(r.Context(), dev.ID, portID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, res.Message, errStr))
+}
+
+func (s *Server) handleActionTogglePortAdmin(w http.ResponseWriter, r *http.Request) {
+	dev, portIdx, portID, lp, err := s.resolveDevicePort(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if lp == nil || !lp.CanToggleAdmin {
+		http.Error(w, "port enable/disable requires a controller integration with port override permissions", http.StatusBadRequest)
+		return
+	}
+	_ = r.ParseForm()
+	enable := strings.EqualFold(strings.TrimSpace(r.FormValue("state")), "enable")
+	mac := dev.MAC
+	if mac == "" {
+		if ld, ok := s.liveDeviceForMounted(dev); ok {
+			mac = ld.MAC
+		}
+	}
+
+	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, fmt.Sprintf("%s:P%d", dev.Name, portIdx), integrations.ActionRequest{
+		Action:     "toggle_port_admin",
+		ExternalID: dev.ExternalID,
+		PortIdx:    portIdx,
+		MAC:        mac,
+		Enable:     enable,
+	})
+	errStr := ""
+	if actErr != nil {
+		errStr = actErr.Error()
+	}
+
+	data, err := s.buildPortInspector(r.Context(), dev.ID, portID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, res.Message, errStr))
+}
+
+func (s *Server) handleActionOutletCycle(w http.ResponseWriter, r *http.Request) {
+	s.handleOutletControl(w, r, "power_cycle_outlet", false)
+}
+
+func (s *Server) handleActionOutletToggle(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	enable := strings.EqualFold(strings.TrimSpace(r.FormValue("state")), "on")
+	s.handleOutletControl(w, r, "toggle_outlet", enable)
+}
+
+func (s *Server) handleOutletControl(w http.ResponseWriter, r *http.Request, action string, enable bool) {
+	devID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	outletIdx, err := strconv.Atoi(r.PathValue("outletIdx"))
+	if err != nil || outletIdx < 1 {
+		http.Error(w, "invalid outlet index", http.StatusBadRequest)
+		return
+	}
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.IntegrationID == nil || dev.ExternalID == "" {
+		http.Error(w, "device not bound to an integration", http.StatusBadRequest)
+		return
+	}
+	outlets := s.ints.Live().ListOutletsForDevice(*dev.IntegrationID, dev.ExternalID)
+	var target *store.LiveOutlet
+	for i := range outlets {
+		if outlets[i].Index == outletIdx {
+			target = &outlets[i]
+			break
+		}
+	}
+	if target == nil {
+		http.Error(w, fmt.Sprintf("outlet %d not found on %s", outletIdx, dev.Name), http.StatusBadRequest)
+		return
+	}
+	if action == "power_cycle_outlet" && !target.CanCycle {
+		http.Error(w, "outlet does not support power cycling", http.StatusBadRequest)
+		return
+	}
+	if action == "toggle_outlet" && !target.CanToggle {
+		http.Error(w, "outlet does not support on/off switching", http.StatusBadRequest)
+		return
+	}
+	mac := dev.MAC
+	if mac == "" {
+		if ld, ok := s.liveDeviceForMounted(dev); ok {
+			mac = ld.MAC
+		}
+	}
+
+	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, fmt.Sprintf("%s:Outlet%d (%s)", dev.Name, outletIdx, target.Name), integrations.ActionRequest{
+		Action:     action,
+		ExternalID: dev.ExternalID,
+		OutletIdx:  outletIdx,
+		MAC:        mac,
+		Enable:     enable,
+	})
+	errStr := ""
+	if actErr != nil {
+		errStr = actErr.Error()
+	}
+	data, err := s.buildDeviceInspector(r.Context(), devID, res.Message, errStr)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, http.StatusOK, views.DeviceInspectorFragment(data))
+}
+
+func (s *Server) handleActionClientReconnect(w http.ResponseWriter, r *http.Request) {
+	s.handleClientControl(w, r, "reconnect_client")
+}
+
+func (s *Server) handleActionClientBlock(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	action := "block_client"
+	if strings.EqualFold(strings.TrimSpace(r.FormValue("state")), "unblock") {
+		action = "unblock_client"
+	}
+	s.handleClientControl(w, r, action)
+}
+
+func (s *Server) handleClientControl(w http.ResponseWriter, r *http.Request, action string) {
+	intID, err := parseID(r.PathValue("intId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	clientID := strings.TrimSpace(r.PathValue("clientId"))
+	if clientID == "" {
+		http.NotFound(w, r)
+		return
+	}
+	client, ok := s.ints.Live().FindClient(intID, clientID)
+	if !ok {
+		redirectWithMsg(w, r, "/clients", "err", "Client not found in live inventory")
+		return
+	}
+	if action == "reconnect_client" && !client.CanReconnect {
+		redirectWithMsg(w, r, "/clients", "err", "Integration does not support client reconnect")
+		return
+	}
+	if (action == "block_client" || action == "unblock_client") && !client.CanBlock {
+		redirectWithMsg(w, r, "/clients", "err", "Integration does not support blocking clients")
+		return
+	}
+
+	targetName := client.Name
+	if targetName == "" {
+		targetName = client.MAC
+	}
+	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, intID, targetName, integrations.ActionRequest{
+		Action:   action,
+		ClientID: client.ClientID,
+		MAC:      client.MAC,
+	})
+	if actErr != nil {
+		redirectWithMsg(w, r, "/clients", "err", actErr.Error())
+		return
+	}
+	redirectWithMsg(w, r, "/clients", "ok", res.Message)
+}
+
 func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 	devID, err := parseID(r.PathValue("devId"))
 	if err != nil {
@@ -161,13 +432,20 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 	}
 	dev, err := s.store.GetDevice(r.Context(), devID)
 	if err != nil || dev.IntegrationID == nil || dev.ExternalID == "" {
-		http.Error(w, "device not bound to Proxmox integration", http.StatusBadRequest)
+		http.Error(w, "device not bound to a hypervisor integration", http.StatusBadRequest)
 		return
 	}
-	it, err := s.store.GetIntegration(r.Context(), *dev.IntegrationID)
-	if err != nil || (it.Kind != "proxmox" && it.Kind != "demo") {
-		http.Error(w, "device is not bound to a Proxmox host", http.StatusBadRequest)
-		return
+	if ld, ok := s.liveDeviceForMounted(dev); ok {
+		if !ld.HasCapability("vm_control") {
+			http.Error(w, "mounted device does not support VM power controls", http.StatusBadRequest)
+			return
+		}
+	} else {
+		it, err := s.store.GetIntegration(r.Context(), *dev.IntegrationID)
+		if err != nil || (it.Kind != "proxmox" && it.Kind != "demo") {
+			http.Error(w, "device is not bound to a Proxmox host", http.StatusBadRequest)
+			return
+		}
 	}
 
 	_ = r.ParseForm()
@@ -185,18 +463,11 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Derive the target Proxmox node and guest type strictly from the mounted device's
-	// binding and live snapshot — never from client-supplied query/form strings.
+	// Derive the target node and guest type strictly from the mounted device's binding and live snapshot.
 	nodeName := dev.ExternalID
-	if snap, ok := s.ints.Live().Snapshot(*dev.IntegrationID); ok {
-		if ld, exists := snap.DevicesByExt[dev.ExternalID]; exists {
-			if ld.Kind != "proxmox_node" {
-				http.Error(w, "mounted device is not a Proxmox VE node", http.StatusBadRequest)
-				return
-			}
-			if ld.Name != "" {
-				nodeName = ld.Name
-			}
+	if ld, exists := s.liveDeviceForMounted(dev); exists {
+		if ld.Name != "" {
+			nodeName = ld.Name
 		}
 	}
 

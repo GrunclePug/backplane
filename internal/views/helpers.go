@@ -91,23 +91,40 @@ func displayU(rack store.Rack, physicalU int) int {
 	return physicalU
 }
 
+// SuggestedCable represents a rack patch cable inferred from LLDP or uplink telemetry
+// between two already-mounted rack devices whose ports are currently uncabled.
+type SuggestedCable struct {
+	PortAID     int64
+	PortBID     int64
+	DeviceAName string
+	PortAName   string
+	DeviceBName string
+	PortBName   string
+	SpeedMbps   int
+	CableType   string
+	Color       string
+	Source      string
+}
+
 // RackViewData holds everything needed to render the interactive rack workspace.
 type RackViewData struct {
-	Rack         store.Rack
-	Face         string // front | rear | split
-	Devices      []store.Device
-	Rows         []RackRow
-	RearRows     []RackRow
-	PortsByDev   map[int64][]store.DevicePort
-	Cables       []store.Cable
-	Live         store.RackLiveState
-	Summary      store.RackSummary
-	Templates    []store.DeviceTemplate
-	Integrations []store.Integration
-	LiveDevices  []store.LiveDevice
-	WarmingUp    bool
-	ReadOnly     bool
-	Compact      bool
+	Rack            store.Rack
+	Face            string // front | rear | split
+	Devices         []store.Device
+	Rows            []RackRow
+	RearRows        []RackRow
+	PortsByDev      map[int64][]store.DevicePort
+	Cables          []store.Cable
+	SuggestedCables []SuggestedCable
+	Live            store.RackLiveState
+	Summary         store.RackSummary
+	Templates       []store.DeviceTemplate
+	Integrations    []store.Integration
+	LiveDevices     []store.LiveDevice
+	HighlightPortID int64
+	WarmingUp       bool
+	ReadOnly        bool
+	Compact         bool
 }
 
 // IntegrationStatusView summarizes live runtime health for one integration card.
@@ -135,6 +152,8 @@ type DeviceInspectorData struct {
 	Ports        []store.DevicePort
 	LiveDevice   *store.LiveDevice
 	LivePorts    map[int]store.LivePort
+	Outlets      []store.LiveOutlet
+	Radios       []store.LiveRadio
 	Guests       []store.LiveGuest
 	Pools        []store.LivePool
 	Probes       []store.Probe
@@ -146,14 +165,39 @@ type DeviceInspectorData struct {
 	ActionError  string
 }
 
-// PortInspectorData holds details for a clicked port (live UniFi client, PoE control, cable).
+// PortInspectorData holds details for a clicked port (live client, SFP DOM, PoE & admin controls, cable).
 type PortInspectorData struct {
-	Rack          store.Rack
-	Device        store.Device
-	Port          store.DevicePort
-	LivePort      *store.LivePort
-	Cable         *store.Cable
-	CanPowerCycle bool
+	Rack           store.Rack
+	Device         store.Device
+	Port           store.DevicePort
+	LivePort       *store.LivePort
+	Cable          *store.Cable
+	CanPowerCycle  bool
+	CanTogglePoE   bool
+	CanToggleAdmin bool
+}
+
+// ClientRowView pairs a live network client with optional mounted rack-port deep-link info.
+type ClientRowView struct {
+	Client          store.LiveClient
+	IntegrationName string
+	UplinkDevName   string
+	RackID          int64
+	RackName        string
+	MountedDevID    int64
+	MountedPortID   int64
+	MountedPortName string
+}
+
+// ClientsViewData backs the unified Clients explorer page (/clients).
+type ClientsViewData struct {
+	Query         string
+	FilterType    string // all | wired | wireless | blocked
+	TotalCount    int
+	WiredCount    int
+	WirelessCount int
+	BlockedCount  int
+	Rows          []ClientRowView
 }
 
 // CableOverlayItem is serialized into JSON for the SVG cable renderer.
@@ -200,6 +244,7 @@ type PortHoverMeta struct {
 	Port          string   `json:"port"`
 	Kind          string   `json:"kind"`
 	Up            bool     `json:"up"`
+	AdminDisabled bool     `json:"admin_disabled,omitempty"`
 	Speed         int      `json:"speed"`
 	PoEEnabled    bool     `json:"poe_enabled"`
 	PoEActive     bool     `json:"poe_active"`
@@ -207,6 +252,14 @@ type PortHoverMeta struct {
 	PoEWattsKnown bool     `json:"poe_w_known"`
 	PoEStd        string   `json:"poe_std,omitempty"`
 	VLAN          string   `json:"vlan,omitempty"`
+	NativeNetwork string   `json:"native_net,omitempty"`
+	SFPPresent    bool     `json:"sfp_present,omitempty"`
+	SFPVendor     string   `json:"sfp_vendor,omitempty"`
+	SFPPart       string   `json:"sfp_part,omitempty"`
+	SFPTempC      float64  `json:"sfp_temp_c,omitempty"`
+	SFPRxDBm      float64  `json:"sfp_rx_dbm,omitempty"`
+	SFPTxDBm      float64  `json:"sfp_tx_dbm,omitempty"`
+	LLDPNeighbor  string   `json:"lldp_neighbor,omitempty"`
 	Rx            string   `json:"rx,omitempty"`
 	Tx            string   `json:"tx,omitempty"`
 	Client        string   `json:"client,omitempty"`
@@ -226,14 +279,30 @@ func BuildPortHoverMeta(devName string, p store.DevicePort, lp *store.LivePort) 
 	}
 	if lp != nil {
 		m.Up = strings.EqualFold(lp.State, "UP")
+		m.AdminDisabled = lp.AdminDisabled
 		m.Speed = lp.SpeedMbps
 		m.PoEEnabled = lp.PoEEnabled || lp.PoEActive
 		m.PoEActive = lp.PoEActive
 		m.PoEW = lp.PoEPowerW
 		m.PoEWattsKnown = lp.PoEWattsKnown
 		m.PoEStd = lp.PoEStandard
+		m.NativeNetwork = lp.NativeNetwork
 		if lp.VLAN != "" {
 			m.VLAN = lp.VLAN
+		}
+		if lp.SFPPresent {
+			m.SFPPresent = true
+			m.SFPVendor = lp.SFPVendor
+			m.SFPPart = lp.SFPPart
+			m.SFPTempC = lp.SFPTempC
+			m.SFPRxDBm = lp.SFPRxDBm
+			m.SFPTxDBm = lp.SFPTxDBm
+		}
+		if lp.LLDPNeighborName != "" {
+			m.LLDPNeighbor = lp.LLDPNeighborName
+			if lp.LLDPNeighborPort != "" {
+				m.LLDPNeighbor += " (" + lp.LLDPNeighborPort + ")"
+			}
 		}
 		if lp.RxBps > 0 {
 			m.Rx = FormatBps(lp.RxBps)
@@ -356,18 +425,24 @@ type WidgetEditValues struct {
 
 // WidgetRenderData is a pre-resolved widget ready for templ rendering in both editor and kiosk modes.
 type WidgetRenderData struct {
-	Widget     store.DashboardWidget
-	Edit       WidgetEditValues
-	RackData   *RackViewData
-	PortDevice *store.Device
-	PortList   []store.DevicePort
-	LivePorts  map[int]store.LivePort
-	Probes     []store.Probe
-	Metric     *MetricTileData
-	Links      []QuickLink
-	Networks   []store.Network
-	Alerts     []store.AlertEvent
-	ErrorMsg   string
+	Widget        store.DashboardWidget
+	Edit          WidgetEditValues
+	RackData      *RackViewData
+	PortDevice    *store.Device
+	PortList      []store.DevicePort
+	LivePorts     map[int]store.LivePort
+	Probes        []store.Probe
+	Metric        *MetricTileData
+	Links         []QuickLink
+	Networks      []store.Network
+	Alerts        []store.AlertEvent
+	WANs          []store.LiveWAN
+	WLANs         []store.LiveWLAN
+	Radios        []store.LiveRadio
+	RadioDevNames map[string]string
+	Outlets       []store.LiveOutlet
+	OutletDevName string
+	ErrorMsg      string
 }
 
 // DashboardViewData bundles a dashboard and its resolved widgets.

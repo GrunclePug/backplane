@@ -185,27 +185,44 @@ type Integration struct {
 
 // LiveDevice is a normalized live telemetry snapshot of an external device/host.
 type LiveDevice struct {
-	IntegrationID int64
-	SiteID        int64
-	ExternalID    string
-	Name          string
-	Model         string
-	Kind          string
-	MAC           string
-	IP            string
-	State         string // online, offline, adopting, degraded, unknown
-	Firmware      string
-	UptimeSec     int64
-	CPUPct        float64
-	MemPct        float64
-	TempC         float64
-	PoETotalW     float64
-	PoEWattsKnown bool
-	UplinkTxBps   int64
-	UplinkRxBps   int64
-	Stale         bool
-	PartialError  string
-	UpdatedAt     time.Time
+	IntegrationID   int64
+	SiteID          int64
+	ExternalID      string
+	Name            string
+	Model           string
+	Kind            string
+	ProductLine     string // gateway, switch, ap, pdu, plug, server, nas
+	MAC             string
+	IP              string
+	State           string // online, offline, adopting, degraded, unknown
+	Firmware        string
+	UpdateAvailable bool
+	Locating        bool
+	ConsoleURL      string
+	UptimeSec       int64
+	CPUPct          float64
+	MemPct          float64
+	TempC           float64
+	FanPct          int
+	ClientsCount    int
+	PoETotalW       float64
+	PoEWattsKnown   bool
+	UplinkTxBps     int64
+	UplinkRxBps     int64
+	Capabilities    []string
+	Stale           bool
+	PartialError    string
+	UpdatedAt       time.Time
+}
+
+// HasCapability reports whether d advertises the named vendor-neutral capability.
+func (d LiveDevice) HasCapability(capName string) bool {
+	for _, c := range d.Capabilities {
+		if c == capName {
+			return true
+		}
+	}
+	return false
 }
 
 // LivePort is a normalized live snapshot of a physical switch/gateway port.
@@ -216,16 +233,32 @@ type LivePort struct {
 	Name                string
 	Connector           string
 	State               string // UP, DOWN
+	AdminDisabled       bool
+	FullDuplex          bool
 	SpeedMbps           int
 	MaxSpeedMbps        int
 	PoEEnabled          bool
 	PoEActive           bool
+	PoEMode             string // auto, off, pasv24, ...
 	PoEPowerW           float64
 	PoEWattsKnown       bool
 	PoEStandard         string
+	CanTogglePoE        bool
+	CanToggleAdmin      bool
 	TxBps               int64
 	RxBps               int64
 	VLAN                string
+	NativeNetwork       string
+	SFPPresent          bool
+	SFPVendor           string
+	SFPPart             string
+	SFPTempC            float64
+	SFPRxDBm            float64
+	SFPTxDBm            float64
+	SFPCompliance       string
+	LLDPNeighborName    string
+	LLDPNeighborMAC     string
+	LLDPNeighborPort    string
 	ConnectedClientName string
 	ConnectedClientIP   string
 	ConnectedClientMAC  string
@@ -233,7 +266,94 @@ type LivePort struct {
 	UpdatedAt           time.Time
 }
 
-// LiveClient is a discovered wired/wireless client from UniFi.
+// LiveOutlet is a normalized live snapshot of a controllable AC power outlet
+// (e.g. UniFi USP-Plug, USP-Strip, USP-PDU-Pro, or SNMP/NUT smart PDUs).
+type LiveOutlet struct {
+	IntegrationID    int64
+	DeviceExternalID string
+	Index            int
+	Name             string
+	RelayState       bool
+	CycleEnabled     bool
+	HasMetering      bool
+	PowerW           float64
+	CurrentA         float64
+	VoltageV         float64
+	CanCycle         bool
+	CanToggle        bool
+	UpdatedAt        time.Time
+}
+
+// LiveRadio is a normalized live snapshot of a wireless access point radio band.
+type LiveRadio struct {
+	IntegrationID    int64
+	DeviceExternalID string
+	Band             string // 2.4 GHz, 5 GHz, 6 GHz
+	Channel          int
+	WidthMHz         int
+	TxPowerDBm       int
+	UtilizationPct   int
+	ClientsCount     int
+	UpdatedAt        time.Time
+}
+
+// LiveWLAN is a normalized wireless SSID broadcast configured on a network controller.
+type LiveWLAN struct {
+	IntegrationID int64
+	SiteID        int64
+	ID            string
+	Name          string
+	Enabled       bool
+	Security      string
+	Bands         string
+	VLAN          string
+	ClientsCount  int
+	UpdatedAt     time.Time
+}
+
+// LiveWAN is a normalized WAN / ISP uplink status snapshot.
+type LiveWAN struct {
+	IntegrationID int64
+	SiteID        int64
+	Name          string
+	Interface     string
+	Status        string // up, down, failover
+	IP            string
+	Gateway       string
+	ISP           string
+	LatencyMS     float64
+	TxBps         int64
+	RxBps         int64
+	UptimePct     float64
+	UpdatedAt     time.Time
+}
+
+// LiveNetwork is a VLAN / subnet definition discovered from a network controller for IPAM sync.
+type LiveNetwork struct {
+	IntegrationID int64
+	SiteID        int64
+	ExternalID    string
+	Name          string
+	CIDR          string
+	VLANID        int
+	Gateway       string
+	DNS           string
+	Purpose       string
+	Enabled       bool
+}
+
+// DiscoveredLink is a vendor-neutral L2 neighbor link discovered via LLDP or uplink telemetry.
+type DiscoveredLink struct {
+	IntegrationID int64
+	DeviceAExtID  string
+	PortAIdx      int
+	DeviceBExtID  string
+	PortBIdx      int
+	SpeedMbps     int
+	Source        string // lldp, uplink
+}
+
+// LiveClient is a discovered wired/wireless client from a network controller.
 type LiveClient struct {
 	IntegrationID  int64
 	SiteID         int64
@@ -242,12 +362,22 @@ type LiveClient struct {
 	Hostname       string
 	MAC            string
 	IP             string
+	FixedIP        string
 	ConnectionType string
 	UplinkDeviceID string
 	UplinkPortIdx  int
 	VLAN           string
+	NetworkName    string
+	SSID           string
+	SignalDBm      int
+	Channel        int
+	RadioBand      string
+	UptimeSec      int64
 	TxBps          int64
 	RxBps          int64
+	IsBlocked      bool
+	CanReconnect   bool
+	CanBlock       bool
 	UpdatedAt      time.Time
 }
 
@@ -405,6 +535,8 @@ type DashboardWidget struct {
 type RackLiveState struct {
 	Devices     map[int64]LiveDevice
 	Ports       map[int64]map[int]LivePort
+	Outlets     map[int64][]LiveOutlet
+	Radios      map[int64][]LiveRadio
 	Guests      map[int64][]LiveGuest
 	Pools       map[int64][]LivePool
 	ProbesByDev map[int64][]Probe

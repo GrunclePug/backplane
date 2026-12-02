@@ -1,0 +1,222 @@
+package views
+
+import (
+	"fmt"
+	"net/url"
+	"strconv"
+)
+
+templ ClientsPage(meta PageMeta, data ClientsViewData) {
+	@AppShell(meta) {
+		<div class="border-b border-line pb-5 mb-6 flex flex-wrap items-end justify-between gap-4">
+			<div>
+				<h1 class="text-xl font-semibold tracking-tight text-ink">Clients</h1>
+				<p class="text-sm text-mute mt-1">Live wired and wireless clients across all network integrations. Click any switch port to jump directly into Rack Studio.</p>
+			</div>
+			<div class="flex flex-wrap items-center gap-2 text-xs font-mono tabular">
+				<span class="rounded border border-line bg-panel px-2.5 py-1 text-ink">{ strconv.Itoa(data.TotalCount) } total</span>
+				<span class="rounded border border-line bg-panel px-2.5 py-1 text-good">{ strconv.Itoa(data.WiredCount) } wired</span>
+				<span class="rounded border border-line bg-panel px-2.5 py-1 text-fast">{ strconv.Itoa(data.WirelessCount) } wireless</span>
+				if data.BlockedCount > 0 {
+					<span class="rounded border border-bad/40 bg-bad/10 px-2.5 py-1 text-bad">{ strconv.Itoa(data.BlockedCount) } blocked</span>
+				}
+			</div>
+		</div>
+		<!-- Filter & Search Bar -->
+		<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+			<div class="inline-flex rounded border border-line bg-panel p-0.5 text-xs">
+				<a href={ templ.SafeURL(clientsFilterURL("all", data.Query)) } class={ faceToggleClass(data.FilterType == "all") }>All ({ strconv.Itoa(data.TotalCount) })</a>
+				<a href={ templ.SafeURL(clientsFilterURL("wired", data.Query)) } class={ faceToggleClass(data.FilterType == "wired") }>Wired ({ strconv.Itoa(data.WiredCount) })</a>
+				<a href={ templ.SafeURL(clientsFilterURL("wireless", data.Query)) } class={ faceToggleClass(data.FilterType == "wireless") }>Wireless ({ strconv.Itoa(data.WirelessCount) })</a>
+				<a href={ templ.SafeURL(clientsFilterURL("blocked", data.Query)) } class={ faceToggleClass(data.FilterType == "blocked") }>Blocked ({ strconv.Itoa(data.BlockedCount) })</a>
+			</div>
+			<form method="GET" action="/clients" class="flex items-center gap-2 text-xs">
+				<input type="hidden" name="type" value={ data.FilterType }/>
+				<input
+					type="search"
+					name="q"
+					value={ data.Query }
+					placeholder="Search name, IP, MAC, SSID, VLAN..."
+					class="w-64 rounded border border-line bg-well px-3 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
+				/>
+				<button type="submit" class="rounded border border-line-strong bg-raised px-3 py-1.5 text-xs text-ink hover:border-accent cursor-pointer">Filter</button>
+			</form>
+		</div>
+		<div class="rounded-md border border-line bg-panel overflow-hidden">
+			if len(data.Rows) == 0 {
+				<div class="p-8 text-center text-xs text-mute">
+					No clients match the current filter. Connect a network integration (such as UniFi Network) under <a href="/integrations" class="text-accent hover:underline">Integrations</a> to populate live clients.
+				</div>
+			} else {
+				<div class="overflow-x-auto">
+					<table class="w-full text-left text-xs font-mono tabular">
+						<thead class="border-b border-line bg-well/40 font-sans text-[11px] text-mute">
+							<tr>
+								<th class="py-2.5 px-4 font-medium">Client</th>
+								<th class="py-2.5 px-3 font-medium">IP / MAC</th>
+								<th class="py-2.5 px-3 font-medium">Connection</th>
+								<th class="py-2.5 px-3 font-medium">Network</th>
+								<th class="py-2.5 px-3 font-medium">Traffic (Rx / Tx)</th>
+								<th class="py-2.5 px-3 font-medium">Uptime</th>
+								<th class="py-2.5 px-4 font-medium text-right">Actions</th>
+							</tr>
+						</thead>
+						<tbody class="divide-y divide-line/60">
+							for _, row := range data.Rows {
+								{{ c := row.Client }}
+								<tr class="hover:bg-raised/40">
+									<td class="py-2.5 px-4 font-sans">
+										<div class="flex items-center gap-2">
+											if c.IsBlocked {
+												<span class="h-1.5 w-1.5 rounded-full bg-bad shrink-0"></span>
+											} else if c.ConnectionType == "wireless" {
+												<span class="h-1.5 w-1.5 rounded-full bg-fast shrink-0"></span>
+											} else {
+												<span class="h-1.5 w-1.5 rounded-full bg-good shrink-0"></span>
+											}
+											<span class="font-medium text-ink">{ c.Name }</span>
+											if c.IsBlocked {
+												<span class="rounded border border-bad/50 bg-bad/15 px-1.5 py-0.5 font-mono text-[10px] text-bad">BLOCKED</span>
+											}
+										</div>
+										if c.Hostname != "" && c.Hostname != c.Name {
+											<div class="font-mono text-[10px] text-faint mt-0.5">{ c.Hostname }</div>
+										}
+									</td>
+									<td class="py-2.5 px-3 whitespace-nowrap">
+										<div class="text-ink">{ c.IP }</div>
+										<div class="text-[10px] text-faint">{ c.MAC }</div>
+									</td>
+									<td class="py-2.5 px-3">
+										if c.ConnectionType == "wireless" {
+											<div class="flex items-center gap-1.5">
+												<span class="text-fast font-sans font-medium">Wi-Fi</span>
+												if c.SSID != "" {
+													<span class="text-ink">{ c.SSID }</span>
+												}
+											</div>
+											<div class="text-[10px] text-mute mt-0.5">
+												if row.UplinkDevName != "" {
+													<span>{ row.UplinkDevName }</span>
+												}
+												if c.RadioBand != "" {
+													<span class="ml-1.5">{ c.RadioBand }</span>
+												}
+												if c.Channel > 0 {
+													<span class="ml-1">ch { strconv.Itoa(c.Channel) }</span>
+												}
+												if c.SignalDBm < 0 {
+													<span class={ signalClass(c.SignalDBm) }>{ fmt.Sprintf(" %d dBm", c.SignalDBm) }</span>
+												}
+											</div>
+										} else {
+											<div class="flex items-center gap-1.5">
+												<span class="text-good font-sans font-medium">Wired</span>
+												if row.RackID > 0 && row.MountedPortID > 0 {
+													<a
+														href={ templ.SafeURL(fmt.Sprintf("/racks/%d?highlight_port=%d", row.RackID, row.MountedPortID)) }
+														class="text-accent hover:underline"
+														title={ fmt.Sprintf("Inspect %s on %s", row.MountedPortName, row.RackName) }
+													>
+														{ row.UplinkDevName } / { row.MountedPortName }
+													</a>
+												} else if row.UplinkDevName != "" && c.UplinkPortIdx > 0 {
+													<span class="text-mute">{ fmt.Sprintf("%s / Port %d", row.UplinkDevName, c.UplinkPortIdx) }</span>
+												} else if row.UplinkDevName != "" {
+													<span class="text-mute">{ row.UplinkDevName }</span>
+												}
+											</div>
+										}
+									</td>
+									<td class="py-2.5 px-3 text-mute whitespace-nowrap">
+										if c.NetworkName != "" {
+											<span class="text-ink font-sans">{ c.NetworkName }</span>
+										}
+										if c.VLAN != "" {
+											<span class="ml-1 text-[10px] text-faint">VLAN { c.VLAN }</span>
+										}
+									</td>
+									<td class="py-2.5 px-3 whitespace-nowrap text-[11px]">
+										if c.RxBps > 0 || c.TxBps > 0 {
+											<span class="text-fast">{ FormatBps(c.RxBps) }</span>
+											<span class="text-faint mx-1">/</span>
+											<span class="text-good">{ FormatBps(c.TxBps) }</span>
+										} else {
+											<span class="text-faint">—</span>
+										}
+									</td>
+									<td class="py-2.5 px-3 text-mute whitespace-nowrap">
+										if c.UptimeSec > 0 {
+											{ FormatUptime(c.UptimeSec) }
+										} else {
+											<span class="text-faint">—</span>
+										}
+									</td>
+									<td class="py-2.5 px-4 text-right whitespace-nowrap font-sans">
+										<div class="inline-flex items-center gap-1.5">
+											if c.CanReconnect && !c.IsBlocked {
+												<form
+													method="POST"
+													action={ templ.SafeURL(fmt.Sprintf("/actions/clients/%d/%s/reconnect", c.IntegrationID, url.PathEscape(c.ClientID))) }
+													data-confirm={ fmt.Sprintf("Reconnect %s (%s)? The client will briefly disconnect.", c.Name, c.MAC) }
+												>
+													<button type="submit" class="rounded border border-line-strong bg-raised px-2 py-0.5 text-[11px] text-ink hover:border-warn cursor-pointer">Reconnect</button>
+												</form>
+											}
+											if c.CanBlock {
+												if c.IsBlocked {
+													<form
+														method="POST"
+														action={ templ.SafeURL(fmt.Sprintf("/actions/clients/%d/%s/block", c.IntegrationID, url.PathEscape(c.ClientID))) }
+														data-confirm={ fmt.Sprintf("Unblock %s (%s) on the network?", c.Name, c.MAC) }
+													>
+														<input type="hidden" name="state" value="unblock"/>
+														<button type="submit" class="rounded border border-good/40 bg-good/10 px-2 py-0.5 text-[11px] text-good hover:bg-good/20 cursor-pointer">Unblock</button>
+													</form>
+												} else {
+													<form
+														method="POST"
+														action={ templ.SafeURL(fmt.Sprintf("/actions/clients/%d/%s/block", c.IntegrationID, url.PathEscape(c.ClientID))) }
+														data-confirm={ fmt.Sprintf("Block %s (%s) from the network?", c.Name, c.MAC) }
+													>
+														<input type="hidden" name="state" value="block"/>
+														<button type="submit" class="rounded border border-bad/40 bg-bad/10 px-2 py-0.5 text-[11px] text-bad hover:bg-bad/20 cursor-pointer">Block</button>
+													</form>
+												}
+											}
+										</div>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			}
+		</div>
+	}
+}
+
+func clientsFilterURL(filterType, query string) string {
+	v := url.Values{}
+	if filterType != "" && filterType != "all" {
+		v.Set("type", filterType)
+	}
+	if query != "" {
+		v.Set("q", query)
+	}
+	if len(v) == 0 {
+		return "/clients"
+	}
+	return "/clients?" + v.Encode()
+}
+
+func signalClass(dbm int) string {
+	switch {
+	case dbm >= -60:
+		return "text-good"
+	case dbm >= -72:
+		return "text-warn"
+	default:
+		return "text-bad"
+	}
+}

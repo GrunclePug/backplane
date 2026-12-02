@@ -174,6 +174,7 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 			id="rack-studio"
 			data-rack-id={ strconv.FormatInt(data.Rack.ID, 10) }
 			data-telemetry-url={ fmt.Sprintf("/racks/%d/telemetry.json", data.Rack.ID) }
+			data-highlight-port={ strconv.FormatInt(data.HighlightPortID, 10) }
 			class="flex-1 min-h-[calc(100vh-3rem)] flex flex-col"
 		>
 			<!-- Studio Control Bar -->
@@ -765,6 +766,32 @@ templ RackOverviewInspector(data RackViewData) {
 				<p class="text-xs text-mute leading-relaxed">{ data.Rack.Notes }</p>
 			</div>
 		}
+		if len(data.SuggestedCables) > 0 {
+			<div class="border-t border-line pt-3">
+				<div class="flex items-center justify-between text-xs mb-2">
+					<span class="font-medium text-ink">Suggested cables (LLDP)</span>
+					<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/cables/apply-suggested", data.Rack.ID)) }>
+						<input type="hidden" name="apply_all" value="1"/>
+						<button type="submit" class="text-[11px] font-medium text-accent hover:underline cursor-pointer">Apply all ({ strconv.Itoa(len(data.SuggestedCables)) })</button>
+					</form>
+				</div>
+				<div class="space-y-1.5">
+					for _, sg := range data.SuggestedCables {
+						<div class="rounded border border-accent/30 bg-well/70 px-2.5 py-2 flex items-center justify-between gap-2">
+							<div class="min-w-0 font-mono text-[10px]">
+								<div class="text-ink truncate">{ sg.DeviceAName }:{ sg.PortAName }</div>
+								<div class="text-mute truncate">↔ { sg.DeviceBName }:{ sg.PortBName }</div>
+							</div>
+							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/cables/apply-suggested", data.Rack.ID)) } class="shrink-0">
+								<input type="hidden" name="port_a_id" value={ strconv.FormatInt(sg.PortAID, 10) }/>
+								<input type="hidden" name="port_b_id" value={ strconv.FormatInt(sg.PortBID, 10) }/>
+								<button type="submit" class="rounded bg-accent px-2 py-0.5 text-[10px] font-medium text-white hover:bg-accent-hover cursor-pointer">Apply</button>
+							</form>
+						</div>
+					}
+				</div>
+			</div>
+		}
 		if len(data.Devices) > 0 {
 			<div class="border-t border-line pt-3">
 				<div class="flex items-center justify-between text-xs mb-2">
@@ -856,6 +883,10 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 				<a href={ templ.SafeURL(SafeHref(data.Device.MgmtURL)) } target="_blank" rel="noopener noreferrer" class="shrink-0 rounded border border-line-strong bg-raised px-2.5 py-1 text-xs text-ink hover:border-accent">
 					Open UI
 				</a>
+			} else if data.LiveDevice != nil && data.LiveDevice.ConsoleURL != "" {
+				<a href={ templ.SafeURL(SafeHref(data.LiveDevice.ConsoleURL)) } target="_blank" rel="noopener noreferrer" class="shrink-0 rounded border border-line-strong bg-raised px-2.5 py-1 text-xs text-ink hover:border-accent">
+					Controller
+				</a>
 			}
 		</div>
 		if data.ActionResult != "" {
@@ -895,6 +926,19 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 						}
 					</div>
 				</div>
+				if data.LiveDevice.TempC > 0 || data.LiveDevice.FanPct > 0 || data.LiveDevice.UpdateAvailable {
+					<div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular border-t border-line/70 pt-2 text-mute">
+						if data.LiveDevice.TempC > 0 {
+							<span>Temp <span class="text-ink ml-1">{ fmt.Sprintf("%.0f°C", data.LiveDevice.TempC) }</span></span>
+						}
+						if data.LiveDevice.FanPct > 0 {
+							<span>Fan <span class="text-ink ml-1">{ fmt.Sprintf("%d%%", data.LiveDevice.FanPct) }</span></span>
+						}
+						if data.LiveDevice.UpdateAvailable {
+							<span class="rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] text-accent">Firmware update</span>
+						}
+					</div>
+				}
 				if data.LiveDevice.UplinkRxBps > 0 || data.LiveDevice.UplinkTxBps > 0 {
 					<div class="flex items-center justify-between text-[11px] font-mono tabular border-t border-line/70 pt-2">
 						<span class="text-mute">Rx <span class="text-fast ml-1">{ FormatBps(data.LiveDevice.UplinkRxBps) }</span></span>
@@ -905,12 +949,31 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 					<div class="text-[11px] font-mono text-warn border-t border-line/70 pt-2">Partial telemetry: { data.LiveDevice.PartialError }</div>
 				}
 				<div class="flex flex-wrap gap-2 border-t border-line/70 pt-2.5">
-					if data.LiveDevice.Kind == "unifi_device" && data.Device.IntegrationID != nil {
+					if data.LiveDevice.HasCapability("locate") && data.Device.IntegrationID != nil {
+						<form
+							hx-post={ fmt.Sprintf("/actions/devices/%d/locate", data.Device.ID) }
+							hx-target="#inspector-panel"
+							hx-swap="innerHTML"
+						>
+							if data.LiveDevice.Locating {
+								<input type="hidden" name="enable" value="0"/>
+								<button type="submit" class="rounded border border-accent bg-accent/20 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/30 cursor-pointer">
+									Stop Locate LED
+								</button>
+							} else {
+								<input type="hidden" name="enable" value="1"/>
+								<button type="submit" class="rounded border border-line-strong bg-raised px-2.5 py-1 text-xs font-medium text-ink hover:border-accent cursor-pointer">
+									Locate LED
+								</button>
+							}
+						</form>
+					}
+					if data.LiveDevice.HasCapability("restart") && data.Device.IntegrationID != nil {
 						<form
 							hx-post={ fmt.Sprintf("/actions/devices/%d/restart", data.Device.ID) }
 							hx-target="#inspector-panel"
 							hx-swap="innerHTML"
-							data-confirm={ fmt.Sprintf("Restart %s through UniFi? Traffic on this device will drop while it reboots.", data.Device.Name) }
+							data-confirm={ fmt.Sprintf("Restart %s? Traffic on this device will drop while it reboots.", data.Device.Name) }
 						>
 							<button type="submit" class="rounded border border-warn/50 bg-warn/10 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-warn/20 cursor-pointer">
 								Restart device
@@ -955,6 +1018,103 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 					</form>
 				</div>
 			}
+		}
+		if len(data.Outlets) > 0 {
+			<div class="space-y-2">
+				<div class="flex items-center justify-between text-xs">
+					<span class="font-medium text-ink">Power outlets</span>
+					<span class="font-mono text-mute tabular">{ strconv.Itoa(len(data.Outlets)) }</span>
+				</div>
+				<div class="divide-y divide-line rounded border border-line bg-well/70 text-xs">
+					for _, o := range data.Outlets {
+						<div class="flex items-center justify-between gap-2 px-2.5 py-2">
+							<div class="min-w-0">
+								<div class="flex items-center gap-1.5">
+									if o.RelayState {
+										<span class="h-1.5 w-1.5 rounded-full bg-good shrink-0"></span>
+									} else {
+										<span class="h-1.5 w-1.5 rounded-full bg-faint shrink-0"></span>
+									}
+									<span class="font-mono text-[10px] text-faint">#{ strconv.Itoa(o.Index) }</span>
+									<span class="font-medium text-ink truncate">{ o.Name }</span>
+								</div>
+								if o.HasMetering {
+									<div class="font-mono text-[10px] text-mute tabular mt-0.5">
+										{ fmt.Sprintf("%.1f W", o.PowerW) }
+										if o.CurrentA > 0 {
+											<span class="ml-1.5">{ fmt.Sprintf("%.2f A", o.CurrentA) }</span>
+										}
+										if o.VoltageV > 0 {
+											<span class="ml-1.5">{ fmt.Sprintf("%.0f V", o.VoltageV) }</span>
+										}
+									</div>
+								}
+							</div>
+							<div class="flex items-center gap-1 shrink-0">
+								if o.CanCycle {
+									<form
+										hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/power-cycle", data.Device.ID, o.Index) }
+										hx-target="#inspector-panel"
+										hx-swap="innerHTML"
+										data-confirm={ fmt.Sprintf("Power-cycle outlet #%d (%s) on %s? Connected equipment will lose power briefly.", o.Index, o.Name, data.Device.Name) }
+									>
+										<button type="submit" class="rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-warn/20 cursor-pointer">Cycle</button>
+									</form>
+								}
+								if o.CanToggle {
+									if o.RelayState {
+										<form
+											hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/toggle", data.Device.ID, o.Index) }
+											hx-target="#inspector-panel"
+											hx-swap="innerHTML"
+											data-confirm={ fmt.Sprintf("Turn OFF outlet #%d (%s) on %s?", o.Index, o.Name, data.Device.Name) }
+										>
+											<input type="hidden" name="state" value="off"/>
+											<button type="submit" class="rounded border border-bad/40 bg-bad/10 px-1.5 py-0.5 text-[10px] text-bad hover:bg-bad/20 cursor-pointer">Off</button>
+										</form>
+									} else {
+										<form
+											hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/toggle", data.Device.ID, o.Index) }
+											hx-target="#inspector-panel"
+											hx-swap="innerHTML"
+											data-confirm={ fmt.Sprintf("Turn ON outlet #%d (%s) on %s?", o.Index, o.Name, data.Device.Name) }
+										>
+											<input type="hidden" name="state" value="on"/>
+											<button type="submit" class="rounded border border-good/40 bg-good/10 px-1.5 py-0.5 text-[10px] text-good hover:bg-good/20 cursor-pointer">On</button>
+										</form>
+									}
+								}
+							</div>
+						</div>
+					}
+				</div>
+			</div>
+		}
+		if len(data.Radios) > 0 {
+			<div class="space-y-2">
+				<div class="text-xs font-medium text-ink">Wireless radios</div>
+				<div class="divide-y divide-line rounded border border-line bg-well/70 text-xs font-mono tabular">
+					for _, rad := range data.Radios {
+						<div class="px-2.5 py-2 flex items-center justify-between gap-2">
+							<div>
+								<span class="font-medium text-ink">{ rad.Band }</span>
+								if rad.Channel > 0 {
+									<span class="text-mute ml-2">ch { strconv.Itoa(rad.Channel) }</span>
+								}
+								if rad.WidthMHz > 0 {
+									<span class="text-faint ml-1">({ strconv.Itoa(rad.WidthMHz) }MHz)</span>
+								}
+							</div>
+							<div class="text-[11px] text-mute">
+								if rad.UtilizationPct > 0 {
+									<span class="mr-2">{ fmt.Sprintf("%d%% util", rad.UtilizationPct) }</span>
+								}
+								<span class="text-ink">{ fmt.Sprintf("%d clients", rad.ClientsCount) }</span>
+							</div>
+						</div>
+					}
+				</div>
+			</div>
 		}
 		if len(data.Probes) > 0 {
 			<div class="space-y-1.5">
@@ -1170,13 +1330,15 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 			<div class="rounded border border-line bg-well/80 p-3 space-y-2.5 text-xs tabular">
 				<div class="flex items-center justify-between">
 					<span class="text-mute">Link</span>
-					if strings.EqualFold(data.LivePort.State, "UP") {
+					if data.LivePort.AdminDisabled {
+						<span class="font-mono font-medium text-bad">Admin disabled</span>
+					} else if strings.EqualFold(data.LivePort.State, "UP") {
 						<span class="font-mono font-medium text-good">Up at { fmt.Sprintf("%d Mbps", data.LivePort.SpeedMbps) }</span>
 					} else {
 						<span class="font-mono text-mute">Down (max { fmt.Sprintf("%d Mbps", data.LivePort.MaxSpeedMbps) })</span>
 					}
 				</div>
-				if data.LivePort.PoEEnabled || data.LivePort.PoEActive {
+				if data.LivePort.PoEEnabled || data.LivePort.PoEActive || data.LivePort.PoEMode != "" {
 					<div class="flex items-center justify-between">
 						<span class="text-mute">Power over Ethernet</span>
 						if data.LivePort.PoEActive {
@@ -1185,15 +1347,49 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 							} else {
 								<span class="font-mono font-medium text-warn">Active (watts n/a)</span>
 							}
+						} else if strings.EqualFold(data.LivePort.PoEMode, "off") {
+							<span class="font-mono text-bad">Off</span>
 						} else {
 							<span class="font-mono text-mute">Ready (idle)</span>
 						}
 					</div>
 				}
-				if data.LivePort.VLAN != "" {
+				if data.LivePort.NativeNetwork != "" || data.LivePort.VLAN != "" {
 					<div class="flex items-center justify-between">
-						<span class="text-mute">VLAN</span>
-						<span class="font-mono text-ink">{ data.LivePort.VLAN }</span>
+						<span class="text-mute">Network / VLAN</span>
+						<span class="font-mono text-ink">
+							if data.LivePort.NativeNetwork != "" {
+								{ data.LivePort.NativeNetwork }
+							}
+							if data.LivePort.VLAN != "" {
+								<span class="text-mute ml-1">(VLAN { data.LivePort.VLAN })</span>
+							}
+						</span>
+					</div>
+				}
+				if data.LivePort.LLDPNeighborName != "" {
+					<div class="flex items-center justify-between">
+						<span class="text-mute">LLDP neighbor</span>
+						<span class="font-mono text-accent truncate max-w-[180px]" title={ data.LivePort.LLDPNeighborMAC }>
+							{ data.LivePort.LLDPNeighborName }
+							if data.LivePort.LLDPNeighborPort != "" {
+								<span class="text-mute ml-1">({ data.LivePort.LLDPNeighborPort })</span>
+							}
+						</span>
+					</div>
+				}
+				if data.LivePort.SFPPresent {
+					<div class="border-t border-line pt-2 space-y-1 font-mono text-[11px]">
+						<div class="font-sans text-[11px] text-mute">SFP optical transceiver (DOM)</div>
+						<div class="text-ink truncate">{ data.LivePort.SFPVendor } { data.LivePort.SFPPart }</div>
+						<div class="flex items-center justify-between text-mute">
+							if data.LivePort.SFPTempC > 0 {
+								<span>Temp <span class="text-ink">{ fmt.Sprintf("%.1f°C", data.LivePort.SFPTempC) }</span></span>
+							}
+							if data.LivePort.SFPRxDBm != 0 || data.LivePort.SFPTxDBm != 0 {
+								<span>Rx <span class="text-fast">{ fmt.Sprintf("%.2f", data.LivePort.SFPRxDBm) }</span> / Tx <span class="text-good">{ fmt.Sprintf("%.2f dBm", data.LivePort.SFPTxDBm) }</span></span>
+							}
+						</div>
 					</div>
 				}
 				if data.LivePort.TxBps > 0 || data.LivePort.RxBps > 0 {
@@ -1224,23 +1420,83 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 						</div>
 					</div>
 				}
-				if data.CanPowerCycle {
-					<div class="border-t border-line pt-3">
-						<form
-							hx-post={ fmt.Sprintf("/actions/devices/%d/ports/%d/power-cycle", data.Device.ID, data.Port.PortIdx) }
-							hx-target="#inspector-panel"
-							hx-swap="innerHTML"
-							data-confirm={ fmt.Sprintf("Power-cycle PoE on %s %s? Any powered AP, camera, or switch on this port will reboot.", data.Device.Name, data.Port.Name) }
-						>
-							<button type="submit" class="w-full rounded border border-warn/50 bg-warn/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-warn/25 cursor-pointer">
-								Power cycle PoE port
-							</button>
-						</form>
+				if data.CanPowerCycle || data.CanTogglePoE || data.CanToggleAdmin {
+					<div class="border-t border-line pt-3 space-y-2">
+						if data.CanPowerCycle {
+							<form
+								hx-post={ fmt.Sprintf("/actions/devices/%d/ports/%d/power-cycle", data.Device.ID, data.Port.PortIdx) }
+								hx-target="#inspector-panel"
+								hx-swap="innerHTML"
+								data-confirm={ fmt.Sprintf("Power-cycle PoE on %s %s? Any powered AP, camera, or switch on this port will reboot.", data.Device.Name, data.Port.Name) }
+							>
+								<button type="submit" class="w-full rounded border border-warn/50 bg-warn/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-warn/25 cursor-pointer">
+									Power cycle PoE port
+								</button>
+							</form>
+						}
+						if data.CanTogglePoE || data.CanToggleAdmin {
+							<div class="grid grid-cols-2 gap-2">
+								if data.CanTogglePoE {
+									if data.LivePort.PoEEnabled || data.LivePort.PoEActive {
+										<form
+											hx-post={ fmt.Sprintf("/actions/devices/%d/ports/%d/poe", data.Device.ID, data.Port.PortIdx) }
+											hx-target="#inspector-panel"
+											hx-swap="innerHTML"
+											data-confirm={ fmt.Sprintf("Turn PoE OFF on %s %s?", data.Device.Name, data.Port.Name) }
+										>
+											<input type="hidden" name="state" value="off"/>
+											<button type="submit" class="w-full rounded border border-bad/40 bg-bad/10 px-2.5 py-1.5 text-[11px] font-medium text-bad hover:bg-bad/20 cursor-pointer">
+												PoE off
+											</button>
+										</form>
+									} else {
+										<form
+											hx-post={ fmt.Sprintf("/actions/devices/%d/ports/%d/poe", data.Device.ID, data.Port.PortIdx) }
+											hx-target="#inspector-panel"
+											hx-swap="innerHTML"
+											data-confirm={ fmt.Sprintf("Enable PoE (auto) on %s %s?", data.Device.Name, data.Port.Name) }
+										>
+											<input type="hidden" name="state" value="on"/>
+											<button type="submit" class="w-full rounded border border-good/40 bg-good/10 px-2.5 py-1.5 text-[11px] font-medium text-good hover:bg-good/20 cursor-pointer">
+												PoE on
+											</button>
+										</form>
+									}
+								}
+								if data.CanToggleAdmin {
+									if data.LivePort.AdminDisabled {
+										<form
+											hx-post={ fmt.Sprintf("/actions/devices/%d/ports/%d/admin", data.Device.ID, data.Port.PortIdx) }
+											hx-target="#inspector-panel"
+											hx-swap="innerHTML"
+											data-confirm={ fmt.Sprintf("Re-enable %s %s?", data.Device.Name, data.Port.Name) }
+										>
+											<input type="hidden" name="state" value="enable"/>
+											<button type="submit" class="w-full rounded border border-good/40 bg-good/10 px-2.5 py-1.5 text-[11px] font-medium text-good hover:bg-good/20 cursor-pointer">
+												Enable port
+											</button>
+										</form>
+									} else {
+										<form
+											hx-post={ fmt.Sprintf("/actions/devices/%d/ports/%d/admin", data.Device.ID, data.Port.PortIdx) }
+											hx-target="#inspector-panel"
+											hx-swap="innerHTML"
+											data-confirm={ fmt.Sprintf("Administratively DISABLE %s %s? Link traffic will stop immediately.", data.Device.Name, data.Port.Name) }
+										>
+											<input type="hidden" name="state" value="disable"/>
+											<button type="submit" class="w-full rounded border border-bad/40 bg-bad/10 px-2.5 py-1.5 text-[11px] font-medium text-bad hover:bg-bad/20 cursor-pointer">
+												Disable port
+											</button>
+										</form>
+									}
+								}
+							</div>
+						}
 					</div>
 				}
 			</div>
 		} else {
-			<p class="text-xs text-mute leading-relaxed">No live UniFi data is bound to this port yet. Bind this device to a UniFi integration to view live link speed, PoE status, and connected clients.</p>
+			<p class="text-xs text-mute leading-relaxed">No live telemetry is bound to this port yet. Bind this device to a network integration to view live link speed, PoE status, SFP optical stats, LLDP neighbors, and connected clients.</p>
 		}
 		if data.Cable != nil {
 			<div class="rounded border border-line bg-well/70 p-3 text-xs">

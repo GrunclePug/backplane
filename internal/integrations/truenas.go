@@ -215,6 +215,10 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 		cpuPct = math.Min(100, math.Max(0, (sys.LoadAvg[0]/float64(sys.Cores))*100.0))
 	}
 
+	consoleURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if strings.HasPrefix(strings.ToLower(consoleURL), "wss://") {
+		consoleURL = "https://" + consoleURL[6:]
+	}
 	snap.Devices = append(snap.Devices, store.LiveDevice{
 		IntegrationID: cfg.ID,
 		SiteID:        cfg.SiteID,
@@ -222,6 +226,8 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 		Name:          hostID,
 		Model:         "TrueNAS",
 		Kind:          "truenas_host",
+		ProductLine:   "nas",
+		ConsoleURL:    consoleURL,
 		State:         state,
 		Firmware:      sys.Version,
 		UptimeSec:     int64(sys.UptimeSeconds),

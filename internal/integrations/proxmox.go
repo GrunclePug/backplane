@@ -176,10 +176,13 @@ func (p *ProxmoxProvider) Poll(ctx context.Context, client *http.Client, cfg sto
 					Name:          r.Node,
 					Model:         "Proxmox VE Node",
 					Kind:          "proxmox_node",
+					ProductLine:   "server",
+					ConsoleURL:    strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
 					State:         state,
 					UptimeSec:     r.Uptime,
 					CPUPct:        r.CPU * 100.0,
 					MemPct:        memPct,
+					Capabilities:  []string{"vm_control"},
 				})
 			case "qemu", "lxc":
 				if int(r.Template) != 0 {
@@ -238,10 +241,13 @@ func (p *ProxmoxProvider) pollNodesFallback(ctx context.Context, client *http.Cl
 			Name:          n.Node,
 			Model:         "Proxmox VE Node",
 			Kind:          "proxmox_node",
+			ProductLine:   "server",
+			ConsoleURL:    strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
 			State:         state,
 			UptimeSec:     n.Uptime,
 			CPUPct:        n.CPU * 100.0,
 			MemPct:        memPct,
+			Capabilities:  []string{"vm_control"},
 		})
 
 		escNode := url.PathEscape(n.Node)

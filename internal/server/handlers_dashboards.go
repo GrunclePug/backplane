@@ -587,6 +587,37 @@ func (s *Server) resolveWidget(ctx context.Context, w store.DashboardWidget) vie
 	case "alerts_feed":
 		alerts, _ := s.store.ListAlerts(ctx, 10)
 		out.Alerts = alerts
+
+	case "wan_health":
+		out.WANs = s.ints.Live().ListWANs()
+
+	case "wifi_overview":
+		out.WLANs = s.ints.Live().ListWLANs()
+		out.Radios = s.ints.Live().ListAllRadios()
+		devNames := make(map[string]string)
+		for _, ld := range s.ints.Live().ListDevices(0) {
+			devNames[ld.ExternalID] = ld.Name
+		}
+		out.RadioDevNames = devNames
+
+	case "power_outlets":
+		if cfg.DeviceID > 0 {
+			if dev, err := s.store.GetDevice(ctx, cfg.DeviceID); err == nil && dev.IntegrationID != nil && dev.ExternalID != "" {
+				out.OutletDevName = dev.Name
+				out.Outlets = s.ints.Live().ListOutletsForDevice(*dev.IntegrationID, dev.ExternalID)
+			} else {
+				out.ErrorMsg = "Selected device not bound to a controllable power integration"
+			}
+		} else {
+			// Default to the first live device that exposes outlets (e.g. USP-PDU-Pro or USP-Plug).
+			for _, ld := range s.ints.Live().ListDevices(0) {
+				if outlets := s.ints.Live().ListOutletsForDevice(ld.IntegrationID, ld.ExternalID); len(outlets) > 0 {
+					out.OutletDevName = ld.Name
+					out.Outlets = outlets
+					break
+				}
+			}
+		}
 	}
 	return out
 }

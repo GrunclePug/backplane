@@ -134,11 +134,11 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 										if it.Kind == "unifi" {
 											<div class="grid grid-cols-2 gap-2 border-t border-line pt-2">
 												<div>
-													<label class="block text-[10px] text-mute mb-0.5">Classic local user (optional PoE watts)</label>
+													<label class="block text-[10px] text-mute mb-0.5">Local admin user (PoE W, SFP DOM, LLDP, outlets, WS push)</label>
 													<input type="text" name="local_username" value={ it.LocalUsername } placeholder="Optional local admin" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
 												</div>
 												<div>
-													<label class="block text-[10px] text-mute mb-0.5">Classic local password</label>
+													<label class="block text-[10px] text-mute mb-0.5">Local admin password</label>
 													<input type="password" name="local_password" placeholder="Leave blank to keep stored" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
 												</div>
 											</div>
@@ -212,7 +212,7 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 						<input type="password" name="api_key" placeholder="X-API-Key / token secret" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 					</div>
 					<details class="rounded border border-line bg-well/40 px-2.5 py-2">
-						<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Optional UniFi local enrichment (per-port PoE watts &amp; switch clients)</summary>
+						<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Optional UniFi local enrichment (PoE W, SFP DOM, LLDP, smart outlets, port/PoE toggles &amp; live WS push)</summary>
 						<div class="grid grid-cols-2 gap-2 mt-2">
 							<input type="text" name="local_username" placeholder="Local admin username" class="rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
 							<input type="password" name="local_password" placeholder="Local admin password" class="rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>

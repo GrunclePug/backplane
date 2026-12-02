@@ -531,15 +531,15 @@ func TestManagerLiveStoreAuditIntentAndDemoActions(t *testing.T) {
 	if err := mgr.SyncOne(ctx, it); err != nil {
 		t.Fatalf("sync demo: %v", err)
 	}
-	if len(live.ListDevices(it.ID)) != 5 {
-		t.Fatalf("expected 5 demo devices in LiveStore, got %d", len(live.ListDevices(it.ID)))
+	if len(live.ListDevices(it.ID)) != 8 {
+		t.Fatalf("expected 8 demo devices in LiveStore, got %d", len(live.ListDevices(it.ID)))
 	}
 
 	// MarkFailure retains devices marked Stale=true instead of blanking them out.
 	live.MarkFailure(it.ID, sites[0].ID, fmt.Errorf("simulated timeout"))
 	devs := live.ListDevices(it.ID)
-	if len(devs) != 5 || !devs[0].Stale {
-		t.Fatalf("expected 5 stale devices retained on MarkFailure, got %+v", devs)
+	if len(devs) != 8 || !devs[0].Stale {
+		t.Fatalf("expected 8 stale devices retained on MarkFailure, got %d", len(devs))
 	}
 
 	// ExecuteAction writes audit intent and updates to ok.
@@ -552,6 +552,287 @@ func TestManagerLiveStoreAuditIntentAndDemoActions(t *testing.T) {
 	entries, _ := st.ListAudit(ctx, 10)
 	if len(entries) == 0 || entries[0].Action != "vm_shutdown" || entries[0].Status != "ok" {
 		t.Fatalf("expected updated ok audit entry, got %+v", entries)
+	}
+}
+
+func TestUniFiClassicEnrichmentOutletsSFPLLDPAndActions(t *testing.T) {
+	var (
+		gotLocateCmd     string
+		gotPortPutBody   map[string]any
+		gotOutletPutBody map[string]any
+		gotOutletCycle   map[string]any
+		gotClientAction  string
+	)
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "TOKEN", Value: "test-session"})
+			w.Header().Set("X-Csrf-Token", "csrf-123")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"unique_id":"1"}`))
+
+		case r.URL.Path == "/proxy/network/integration/v1/sites":
+			_, _ = w.Write([]byte(`{"offset":0,"limit":200,"count":1,"totalCount":1,"data":[{"id":"11111111-1111-1111-1111-111111111111","internalReference":"default","name":"Default"}]}`))
+
+		case r.URL.Path == "/proxy/network/integration/v1/sites/11111111-1111-1111-1111-111111111111/devices":
+			_, _ = w.Write([]byte(`{"offset":0,"limit":200,"count":3,"totalCount":3,"data":[
+				{"id":"dev-sw","name":"sw-rack","model":"USWPM24P","macAddress":"aa:bb:cc:dd:ee:01","ipAddress":"192.0.2.2","state":"ONLINE","firmwareVersion":"7.1.26"},
+				{"id":"dev-ap","name":"ap-office","model":"U7PRO","macAddress":"aa:bb:cc:dd:ee:02","ipAddress":"192.0.2.21","state":"ONLINE","firmwareVersion":"7.0.66"},
+				{"id":"dev-plug","name":"plug-modem","model":"USPPLUG","macAddress":"aa:bb:cc:dd:ee:03","ipAddress":"192.0.2.29","state":"ONLINE","firmwareVersion":"2.2.2"}
+			]}`))
+
+		case r.URL.Path == "/proxy/network/integration/v1/sites/11111111-1111-1111-1111-111111111111/devices/dev-sw":
+			_, _ = w.Write([]byte(`{"id":"dev-sw","name":"sw-rack","model":"USWPM24P","macAddress":"aa:bb:cc:dd:ee:01","interfaces":{"ports":[
+				{"idx":1,"state":"UP","connector":"RJ45","speedMbps":2500,"maxSpeedMbps":2500,"poe":{"standard":"802.3at","enabled":true,"state":"UP"}},
+				{"idx":25,"state":"UP","connector":"SFPPLUS","speedMbps":10000,"maxSpeedMbps":10000}
+			]}}`))
+
+		case r.URL.Path == "/proxy/network/integration/v1/sites/11111111-1111-1111-1111-111111111111/devices/dev-ap":
+			_, _ = w.Write([]byte(`{"id":"dev-ap","name":"ap-office","model":"U7PRO","macAddress":"aa:bb:cc:dd:ee:02","interfaces":{"ports":[{"idx":1,"state":"UP","connector":"RJ45","speedMbps":2500,"maxSpeedMbps":2500}]}}`))
+
+		case r.URL.Path == "/proxy/network/integration/v1/sites/11111111-1111-1111-1111-111111111111/devices/dev-plug":
+			_, _ = w.Write([]byte(`{"id":"dev-plug","name":"plug-modem","model":"USPPLUG","macAddress":"aa:bb:cc:dd:ee:03","interfaces":{}}`))
+
+		case strings.HasSuffix(r.URL.Path, "/statistics/latest"):
+			_, _ = w.Write([]byte(`{"uptimeSec":86400,"cpuUtilizationPct":12.5,"memoryUtilizationPct":41.0}`))
+
+		case r.URL.Path == "/proxy/network/integration/v1/sites/11111111-1111-1111-1111-111111111111/clients":
+			_, _ = w.Write([]byte(`{"offset":0,"limit":200,"count":1,"totalCount":1,"data":[
+				{"id":"22222222-2222-2222-2222-222222222222","name":"laptop","type":"WIRELESS","macAddress":"aa:bb:cc:00:00:10","ipAddress":"192.0.2.110"}
+			]}`))
+
+		case r.URL.Path == "/proxy/network/integration/v1/sites/11111111-1111-1111-1111-111111111111/networks":
+			_, _ = w.Write([]byte(`{"offset":0,"limit":200,"count":1,"totalCount":1,"data":[{"id":"n1","name":"Core","enabled":true,"vlanId":10,"ipv4Configuration":{"hostIpAddress":"192.0.2.1","prefixLength":24}}]}`))
+
+		case r.URL.Path == "/proxy/network/integration/v1/sites/11111111-1111-1111-1111-111111111111/wans":
+			_, _ = w.Write([]byte(`{"offset":0,"limit":200,"count":1,"totalCount":1,"data":[{"id":"wan","name":"WAN 1"}]}`))
+
+		case r.URL.Path == "/proxy/network/integration/v1/sites/11111111-1111-1111-1111-111111111111/wifi/broadcasts":
+			_, _ = w.Write([]byte(`{"offset":0,"limit":200,"count":1,"totalCount":1,"data":[{"id":"w1","name":"LabWiFi","enabled":true,"securityConfiguration":{"type":"WPA3"},"broadcastingFrequenciesGHz":[5,6]}]}`))
+
+		case r.URL.Path == "/proxy/network/api/s/default/rest/networkconf":
+			_, _ = w.Write([]byte(`{"data":[{"_id":"net1","name":"Core","purpose":"corporate","vlan":10,"ip_subnet":"192.0.2.1/24","dhcpd_dns_1":"192.0.2.53"}]}`))
+
+		case r.URL.Path == "/proxy/network/api/s/default/stat/device" || strings.HasPrefix(r.URL.Path, "/proxy/network/api/s/default/stat/device/"):
+			_, _ = w.Write([]byte(`{"data":[
+				{
+					"_id":"mongo-sw","mac":"aa:bb:cc:dd:ee:01","model":"USWPM24P","type":"usw","locating":true,"general_temperature":44.5,"fan_level":30,"upgradable":true,
+					"port_overrides":[{"port_idx":1,"name":"AP Office","poe_mode":"auto","native_networkconf_id":"net1"}],
+					"port_table":[
+						{"port_idx":1,"name":"AP Office","enable":true,"full_duplex":true,"poe_enable":true,"poe_power":"11.40","poe_mode":"auto","native_networkconf_id":"net1"},
+						{"port_idx":25,"name":"Fiber Up","enable":true,"full_duplex":true,"sfp_found":true,"sfp_vendor":"FS.COM","sfp_part":"SFP-10GSR","sfp_temperature":"39.5","sfp_rxpower":"-3.15","sfp_txpower":"-2.20"}
+					],
+					"lldp_table":[{"local_port_idx":1,"chassis_id":"aa:bb:cc:dd:ee:02","port_id":"1","sys_name":"ap-office"}]
+				},
+				{
+					"_id":"mongo-ap","mac":"aa:bb:cc:dd:ee:02","model":"U7PRO","type":"uap",
+					"radio_table":[{"name":"wifi0","radio":"na","ht":80},{"name":"wifi1","radio":"6e","ht":160}],
+					"radio_table_stats":[{"name":"wifi0","radio":"na","channel":36,"tx_power":20,"cu_total":14,"num_sta":3},{"name":"wifi1","radio":"6e","channel":149,"tx_power":22,"cu_total":5,"num_sta":1}]
+				},
+				{
+					"_id":"mongo-plug","mac":"aa:bb:cc:dd:ee:03","model":"USPPLUG","type":"usp",
+					"outlet_overrides":[{"index":1,"name":"Cable Modem","relay_state":true}],
+					"outlet_table":[{"index":1,"name":"Cable Modem","relay_state":true,"cycle_enabled":true,"outlet_caps":3,"outlet_power":"14.2","outlet_current":"0.12","outlet_voltage":"120.5"}]
+				}
+			]}`))
+
+		case r.URL.Path == "/proxy/network/api/s/default/stat/sta":
+			_, _ = w.Write([]byte(`{"data":[{"mac":"aa:bb:cc:00:00:10","hostname":"laptop","ip":"192.0.2.110","ap_mac":"aa:bb:cc:dd:ee:02","essid":"LabWiFi","signal":-54,"channel":149,"radio":"6e","uptime":7200,"is_wired":false}]}`))
+
+		case r.URL.Path == "/proxy/network/api/s/default/stat/health":
+			_, _ = w.Write([]byte(`{"data":[{"subsystem":"wan","status":"ok","wan_ip":"203.0.113.10","isp_name":"Fiber ISP","latency":"5.4","tx_bytes-r":1000000,"rx_bytes-r":5000000,"gateways":["203.0.113.1"]}]}`))
+
+		case r.Method == http.MethodPost && r.URL.Path == "/proxy/network/api/s/default/cmd/devmgr":
+			var m map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&m)
+			switch m["cmd"] {
+			case "set-locate", "unset-locate":
+				gotLocateCmd = fmt.Sprint(m["cmd"])
+			case "power-cycle":
+				gotOutletCycle = m
+			}
+			_, _ = w.Write([]byte(`{"meta":{"rc":"ok"}}`))
+
+		case r.Method == http.MethodPut && r.URL.Path == "/proxy/network/api/s/default/rest/device/mongo-sw":
+			_ = json.NewDecoder(r.Body).Decode(&gotPortPutBody)
+			_, _ = w.Write([]byte(`{"meta":{"rc":"ok"}}`))
+
+		case r.Method == http.MethodPut && r.URL.Path == "/proxy/network/api/s/default/rest/device/mongo-plug":
+			_ = json.NewDecoder(r.Body).Decode(&gotOutletPutBody)
+			_, _ = w.Write([]byte(`{"meta":{"rc":"ok"}}`))
+
+		case r.Method == http.MethodPost && r.URL.Path == "/proxy/network/integration/v1/sites/11111111-1111-1111-1111-111111111111/clients/22222222-2222-2222-2222-222222222222/actions":
+			var m map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&m)
+			gotClientAction = m["action"]
+			_, _ = w.Write([]byte(`{}`))
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := store.Integration{
+		ID:            10,
+		SiteID:        1,
+		Kind:          "unifi",
+		BaseURL:       srv.URL,
+		APIKey:        "test-key",
+		LocalUsername: "localadmin",
+		LocalPassword: "localpassword",
+		InsecureTLS:   true,
+	}
+	u := &UniFiProvider{}
+	snap, err := u.Poll(context.Background(), srv.Client(), cfg, nil)
+	if err != nil {
+		t.Fatalf("unifi poll failed: %v", err)
+	}
+	if len(snap.Devices) != 3 {
+		t.Fatalf("expected 3 devices, got %d", len(snap.Devices))
+	}
+	// Verify SFP DOM, PoE watts, LLDP link, AP radios, USP-Plug outlet, WAN health, Networks, and wireless client.
+	sawSFP, sawPoE := false, false
+	for _, p := range snap.Ports {
+		if p.DeviceExternalID == "dev-sw" && p.PortIdx == 25 && p.SFPPresent && p.SFPVendor == "FS.COM" && p.SFPRxDBm == -3.15 {
+			sawSFP = true
+		}
+		if p.DeviceExternalID == "dev-sw" && p.PortIdx == 1 && p.PoEWattsKnown && p.PoEPowerW == 11.4 && p.NativeNetwork == "Core" && p.CanTogglePoE && p.CanToggleAdmin {
+			sawPoE = true
+		}
+	}
+	if !sawSFP || !sawPoE {
+		t.Fatalf("missing classic port enrichment: sawSFP=%v sawPoE=%v", sawSFP, sawPoE)
+	}
+	if len(snap.Links) != 1 || snap.Links[0].Source != "lldp" {
+		t.Fatalf("expected 1 LLDP discovered link, got %+v", snap.Links)
+	}
+	if len(snap.Radios) != 2 || snap.Radios[0].UtilizationPct != 14 {
+		t.Fatalf("expected 2 enriched AP radios, got %+v", snap.Radios)
+	}
+	if len(snap.Outlets) != 1 || snap.Outlets[0].DeviceExternalID != "dev-plug" || snap.Outlets[0].PowerW != 14.2 {
+		t.Fatalf("expected 1 USP-Plug metered outlet, got %+v", snap.Outlets)
+	}
+	if len(snap.WANs) != 1 || snap.WANs[0].ISP != "Fiber ISP" || snap.WANs[0].LatencyMS != 5.4 {
+		t.Fatalf("expected enriched WAN health, got %+v", snap.WANs)
+	}
+	if len(snap.Networks) != 1 || snap.Networks[0].CIDR != "192.0.2.0/24" || snap.Networks[0].VLANID != 10 {
+		t.Fatalf("expected 1 synced controller network, got %+v", snap.Networks)
+	}
+	if len(snap.Clients) != 1 || snap.Clients[0].SSID != "LabWiFi" || snap.Clients[0].SignalDBm != -54 {
+		t.Fatalf("expected enriched wireless client, got %+v", snap.Clients)
+	}
+
+	// Test operational actions: locate, toggle PoE (preserving existing port_overrides!), outlet cycle & toggle, client reconnect.
+	if _, err := u.ExecuteAction(context.Background(), srv.Client(), cfg, ActionRequest{
+		Action: "locate_device", ExternalID: "dev-sw", MAC: "aa:bb:cc:dd:ee:01", Enable: false,
+	}); err != nil || gotLocateCmd != "unset-locate" {
+		t.Fatalf("locate_device failed: cmd=%q err=%v", gotLocateCmd, err)
+	}
+	if _, err := u.ExecuteAction(context.Background(), srv.Client(), cfg, ActionRequest{
+		Action: "toggle_poe_port", ExternalID: "dev-sw", MAC: "aa:bb:cc:dd:ee:01", PortIdx: 1, Enable: false,
+	}); err != nil {
+		t.Fatalf("toggle_poe_port failed: %v", err)
+	}
+	ovs, _ := gotPortPutBody["port_overrides"].([]any)
+	if len(ovs) != 1 || ovs[0].(map[string]any)["poe_mode"] != "off" || ovs[0].(map[string]any)["native_networkconf_id"] != "net1" {
+		t.Fatalf("port_overrides did not preserve existing fields: %+v", gotPortPutBody)
+	}
+	if _, err := u.ExecuteAction(context.Background(), srv.Client(), cfg, ActionRequest{
+		Action: "power_cycle_outlet", ExternalID: "dev-plug", MAC: "aa:bb:cc:dd:ee:03", OutletIdx: 1,
+	}); err != nil || gotOutletCycle["cmd"] != "power-cycle" {
+		t.Fatalf("power_cycle_outlet failed: payload=%+v err=%v", gotOutletCycle, err)
+	}
+	if _, err := u.ExecuteAction(context.Background(), srv.Client(), cfg, ActionRequest{
+		Action: "toggle_outlet", ExternalID: "dev-plug", MAC: "aa:bb:cc:dd:ee:03", OutletIdx: 1, Enable: false,
+	}); err != nil {
+		t.Fatalf("toggle_outlet failed: %v", err)
+	}
+	oovs, _ := gotOutletPutBody["outlet_overrides"].([]any)
+	if len(oovs) != 1 || oovs[0].(map[string]any)["relay_state"] != false {
+		t.Fatalf("unexpected outlet_overrides PUT: %+v", gotOutletPutBody)
+	}
+	if _, err := u.ExecuteAction(context.Background(), srv.Client(), cfg, ActionRequest{
+		Action: "reconnect_client", ClientID: "22222222-2222-2222-2222-222222222222", MAC: "aa:bb:cc:00:00:10",
+	}); err != nil || gotClientAction != "RECONNECT" {
+		t.Fatalf("reconnect_client failed: action=%q err=%v", gotClientAction, err)
+	}
+}
+
+func TestUniFiWatchEventsWebSocket(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/proxy/network/integration/v1/sites":
+			_, _ = w.Write([]byte(`{"offset":0,"limit":200,"count":1,"totalCount":1,"data":[{"id":"11111111-1111-1111-1111-111111111111","internalReference":"default","name":"Default"}]}`))
+		case "/api/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "TOKEN", Value: "ws-cookie"})
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		case "/proxy/network/wss/s/default/events":
+			if !strings.Contains(r.Header.Get("Cookie"), "TOKEN=ws-cookie") {
+				http.Error(w, "missing cookie", http.StatusUnauthorized)
+				return
+			}
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				http.Error(w, "no hijack", http.StatusInternalServerError)
+				return
+			}
+			conn, rw, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + wsGUID))
+			accept := base64.StdEncoding.EncodeToString(sum[:])
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+			_ = rw.Flush()
+			// Push a device:sync event frame then hold open until client disconnects.
+			_ = writeServerWSFrame(rw.Writer, true, wsOpText, []byte(`{"meta":{"message":"device:sync"},"data":[]}`))
+			_ = rw.Flush()
+			buf := make([]byte, 64)
+			_, _ = conn.Read(buf)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	notified := make(chan struct{}, 2)
+	done := make(chan struct{})
+	u := &UniFiProvider{}
+	cfg := store.Integration{
+		BaseURL:       srv.URL,
+		APIKey:        "test-key",
+		LocalUsername: "admin",
+		LocalPassword: "password",
+		InsecureTLS:   true,
+	}
+	go func() {
+		defer close(done)
+		u.WatchEvents(ctx, srv.Client(), cfg, func() {
+			select {
+			case notified <- struct{}{}:
+			default:
+			}
+		})
+	}()
+
+	select {
+	case <-notified:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for UniFi WebSocket event notification")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("WatchEvents did not exit promptly after context cancel")
 	}
 }
 
