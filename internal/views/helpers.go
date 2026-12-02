@@ -30,18 +30,50 @@ type RackRow struct {
 	Span        int
 	Device      *store.Device
 	IsEmpty     bool
+	RearMirror  bool // true when rendering the rear face of a front-mounted unit that exposes rear ports
 	LabelTop    int
 	LabelBottom int
 }
 
+func deviceVisibleOnRear(d store.Device, childrenByParent map[int64][]store.Device, portsByDev map[int64][]store.DevicePort) bool {
+	if d.Category == "patch_panel" {
+		return true
+	}
+	for _, p := range portsByDev[d.ID] {
+		if p.HasFace("rear") {
+			return true
+		}
+	}
+	for _, ch := range childrenByParent[d.ID] {
+		for _, p := range portsByDev[ch.ID] {
+			if p.HasFace("rear") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // BuildRackRows constructs the ordered slice of vertical slots for a rack face.
-func BuildRackRows(rack store.Rack, devices []store.Device, face string) []RackRow {
+// In Rear view, front-mounted devices that expose rear-facing ports (patch panels, servers/NASes
+// with rear NICs, and shelves/monitors hosting rear-ported gear like modems or SBCs) automatically
+// appear at their U slot unless another explicit rear-rail unit occupies that space.
+func BuildRackRows(rack store.Rack, devices []store.Device, face string, portsByDev map[int64][]store.DevicePort) []RackRow {
 	if face != "rear" {
 		face = "front"
 	}
 	devAt := make(map[int]*store.Device)
+	mirrorAt := make(map[int]bool)
 	covered := make(map[int]bool)
 
+	childrenByParent := make(map[int64][]store.Device)
+	for _, d := range devices {
+		if d.IsHosted() {
+			childrenByParent[*d.ParentDeviceID] = append(childrenByParent[*d.ParentDeviceID], d)
+		}
+	}
+
+	// Pass 1: devices explicitly mounted on this rail (or full-depth).
 	for i := range devices {
 		d := &devices[i]
 		if d.IsHosted() {
@@ -57,6 +89,36 @@ func BuildRackRows(rack store.Rack, devices []store.Device, face string) []RackR
 		}
 	}
 
+	// Pass 2: in Rear elevation, expose the back side of front-mounted devices that have rear ports
+	// (or patch panels, or shelves/monitors carrying rear-ported children) when the rear rail is open.
+	if face == "rear" {
+		for i := range devices {
+			d := &devices[i]
+			if d.IsHosted() || d.Face == "full" || d.Face == "rear" {
+				continue
+			}
+			if !deviceVisibleOnRear(*d, childrenByParent, portsByDev) {
+				continue
+			}
+			topU := d.UPosition + d.UHeight - 1
+			blocked := false
+			for u := d.UPosition; u <= topU; u++ {
+				if covered[u] {
+					blocked = true
+					break
+				}
+			}
+			if blocked {
+				continue
+			}
+			devAt[topU] = d
+			mirrorAt[topU] = true
+			for u := d.UPosition; u <= topU; u++ {
+				covered[u] = true
+			}
+		}
+	}
+
 	var rows []RackRow
 	for u := rack.UHeight; u >= 1; u-- {
 		if d, ok := devAt[u]; ok {
@@ -65,6 +127,7 @@ func BuildRackRows(rack store.Rack, devices []store.Device, face string) []RackR
 				UEnd:        u,
 				Span:        d.UHeight,
 				Device:      d,
+				RearMirror:  mirrorAt[u],
 				LabelTop:    displayU(rack, u),
 				LabelBottom: displayU(rack, d.UPosition),
 			})
@@ -85,6 +148,80 @@ func BuildRackRows(rack store.Rack, devices []store.Device, face string) []RackR
 		})
 	}
 	return rows
+}
+
+// PortsForFace returns the subset of ports accessible from elevation face ("front" or "rear").
+func PortsForFace(ports []store.DevicePort, face string) []store.DevicePort {
+	if face != "rear" {
+		face = "front"
+	}
+	var out []store.DevicePort
+	for _, p := range ports {
+		if p.HasFace(face) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// PatchPanelRows splits patch panel ports into horizontal rows of up to 24 keystones
+// (1x24 for 24-port panels, 2x24 for 48-port panels).
+func PatchPanelRows(ports []store.DevicePort) [][]store.DevicePort {
+	if len(ports) == 0 {
+		return nil
+	}
+	const perRow = 24
+	var rows [][]store.DevicePort
+	for i := 0; i < len(ports); i += perRow {
+		end := min(len(ports), i+perRow)
+		rows = append(rows, ports[i:end])
+	}
+	return rows
+}
+
+// PatchPanelBays groups a single patch panel row into authentic 6-port keystone bays (4x6 = 24)
+// or 4-port bays when appropriate.
+func PatchPanelBays(row []store.DevicePort) [][]store.DevicePort {
+	n := len(row)
+	if n == 0 {
+		return nil
+	}
+	baySize := n
+	switch {
+	case n >= 12 && n%6 == 0:
+		baySize = 6
+	case n >= 8 && n%4 == 0:
+		baySize = 4
+	}
+	var bays [][]store.DevicePort
+	for i := 0; i < n; i += baySize {
+		end := min(n, i+baySize)
+		bays = append(bays, row[i:end])
+	}
+	return bays
+}
+
+// PortSideKey builds the canonical occupancy map key for a (portID, side) endpoint.
+func PortSideKey(portID int64, side string) string {
+	if side != "rear" {
+		side = "front"
+	}
+	return fmt.Sprintf("%d:%s", portID, side)
+}
+
+// PortFaceCounts summarizes how many ports on a device face front, rear, or both.
+func PortFaceCounts(ports []store.DevicePort) (front, rear, both int) {
+	for _, p := range ports {
+		switch p.Face {
+		case "rear":
+			rear++
+		case "both":
+			both++
+		default:
+			front++
+		}
+	}
+	return front, rear, both
 }
 
 func displayU(rack store.Rack, physicalU int) int {
@@ -169,18 +306,21 @@ type DeviceInspectorData struct {
 	Integrations      []store.Integration
 	LiveDevices       []store.LiveDevice
 	Integration       *store.Integration
+	ViewFace          string
 	WarmingUp         bool
 	ActionResult      string
 	ActionError       string
 }
 
-// PortInspectorData holds details for a clicked port (live client, SFP DOM, PoE & admin controls, cable).
+// PortInspectorData holds details for a clicked port (live client, SFP DOM, PoE & admin controls, cables).
 type PortInspectorData struct {
 	Rack           store.Rack
 	Device         store.Device
 	Port           store.DevicePort
 	LivePort       *store.LivePort
-	Cable          *store.Cable
+	FrontCable     *store.Cable
+	RearCable      *store.Cable
+	ViewFace       string
 	CanPowerCycle  bool
 	CanTogglePoE   bool
 	CanToggleAdmin bool
@@ -188,12 +328,12 @@ type PortInspectorData struct {
 
 // CableInspectorData holds details for editing or removing a clicked patch cable.
 type CableInspectorData struct {
-	Rack          store.Rack
-	Cable         store.Cable
-	Devices       []store.Device
-	PortsByDev    map[int64][]store.DevicePort
-	OccupiedPorts map[int64]int64 // portID -> cableID
-	ViewFace      string
+	Rack              store.Rack
+	Cable             store.Cable
+	Devices           []store.Device
+	PortsByDev        map[int64][]store.DevicePort
+	OccupiedPortSides map[string]int64 // "portID:side" -> cableID
+	ViewFace          string
 }
 
 // MountedDeviceRef describes where a discovered live device is already mounted.
@@ -263,7 +403,9 @@ type ClientsViewData struct {
 type CableOverlayItem struct {
 	ID        int64  `json:"id"`
 	PortAID   int64  `json:"port_a_id"`
+	PortASide string `json:"port_a_side"`
 	PortBID   int64  `json:"port_b_id"`
+	PortBSide string `json:"port_b_side"`
 	DeviceA   string `json:"device_a"`
 	PortA     string `json:"port_a"`
 	DeviceB   string `json:"device_b"`
@@ -277,10 +419,20 @@ type CableOverlayItem struct {
 func CablesJSON(cables []store.Cable) string {
 	items := make([]CableOverlayItem, 0, len(cables))
 	for _, c := range cables {
+		sideA := c.PortASide
+		if sideA != "rear" {
+			sideA = "front"
+		}
+		sideB := c.PortBSide
+		if sideB != "rear" {
+			sideB = "front"
+		}
 		items = append(items, CableOverlayItem{
 			ID:        c.ID,
 			PortAID:   c.PortAID,
+			PortASide: sideA,
 			PortBID:   c.PortBID,
+			PortBSide: sideB,
 			DeviceA:   c.DeviceAName,
 			PortA:     c.PortAName,
 			DeviceB:   c.DeviceBName,

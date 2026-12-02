@@ -43,6 +43,7 @@ func makePatchPanelPorts(count int) []TemplatePort {
 			Idx:  i,
 			Name: fmt.Sprintf("K%02d", i),
 			Kind: "keystone",
+			Face: "both",
 		})
 	}
 	return ports

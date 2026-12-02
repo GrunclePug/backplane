@@ -65,7 +65,8 @@ type Rack struct {
 type TemplatePort struct {
 	Idx  int    `json:"idx"`
 	Name string `json:"name"`
-	Kind string `json:"kind"` // rj45, sfp, sfp_plus, sfp28, qsfp, power, console, keystone
+	Kind string `json:"kind"`           // rj45, sfp, sfp_plus, sfp28, qsfp, power, console, keystone
+	Face string `json:"face,omitempty"` // front, rear, both
 	PoE  bool   `json:"poe,omitempty"`
 }
 
@@ -131,9 +132,22 @@ type DevicePort struct {
 	PortIdx    int
 	Name       string
 	Kind       string
+	Face       string // front, rear, both
 	PoECapable bool
 	VLANTag    string
 	Notes      string
+}
+
+// HasFace reports whether p is accessible from elevation face ("front" or "rear").
+func (p DevicePort) HasFace(face string) bool {
+	if face != "rear" {
+		face = "front"
+	}
+	f := p.Face
+	if f == "" {
+		f = "front"
+	}
+	return f == "both" || f == face
 }
 
 // Cable connects two DevicePorts within a rack.
@@ -141,7 +155,9 @@ type Cable struct {
 	ID          int64
 	RackID      int64
 	PortAID     int64
+	PortASide   string // front, rear
 	PortBID     int64
+	PortBSide   string // front, rear
 	DeviceAID   int64
 	DeviceAName string
 	PortAName   string

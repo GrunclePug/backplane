@@ -752,3 +752,110 @@ func TestUpdateCableAndPortOccupancy(t *testing.T) {
 		t.Fatal("expected error connecting port to itself")
 	}
 }
+
+func TestPatchPanelFrontAndRearAndPortSides(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	sites, _ := st.ListSites(ctx)
+	rk, err := st.CreateRack(ctx, Rack{
+		SiteID: sites[0].ID, Name: "Split Cable Rack", Location: "Lab", UHeight: 24, DepthMM: 900,
+	})
+	if err != nil {
+		t.Fatalf("create rack: %v", err)
+	}
+
+	// Mount a 24-port patch panel, front switch, server, and shelf hosting a modem.
+	pp, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, Name: "pp-24", Category: "patch_panel", FaceStyle: "patch_panel",
+		UPosition: 24, UHeight: 1, Face: "front",
+	}, makePatchPanelPorts(24))
+	if err != nil {
+		t.Fatalf("create patch panel: %v", err)
+	}
+	sw, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, Name: "sw-front", Category: "switch", FaceStyle: "unifi_silver",
+		UPosition: 23, UHeight: 1, Face: "front",
+	}, makeSwitchPorts(8, false, 0, ""))
+	if err != nil {
+		t.Fatalf("create switch: %v", err)
+	}
+	srv, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, Name: "srv-rear", Category: "server", FaceStyle: "server_dark",
+		UPosition: 20, UHeight: 1, Face: "front",
+	}, makeServerPorts(2, 0, false))
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+	shelf, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, Name: "modem-shelf", Category: "shelf", FaceStyle: "shelf",
+		UPosition: 18, UHeight: 1, Face: "front",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create shelf: %v", err)
+	}
+	modem, err := st.CreateDevice(ctx, Device{
+		RackID: rk.ID, ParentDeviceID: &shelf.ID, Name: "isp-modem", Category: "gateway", FaceStyle: "server_dark",
+	}, []TemplatePort{{Idx: 1, Name: "WAN", Kind: "rj45"}, {Idx: 2, Name: "LAN", Kind: "rj45"}})
+	if err != nil {
+		t.Fatalf("create modem: %v", err)
+	}
+
+	// Patch panel ports default to face="both".
+	ppPorts, _ := st.ListDevicePorts(ctx, pp.ID)
+	if len(ppPorts) != 24 || ppPorts[0].Face != "both" || ppPorts[23].Face != "both" {
+		t.Fatalf("expected 24 both-sided patch panel ports, got len=%d face0=%q", len(ppPorts), ppPorts[0].Face)
+	}
+
+	// Move server ports (bulk) and modem LAN port (single) to the rear!
+	if err := st.SetAllDevicePortsFace(ctx, rk.ID, srv.ID, "rear"); err != nil {
+		t.Fatalf("move server ports to rear: %v", err)
+	}
+	srvPorts, _ := st.ListDevicePorts(ctx, srv.ID)
+	if srvPorts[0].Face != "rear" || srvPorts[1].Face != "rear" {
+		t.Fatalf("expected all server ports on rear, got %q %q", srvPorts[0].Face, srvPorts[1].Face)
+	}
+	modemPorts, _ := st.ListDevicePorts(ctx, modem.ID)
+	if err := st.UpdateDevicePortFace(ctx, rk.ID, modem.ID, modemPorts[1].ID, "rear"); err != nil {
+		t.Fatalf("move modem LAN port to rear: %v", err)
+	}
+
+	// Patch Switch Port 1 (front) <-> Patch Panel K01 (front) AND Patch Panel K01 (rear) <-> Server NIC 1 (rear)!
+	swPorts, _ := st.ListDevicePorts(ctx, sw.ID)
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: swPorts[0].ID, PortASide: "front", PortBID: ppPorts[0].ID, PortBSide: "front",
+		CableType: "cat6", Color: "#2f7cf6", Label: "Front Switch -> K01",
+	}); err != nil {
+		t.Fatalf("create front patch cable: %v", err)
+	}
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: ppPorts[0].ID, PortASide: "rear", PortBID: srvPorts[0].ID, PortBSide: "rear",
+		CableType: "cat6", Color: "#f59e0b", Label: "Rear K01 -> Server",
+	}); err != nil {
+		t.Fatalf("create rear patch cable on same keystone: %v", err)
+	}
+	// Patch Panel K02 (rear) <-> Hosted Modem LAN (rear)!
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: ppPorts[1].ID, PortASide: "rear", PortBID: modemPorts[1].ID, PortBSide: "rear",
+		CableType: "cat6", Color: "#14b8a6", Label: "Rear K02 -> Modem",
+	}); err != nil {
+		t.Fatalf("create rear patch cable to hosted modem: %v", err)
+	}
+
+	// Second cable on K01 Front or K01 Rear must be rejected with ErrPortOccupied!
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: swPorts[1].ID, PortASide: "front", PortBID: ppPorts[0].ID, PortBSide: "front",
+	}); !errors.Is(err, ErrPortOccupied) {
+		t.Fatalf("expected ErrPortOccupied on K01 front, got %v", err)
+	}
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: srvPorts[1].ID, PortASide: "rear", PortBID: ppPorts[0].ID, PortBSide: "rear",
+	}); !errors.Is(err, ErrPortOccupied) {
+		t.Fatalf("expected ErrPortOccupied on K01 rear, got %v", err)
+	}
+
+	// Downgrading K01 from both -> front while BOTH sides are cabled must fail safely.
+	if err := st.UpdateDevicePortFace(ctx, rk.ID, pp.ID, ppPorts[0].ID, "front"); err == nil {
+		t.Fatal("expected error switching dual-cabled keystone to single-sided")
+	}
+}

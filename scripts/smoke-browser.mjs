@@ -385,6 +385,16 @@ async function main() {
     );
     console.log("PASS: Clicking SVG cable opened Cable Inspector side menu (edit & remove)");
 
+    // 4c. Verify Split view renders 1x24 patch panel on BOTH Front & Rear elevations!
+    await navigate("/racks/1?face=split");
+    await waitForCondition(
+      cdp,
+      `document.querySelectorAll('[data-rack-canvas][data-face="front"] .patch-panel-row').length === 1 && document.querySelectorAll('[data-rack-canvas][data-face="rear"] .patch-panel-row').length === 1`,
+      "1x24 patch panel rendered on both front and rear canvases in split view"
+    );
+    await navigate("/racks/1");
+    console.log("PASS: Split view rendered 1x24 patch panel on both Front and Rear elevations");
+
     // 5. Test single Confirm Modal on HTMX PoE power-cycle form (verifying P01 double-modal fix!)
     await waitForCondition(cdp, `!document.querySelector(".htmx-settling")`, "HTMX swap settled");
     await cdp.eval(`(() => {

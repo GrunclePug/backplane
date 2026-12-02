@@ -179,6 +179,46 @@ body {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
+.face-patch_panel-rear {
+  background: linear-gradient(180deg, #171b24 0%, #0d1016 100%);
+  color: #cfd7e3;
+  border-color: #364152;
+  box-shadow:
+    inset 0 1px 0 rgba(148, 163, 184, 0.1),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.55);
+}
+
+.patch-panel-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+}
+
+.patch-panel-bay {
+  flex: 1 1 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--bay-cols, 6), minmax(0, 1fr));
+  gap: 2px;
+  background: rgba(7, 9, 13, 0.92);
+  border: 1px solid #2b3342;
+  border-radius: 2px;
+  padding: 2px;
+}
+
+.patch-panel-bay .port-jack {
+  width: 100%;
+  min-width: 0;
+  height: 16px;
+  font-size: 7.5px;
+}
+
+.patch-panel-compact .patch-panel-bay .port-jack {
+  height: 12px;
+  font-size: 6.5px;
+}
+
 .face-pdu {
   background: linear-gradient(180deg, #241b1f 0%, #171114 100%);
   color: #f3e6ec;

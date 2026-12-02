@@ -152,6 +152,7 @@ type BackupPort struct {
 	PortIdx    int    `json:"port_idx"`
 	Name       string `json:"name"`
 	Kind       string `json:"kind"`
+	Face       string `json:"face,omitempty"`
 	PoECapable bool   `json:"poe_capable,omitempty"`
 	VLANTag    string `json:"vlan_tag,omitempty"`
 	Notes      string `json:"notes,omitempty"`
@@ -161,8 +162,10 @@ type BackupPort struct {
 type BackupCable struct {
 	DeviceARef string  `json:"device_a_ref"`
 	PortAIdx   int     `json:"port_a_idx"`
+	PortASide  string  `json:"port_a_side,omitempty"`
 	DeviceBRef string  `json:"device_b_ref"`
 	PortBIdx   int     `json:"port_b_idx"`
+	PortBSide  string  `json:"port_b_side,omitempty"`
 	CableType  string  `json:"cable_type"`
 	Color      string  `json:"color"`
 	LengthM    float64 `json:"length_m"`
@@ -704,7 +707,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 
 		for _, dm := range devsMeta {
 			pRows, err := tx.QueryContext(ctx,
-				`SELECT id, port_idx, name, kind, poe_capable, vlan_tag, notes
+				`SELECT id, port_idx, name, kind, face, poe_capable, vlan_tag, notes
 				 FROM device_ports WHERE device_id = ? ORDER BY port_idx`,
 				dm.id,
 			)
@@ -716,10 +719,11 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 				var pid int64
 				var poe int
 				var bp BackupPort
-				if err := pRows.Scan(&pid, &bp.PortIdx, &bp.Name, &bp.Kind, &poe, &bp.VLANTag, &bp.Notes); err != nil {
+				if err := pRows.Scan(&pid, &bp.PortIdx, &bp.Name, &bp.Kind, &bp.Face, &poe, &bp.VLANTag, &bp.Notes); err != nil {
 					_ = pRows.Close()
 					return ConfigBundle{}, err
 				}
+				bp.Face = normalizePortFace(bp.Face)
 				bp.PoECapable = poe != 0
 				portByID[pid] = portLookup{DevRef: devRef, PortIdx: bp.PortIdx}
 				bundle.Racks[rm.idx].Devices[dm.idx].Ports = append(bundle.Racks[rm.idx].Devices[dm.idx].Ports, bp)
@@ -732,7 +736,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 		}
 
 		cRows, err := tx.QueryContext(ctx,
-			`SELECT port_a_id, port_b_id, cable_type, color, length_m, label, notes
+			`SELECT port_a_id, port_a_side, port_b_id, port_b_side, cable_type, color, length_m, label, notes
 			 FROM cables WHERE rack_id = ? ORDER BY id`,
 			rm.id,
 		)
@@ -742,7 +746,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 		for cRows.Next() {
 			var paID, pbID int64
 			var bc BackupCable
-			if err := cRows.Scan(&paID, &pbID, &bc.CableType, &bc.Color, &bc.LengthM, &bc.Label, &bc.Notes); err != nil {
+			if err := cRows.Scan(&paID, &bc.PortASide, &pbID, &bc.PortBSide, &bc.CableType, &bc.Color, &bc.LengthM, &bc.Label, &bc.Notes); err != nil {
 				_ = cRows.Close()
 				return ConfigBundle{}, err
 			}
@@ -1068,11 +1072,19 @@ func ValidateConfigBundle(b ConfigBundle) error {
 			if !okB || !portsB[c.PortBIdx] {
 				return fmt.Errorf("racks[%d].cables[%d]: unknown endpoint B %s:%d", ri, ci, c.DeviceBRef, c.PortBIdx)
 			}
-			keyA := fmt.Sprintf("%s#%d", c.DeviceARef, c.PortAIdx)
-			keyB := fmt.Sprintf("%s#%d", c.DeviceBRef, c.PortBIdx)
-			if keyA == keyB {
+			if c.DeviceARef == c.DeviceBRef && c.PortAIdx == c.PortBIdx {
 				return fmt.Errorf("racks[%d].cables[%d]: cannot connect port to itself", ri, ci)
 			}
+			sideA := "front"
+			if strings.EqualFold(strings.TrimSpace(c.PortASide), "rear") {
+				sideA = "rear"
+			}
+			sideB := "front"
+			if strings.EqualFold(strings.TrimSpace(c.PortBSide), "rear") {
+				sideB = "rear"
+			}
+			keyA := fmt.Sprintf("%s#%d#%s", c.DeviceARef, c.PortAIdx, sideA)
+			keyB := fmt.Sprintf("%s#%d#%s", c.DeviceBRef, c.PortBIdx, sideB)
 			if usedPorts[keyA] || usedPorts[keyB] {
 				return fmt.Errorf("racks[%d].cables[%d]: port already has a cable attached", ri, ci)
 			}
@@ -1472,10 +1484,14 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 				if pName == "" {
 					pName = fmt.Sprintf("Port %d", bp.PortIdx)
 				}
+				pFace := normalizePortFace(bp.Face)
+				if bp.Face == "" && bd.Category == "patch_panel" {
+					pFace = "both"
+				}
 				pRes, err := tx.ExecContext(ctx,
-					`INSERT INTO device_ports (device_id, port_idx, name, kind, poe_capable, vlan_tag, notes)
-					 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-					devID, bp.PortIdx, pName, pKind, boolToInt(bp.PoECapable), bp.VLANTag, bp.Notes,
+					`INSERT INTO device_ports (device_id, port_idx, name, kind, face, poe_capable, vlan_tag, notes)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+					devID, bp.PortIdx, pName, pKind, pFace, boolToInt(bp.PoECapable), bp.VLANTag, bp.Notes,
 				)
 				if err != nil {
 					return ImportSummary{}, fmt.Errorf("insert port %s:%d: %w", bd.Name, bp.PortIdx, err)
@@ -1492,6 +1508,14 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 			if paID == 0 || pbID == 0 {
 				continue
 			}
+			sideA := "front"
+			if strings.EqualFold(strings.TrimSpace(bc.PortASide), "rear") {
+				sideA = "rear"
+			}
+			sideB := "front"
+			if strings.EqualFold(strings.TrimSpace(bc.PortBSide), "rear") {
+				sideB = "rear"
+			}
 			cType := strings.TrimSpace(bc.CableType)
 			if cType == "" {
 				cType = "cat6"
@@ -1502,9 +1526,9 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 				lengthM = 0.5
 			}
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO cables (rack_id, port_a_id, port_b_id, cable_type, color, length_m, label, notes)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				rackID, paID, pbID, cType, color, lengthM, bc.Label, bc.Notes,
+				`INSERT INTO cables (rack_id, port_a_id, port_a_side, port_b_id, port_b_side, cable_type, color, length_m, label, notes)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				rackID, paID, sideA, pbID, sideB, cType, color, lengthM, bc.Label, bc.Notes,
 			); err != nil {
 				return ImportSummary{}, fmt.Errorf("insert cable: %w", err)
 			}

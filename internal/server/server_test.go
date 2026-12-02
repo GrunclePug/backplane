@@ -961,4 +961,99 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	if _, err := st.GetCableInRack(ctx, cRack.ID, cID1); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected cable 1 deleted, got err=%v", err)
 	}
+
+	// 12. Patch panels (1x24 and 2x24, front & back passthrough) + moving server/modem ports to Rear.
+	ppRack, err := st.CreateRack(ctx, store.Rack{
+		SiteID: sites[0].ID, Name: "Patch Panel Rack", Location: "Lab", UHeight: 24, DepthMM: 900,
+	})
+	if err != nil {
+		t.Fatalf("create pp rack: %v", err)
+	}
+	ppRackID := strconv.FormatInt(ppRack.ID, 10)
+	pp24Ports := make([]store.TemplatePort, 24)
+	for i := range 24 {
+		pp24Ports[i] = store.TemplatePort{Idx: i + 1, Name: "K" + strconv.Itoa(i+1), Kind: "keystone", Face: "both"}
+	}
+	pp48Ports := make([]store.TemplatePort, 48)
+	for i := range 48 {
+		pp48Ports[i] = store.TemplatePort{Idx: i + 1, Name: "K" + strconv.Itoa(i+1), Kind: "keystone", Face: "both"}
+	}
+	pp24, err := st.CreateDevice(ctx, store.Device{
+		RackID: ppRack.ID, Name: "PP-24", Category: "patch_panel", FaceStyle: "patch_panel",
+		UPosition: 24, UHeight: 1, Face: "front",
+	}, pp24Ports)
+	if err != nil {
+		t.Fatalf("create pp24: %v", err)
+	}
+	if _, err := st.CreateDevice(ctx, store.Device{
+		RackID: ppRack.ID, Name: "PP-48", Category: "patch_panel", FaceStyle: "patch_panel",
+		UPosition: 22, UHeight: 2, Face: "front",
+	}, pp48Ports); err != nil {
+		t.Fatalf("create pp48: %v", err)
+	}
+	ppSw, err := st.CreateDevice(ctx, store.Device{
+		RackID: ppRack.ID, Name: "Front-SW", Category: "switch", FaceStyle: "unifi_silver",
+		UPosition: 21, UHeight: 1, Face: "front",
+	}, []store.TemplatePort{{Idx: 1, Name: "Port 1", Kind: "rj45"}})
+	if err != nil {
+		t.Fatalf("create front switch: %v", err)
+	}
+	ppSrv, err := st.CreateDevice(ctx, store.Device{
+		RackID: ppRack.ID, Name: "Rear-SRV", Category: "server", FaceStyle: "server_dark",
+		UPosition: 18, UHeight: 1, Face: "front",
+	}, []store.TemplatePort{{Idx: 1, Name: "NIC 1", Kind: "rj45"}})
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+
+	// Bulk-move server ports to rear via HTTP endpoint!
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+ppRackID+"/devices/"+strconv.FormatInt(ppSrv.ID, 10)+"/ports/face", strings.NewReader("port_face=rear&view_face=split"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "face=split") {
+		t.Fatalf("move server ports to rear failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// Connect Front-SW:Port 1 (front) -> PP-24:K1 (front) AND PP-24:K1 (rear) -> Rear-SRV:NIC 1 (rear).
+	pp24List, _ := st.ListDevicePorts(ctx, pp24.ID)
+	ppSwList, _ := st.ListDevicePorts(ctx, ppSw.ID)
+	ppSrvList, _ := st.ListDevicePorts(ctx, ppSrv.ID)
+
+	for _, cableForm := range []url.Values{
+		{"port_a_id": {strconv.FormatInt(ppSwList[0].ID, 10)}, "port_a_side": {"front"}, "port_b_id": {strconv.FormatInt(pp24List[0].ID, 10)}, "port_b_side": {"front"}, "cable_type": {"cat6"}, "color": {"#2f7cf6"}},
+		{"port_a_id": {strconv.FormatInt(pp24List[0].ID, 10)}, "port_a_side": {"rear"}, "port_b_id": {strconv.FormatInt(ppSrvList[0].ID, 10)}, "port_b_side": {"rear"}, "cable_type": {"cat6"}, "color": {"#f59e0b"}},
+	} {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/racks/"+ppRackID+"/cables", strings.NewReader(cableForm.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(sessionCookie)
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create passthrough cable failed: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	// Split view renders both front & rear patch panel rows (1x24 + 2x24 = 3 rows per face = 6 rows total) AND rear server!
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+ppRackID+"?face=split", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	splitHTML := rec.Body.String()
+	if rowCnt := strings.Count(splitHTML, `class="patch-panel-row"`); rowCnt != 6 {
+		t.Fatalf("expected 6 patch-panel-row elements in split view (1x24 + 2x24 on front & rear), got %d", rowCnt)
+	}
+	if !strings.Contains(splitHTML, `data-port-side="rear"`) || !strings.Contains(splitHTML, `face-patch_panel-rear`) {
+		t.Fatal("expected split view to render rear patch panel and rear-facing ports")
+	}
+
+	// Port inspector on PP-24 K1 shows Passthrough connections with BOTH Front-SW and Rear-SRV!
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+ppRackID+"/devices/"+strconv.FormatInt(pp24.ID, 10)+"/ports/"+strconv.FormatInt(pp24List[0].ID, 10)+"/inspector?face=split", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Passthrough connections") || !strings.Contains(rec.Body.String(), "Front-SW") || !strings.Contains(rec.Body.String(), "Rear-SRV") {
+		t.Fatalf("expected passthrough trace on K1 port inspector, got %d", rec.Code)
+	}
 }

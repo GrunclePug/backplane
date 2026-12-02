@@ -552,9 +552,20 @@ func (s *Store) CreateDevice(ctx context.Context, d Device, ports []TemplatePort
 	devID, _ := res.LastInsertId()
 
 	for _, p := range ports {
+		pFace := normalizePortFace(p.Face)
+		if p.Face == "" {
+			switch {
+			case d.Category == "patch_panel":
+				pFace = "both"
+			case d.Face == "rear":
+				pFace = "rear"
+			default:
+				pFace = "front"
+			}
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO device_ports (device_id, port_idx, name, kind, poe_capable) VALUES (?, ?, ?, ?, ?)`,
-			devID, p.Idx, p.Name, p.Kind, boolToInt(p.PoE),
+			`INSERT INTO device_ports (device_id, port_idx, name, kind, face, poe_capable) VALUES (?, ?, ?, ?, ?, ?)`,
+			devID, p.Idx, p.Name, p.Kind, pFace, boolToInt(p.PoE),
 		); err != nil {
 			return Device{}, fmt.Errorf("insert device port %d: %w", p.Idx, err)
 		}
@@ -1213,10 +1224,39 @@ func (s *Store) DeleteDeviceInRack(ctx context.Context, rackID, deviceID int64) 
 	return nil
 }
 
+func normalizePortFace(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "rear":
+		return "rear"
+	case "both":
+		return "both"
+	default:
+		return "front"
+	}
+}
+
+func resolveCablePortSide(requested, portFace string) (string, error) {
+	pf := normalizePortFace(portFace)
+	req := strings.ToLower(strings.TrimSpace(requested))
+	if req == "" {
+		if pf == "rear" {
+			return "rear", nil
+		}
+		return "front", nil
+	}
+	if req != "front" && req != "rear" {
+		return "", fmt.Errorf("invalid port side %q", requested)
+	}
+	if pf != "both" && pf != req {
+		return "", fmt.Errorf("port is mounted on the %s, not %s", pf, req)
+	}
+	return req, nil
+}
+
 // ListDevicePorts returns all ports for a device ordered by port_idx.
 func (s *Store) ListDevicePorts(ctx context.Context, deviceID int64) ([]DevicePort, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, device_id, port_idx, name, kind, poe_capable, vlan_tag, notes
+		`SELECT id, device_id, port_idx, name, kind, face, poe_capable, vlan_tag, notes
 		 FROM device_ports WHERE device_id = ? ORDER BY port_idx`,
 		deviceID,
 	)
@@ -1229,9 +1269,10 @@ func (s *Store) ListDevicePorts(ctx context.Context, deviceID int64) ([]DevicePo
 	for rows.Next() {
 		var p DevicePort
 		var poe int
-		if err := rows.Scan(&p.ID, &p.DeviceID, &p.PortIdx, &p.Name, &p.Kind, &poe, &p.VLANTag, &p.Notes); err != nil {
+		if err := rows.Scan(&p.ID, &p.DeviceID, &p.PortIdx, &p.Name, &p.Kind, &p.Face, &poe, &p.VLANTag, &p.Notes); err != nil {
 			return nil, fmt.Errorf("scan port: %w", err)
 		}
+		p.Face = normalizePortFace(p.Face)
 		p.PoECapable = poe != 0
 		out = append(out, p)
 	}
@@ -1241,7 +1282,7 @@ func (s *Store) ListDevicePorts(ctx context.Context, deviceID int64) ([]DevicePo
 // ListRackPorts returns a map of deviceID -> sorted DevicePorts for all devices in rackID.
 func (s *Store) ListRackPorts(ctx context.Context, rackID int64) (map[int64][]DevicePort, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT p.id, p.device_id, p.port_idx, p.name, p.kind, p.poe_capable, p.vlan_tag, p.notes
+		`SELECT p.id, p.device_id, p.port_idx, p.name, p.kind, p.face, p.poe_capable, p.vlan_tag, p.notes
 		 FROM device_ports p
 		 JOIN devices d ON d.id = p.device_id
 		 WHERE d.rack_id = ?
@@ -1257,19 +1298,117 @@ func (s *Store) ListRackPorts(ctx context.Context, rackID int64) (map[int64][]De
 	for rows.Next() {
 		var p DevicePort
 		var poe int
-		if err := rows.Scan(&p.ID, &p.DeviceID, &p.PortIdx, &p.Name, &p.Kind, &poe, &p.VLANTag, &p.Notes); err != nil {
+		if err := rows.Scan(&p.ID, &p.DeviceID, &p.PortIdx, &p.Name, &p.Kind, &p.Face, &poe, &p.VLANTag, &p.Notes); err != nil {
 			return nil, fmt.Errorf("scan rack port: %w", err)
 		}
+		p.Face = normalizePortFace(p.Face)
 		p.PoECapable = poe != 0
 		out[p.DeviceID] = append(out[p.DeviceID], p)
 	}
 	return out, rows.Err()
 }
 
+func updatePortFaceTx(ctx context.Context, tx *sql.Tx, portID int64, targetFace string) error {
+	targetFace = normalizePortFace(targetFace)
+	if targetFace == "front" || targetFace == "rear" {
+		var frontCnt, rearCnt int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT
+				COALESCE(SUM(CASE WHEN (port_a_id = ? AND port_a_side = 'front') OR (port_b_id = ? AND port_b_side = 'front') THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN (port_a_id = ? AND port_a_side = 'rear')  OR (port_b_id = ? AND port_b_side = 'rear')  THEN 1 ELSE 0 END), 0)
+			 FROM cables WHERE port_a_id = ? OR port_b_id = ?`,
+			portID, portID, portID, portID, portID, portID,
+		).Scan(&frontCnt, &rearCnt); err != nil {
+			return fmt.Errorf("check port cables: %w", err)
+		}
+		if frontCnt > 0 && rearCnt > 0 {
+			return errors.New("port has cables attached on both front and rear — remove one cable before switching to single-sided")
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE cables SET port_a_side = ? WHERE port_a_id = ?`, targetFace, portID); err != nil {
+			return fmt.Errorf("sync cable port_a_side: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE cables SET port_b_side = ? WHERE port_b_id = ?`, targetFace, portID); err != nil {
+			return fmt.Errorf("sync cable port_b_side: %w", err)
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE device_ports SET face = ? WHERE id = ?`, targetFace, portID)
+	return err
+}
+
+// UpdateDevicePortFace moves a single port to "front", "rear", or "both" (passthrough).
+func (s *Store) UpdateDevicePortFace(ctx context.Context, rackID, deviceID, portID int64, face string) error {
+	targetFace := normalizePortFace(face)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin port face tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM device_ports p JOIN devices d ON d.id = p.device_id
+		 WHERE p.id = ? AND p.device_id = ? AND d.rack_id = ?`,
+		portID, deviceID, rackID,
+	).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return ErrNotFound
+	}
+	if err := updatePortFaceTx(ctx, tx, portID, targetFace); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetAllDevicePortsFace moves every port on deviceID to "front", "rear", or "both".
+func (s *Store) SetAllDevicePortsFace(ctx context.Context, rackID, deviceID int64, face string) error {
+	targetFace := normalizePortFace(face)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin bulk port face tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM devices WHERE id = ? AND rack_id = ?`, deviceID, rackID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return ErrNotFound
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM device_ports WHERE device_id = ? ORDER BY port_idx`, deviceID)
+	if err != nil {
+		return err
+	}
+	var portIDs []int64
+	for rows.Next() {
+		var pid int64
+		if err := rows.Scan(&pid); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		portIDs = append(portIDs, pid)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	for _, pid := range portIDs {
+		if err := updatePortFaceTx(ctx, tx, pid, targetFace); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // ListRackCables returns all patch cables within a rack with resolved device and port names.
 func (s *Store) ListRackCables(ctx context.Context, rackID int64) ([]Cable, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT c.id, c.rack_id, c.port_a_id, c.port_b_id,
+		`SELECT c.id, c.rack_id, c.port_a_id, c.port_a_side, c.port_b_id, c.port_b_side,
 		        da.id, da.name, pa.name, pa.port_idx,
 		        db.id, db.name, pb.name, pb.port_idx,
 		        c.cable_type, c.color, c.length_m, c.label, c.notes, c.created_at
@@ -1291,19 +1430,25 @@ func (s *Store) ListRackCables(ctx context.Context, rackID int64) ([]Cable, erro
 	for rows.Next() {
 		var c Cable
 		if err := rows.Scan(
-			&c.ID, &c.RackID, &c.PortAID, &c.PortBID,
+			&c.ID, &c.RackID, &c.PortAID, &c.PortASide, &c.PortBID, &c.PortBSide,
 			&c.DeviceAID, &c.DeviceAName, &c.PortAName, &c.PortAIdx,
 			&c.DeviceBID, &c.DeviceBName, &c.PortBName, &c.PortBIdx,
 			&c.CableType, &c.Color, &c.LengthM, &c.Label, &c.Notes, &c.CreatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan cable: %w", err)
 		}
+		if c.PortASide != "rear" {
+			c.PortASide = "front"
+		}
+		if c.PortBSide != "rear" {
+			c.PortBSide = "front"
+		}
 		out = append(out, c)
 	}
 	return out, rows.Err()
 }
 
-// CreateCable links two distinct unoccupied device ports belonging to c.RackID.
+// CreateCable links two distinct unoccupied (port, side) endpoints belonging to c.RackID.
 func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 	if c.PortAID == 0 || c.PortBID == 0 {
 		return 0, errors.New("both cable endpoints are required")
@@ -1325,27 +1470,40 @@ func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Verify both ports exist and belong to c.RackID.
+	// Verify both ports exist, belong to c.RackID, and support the requested elevation side.
 	var rackA, rackB int64
+	var faceA, faceB string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT d.rack_id FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortAID,
-	).Scan(&rackA); err != nil {
+		`SELECT d.rack_id, p.face FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortAID,
+	).Scan(&rackA, &faceA); err != nil {
 		return 0, errors.New("source port not found")
 	}
 	if err := tx.QueryRowContext(ctx,
-		`SELECT d.rack_id FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortBID,
-	).Scan(&rackB); err != nil {
+		`SELECT d.rack_id, p.face FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortBID,
+	).Scan(&rackB, &faceB); err != nil {
 		return 0, errors.New("destination port not found")
 	}
 	if rackA != c.RackID || rackB != c.RackID {
 		return 0, errors.New("both ports must belong to the target rack")
 	}
+	sideA, err := resolveCablePortSide(c.PortASide, faceA)
+	if err != nil {
+		return 0, fmt.Errorf("source port: %w", err)
+	}
+	sideB, err := resolveCablePortSide(c.PortBSide, faceB)
+	if err != nil {
+		return 0, fmt.Errorf("destination port: %w", err)
+	}
 
-	// Enforce 1-cable-per-port occupancy.
+	// Enforce strict 1-cable-per-(port, side) occupancy (passthrough keystones allow 1 front + 1 rear).
 	var occupied int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM cables WHERE port_a_id IN (?, ?) OR port_b_id IN (?, ?)`,
-		c.PortAID, c.PortBID, c.PortAID, c.PortBID,
+		`SELECT COUNT(*) FROM cables
+		 WHERE (port_a_id = ? AND port_a_side = ?)
+		    OR (port_b_id = ? AND port_b_side = ?)
+		    OR (port_a_id = ? AND port_a_side = ?)
+		    OR (port_b_id = ? AND port_b_side = ?)`,
+		c.PortAID, sideA, c.PortAID, sideA, c.PortBID, sideB, c.PortBID, sideB,
 	).Scan(&occupied); err != nil {
 		return 0, fmt.Errorf("check port occupancy: %w", err)
 	}
@@ -1354,9 +1512,9 @@ func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 	}
 
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO cables (rack_id, port_a_id, port_b_id, cable_type, color, length_m, label, notes)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.RackID, c.PortAID, c.PortBID, c.CableType, c.Color, c.LengthM, c.Label, c.Notes,
+		`INSERT INTO cables (rack_id, port_a_id, port_a_side, port_b_id, port_b_side, cable_type, color, length_m, label, notes)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.RackID, c.PortAID, sideA, c.PortBID, sideB, c.CableType, c.Color, c.LengthM, c.Label, c.Notes,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("insert cable: %w", err)
@@ -1372,7 +1530,7 @@ func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 func (s *Store) GetCableInRack(ctx context.Context, rackID, cableID int64) (Cable, error) {
 	var c Cable
 	err := s.db.QueryRowContext(ctx,
-		`SELECT c.id, c.rack_id, c.port_a_id, c.port_b_id,
+		`SELECT c.id, c.rack_id, c.port_a_id, c.port_a_side, c.port_b_id, c.port_b_side,
 		        da.id, da.name, pa.name, pa.port_idx,
 		        db.id, db.name, pb.name, pb.port_idx,
 		        c.cable_type, c.color, c.length_m, c.label, c.notes, c.created_at
@@ -1384,7 +1542,7 @@ func (s *Store) GetCableInRack(ctx context.Context, rackID, cableID int64) (Cabl
 		 WHERE c.id = ? AND c.rack_id = ?`,
 		cableID, rackID,
 	).Scan(
-		&c.ID, &c.RackID, &c.PortAID, &c.PortBID,
+		&c.ID, &c.RackID, &c.PortAID, &c.PortASide, &c.PortBID, &c.PortBSide,
 		&c.DeviceAID, &c.DeviceAName, &c.PortAName, &c.PortAIdx,
 		&c.DeviceBID, &c.DeviceBName, &c.PortBName, &c.PortBIdx,
 		&c.CableType, &c.Color, &c.LengthM, &c.Label, &c.Notes, &c.CreatedAt,
@@ -1395,11 +1553,17 @@ func (s *Store) GetCableInRack(ctx context.Context, rackID, cableID int64) (Cabl
 	if err != nil {
 		return Cable{}, fmt.Errorf("get cable %d: %w", cableID, err)
 	}
+	if c.PortASide != "rear" {
+		c.PortASide = "front"
+	}
+	if c.PortBSide != "rear" {
+		c.PortBSide = "front"
+	}
 	return c, nil
 }
 
-// UpdateCable edits a patch cable's endpoints and metadata within c.RackID while enforcing
-// strict 1-cable-per-port occupancy across all other cables.
+// UpdateCable edits a patch cable's endpoints, sides, and metadata within c.RackID while enforcing
+// strict 1-cable-per-(port, side) occupancy across all other cables.
 func (s *Store) UpdateCable(ctx context.Context, c Cable) error {
 	if c.PortAID == 0 || c.PortBID == 0 {
 		return errors.New("both cable endpoints are required")
@@ -1430,24 +1594,39 @@ func (s *Store) UpdateCable(ctx context.Context, c Cable) error {
 	}
 
 	var rackA, rackB int64
+	var faceA, faceB string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT d.rack_id FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortAID,
-	).Scan(&rackA); err != nil {
+		`SELECT d.rack_id, p.face FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortAID,
+	).Scan(&rackA, &faceA); err != nil {
 		return errors.New("source port not found")
 	}
 	if err := tx.QueryRowContext(ctx,
-		`SELECT d.rack_id FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortBID,
-	).Scan(&rackB); err != nil {
+		`SELECT d.rack_id, p.face FROM device_ports p JOIN devices d ON d.id = p.device_id WHERE p.id = ?`, c.PortBID,
+	).Scan(&rackB, &faceB); err != nil {
 		return errors.New("destination port not found")
 	}
 	if rackA != c.RackID || rackB != c.RackID {
 		return errors.New("both ports must belong to the target rack")
 	}
+	sideA, err := resolveCablePortSide(c.PortASide, faceA)
+	if err != nil {
+		return fmt.Errorf("source port: %w", err)
+	}
+	sideB, err := resolveCablePortSide(c.PortBSide, faceB)
+	if err != nil {
+		return fmt.Errorf("destination port: %w", err)
+	}
 
 	var occupied int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM cables WHERE id != ? AND (port_a_id IN (?, ?) OR port_b_id IN (?, ?))`,
-		c.ID, c.PortAID, c.PortBID, c.PortAID, c.PortBID,
+		`SELECT COUNT(*) FROM cables
+		 WHERE id != ? AND (
+		       (port_a_id = ? AND port_a_side = ?)
+		    OR (port_b_id = ? AND port_b_side = ?)
+		    OR (port_a_id = ? AND port_a_side = ?)
+		    OR (port_b_id = ? AND port_b_side = ?)
+		 )`,
+		c.ID, c.PortAID, sideA, c.PortAID, sideA, c.PortBID, sideB, c.PortBID, sideB,
 	).Scan(&occupied); err != nil {
 		return fmt.Errorf("check port occupancy: %w", err)
 	}
@@ -1457,9 +1636,9 @@ func (s *Store) UpdateCable(ctx context.Context, c Cable) error {
 
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE cables
-		 SET port_a_id = ?, port_b_id = ?, cable_type = ?, color = ?, length_m = ?, label = ?, notes = ?
+		 SET port_a_id = ?, port_a_side = ?, port_b_id = ?, port_b_side = ?, cable_type = ?, color = ?, length_m = ?, label = ?, notes = ?
 		 WHERE id = ? AND rack_id = ?`,
-		c.PortAID, c.PortBID, c.CableType, c.Color, c.LengthM, strings.TrimSpace(c.Label), strings.TrimSpace(c.Notes),
+		c.PortAID, sideA, c.PortBID, sideB, c.CableType, c.Color, c.LengthM, strings.TrimSpace(c.Label), strings.TrimSpace(c.Notes),
 		c.ID, c.RackID,
 	); err != nil {
 		return fmt.Errorf("update cable %d: %w", c.ID, err)

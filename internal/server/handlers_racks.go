@@ -206,10 +206,10 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 
 	var primaryRows, rearRows []views.RackRow
 	if face == "split" {
-		primaryRows = views.BuildRackRows(rk, devs, "front")
-		rearRows = views.BuildRackRows(rk, devs, "rear")
+		primaryRows = views.BuildRackRows(rk, devs, "front", portsByDev)
+		rearRows = views.BuildRackRows(rk, devs, "rear", portsByDev)
 	} else {
-		primaryRows = views.BuildRackRows(rk, devs, face)
+		primaryRows = views.BuildRackRows(rk, devs, face, portsByDev)
 	}
 
 	var suggested []views.SuggestedCable
@@ -1001,6 +1001,7 @@ func (s *Server) handleDeviceInspector(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	data.ViewFace = normalizeFaceParam(r.URL.Query().Get("face"))
 	s.render(w, r, http.StatusOK, views.DeviceInspectorFragment(data))
 }
 
@@ -1046,12 +1047,24 @@ func (s *Server) buildPortInspector(ctx context.Context, devID, portID int64) (v
 			}
 		}
 	}
-	var cablePtr *store.Cable
+	var frontCable, rearCable *store.Cable
 	if cables, err := s.store.ListRackCables(ctx, rk.ID); err == nil {
 		for i := range cables {
-			if cables[i].PortAID == target.ID || cables[i].PortBID == target.ID {
-				cablePtr = &cables[i]
-				break
+			c := cables[i]
+			if c.PortAID == target.ID {
+				cp := c
+				if c.PortASide == "rear" {
+					rearCable = &cp
+				} else {
+					frontCable = &cp
+				}
+			} else if c.PortBID == target.ID {
+				cp := c
+				if c.PortBSide == "rear" {
+					rearCable = &cp
+				} else {
+					frontCable = &cp
+				}
 			}
 		}
 	}
@@ -1061,7 +1074,8 @@ func (s *Server) buildPortInspector(ctx context.Context, devID, portID int64) (v
 		Device:         dev,
 		Port:           target,
 		LivePort:       lpPtr,
-		Cable:          cablePtr,
+		FrontCable:     frontCable,
+		RearCable:      rearCable,
 		CanPowerCycle:  canCycle,
 		CanTogglePoE:   canTogglePoE,
 		CanToggleAdmin: canToggleAdmin,
@@ -1089,7 +1103,109 @@ func (s *Server) handlePortInspector(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	data.ViewFace = normalizeFaceParam(r.URL.Query().Get("face"))
 	s.render(w, r, http.StatusOK, views.PortInspectorFragment(data, "", ""))
+}
+
+func (s *Server) handleSetDevicePortsFace(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	devID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.RackID != rackID {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	portFace := strings.TrimSpace(r.FormValue("port_face"))
+	if portFace != "front" && portFace != "rear" && portFace != "both" {
+		http.Error(w, "invalid port_face", http.StatusBadRequest)
+		return
+	}
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+
+	if err := s.store.SetAllDevicePortsFace(r.Context(), rackID, devID, portFace); err != nil {
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "move_device_ports", "device", dev.Name, portFace, "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	msg := fmt.Sprintf("Moved all ports on %s to %s", dev.Name, portFace)
+	if portFace == "rear" && viewFace == "front" {
+		msg = fmt.Sprintf("Moved all ports on %s to rear — switch to Rear or Split view to cable them", dev.Name)
+	}
+	redirectWithMsg(w, r, targetURL, "ok", msg)
+}
+
+func (s *Server) handleSetPortFace(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	devID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	portID, err := parseID(r.PathValue("portId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.RackID != rackID {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	portFace := strings.TrimSpace(r.FormValue("port_face"))
+	if portFace != "front" && portFace != "rear" && portFace != "both" {
+		http.Error(w, "invalid port_face", http.StatusBadRequest)
+		return
+	}
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+
+	if err := s.store.UpdateDevicePortFace(r.Context(), rackID, devID, portID, portFace); err != nil {
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "move_port", "device", dev.Name, fmt.Sprintf("port:%d -> %s", portID, portFace), "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	msg := fmt.Sprintf("Moved port on %s to %s", dev.Name, portFace)
+	if portFace == "rear" && viewFace == "front" {
+		msg = fmt.Sprintf("Moved port on %s to rear — switch to Rear or Split view to cable it", dev.Name)
+	}
+	redirectWithMsg(w, r, targetURL, "ok", msg)
+}
+
+func parsePortAndSide(raw, fallbackSide string) (int64, string) {
+	raw = strings.TrimSpace(raw)
+	if left, right, ok := strings.Cut(raw, "|"); ok {
+		id, _ := strconv.ParseInt(strings.TrimSpace(left), 10, 64)
+		side := strings.ToLower(strings.TrimSpace(right))
+		if side != "front" && side != "rear" {
+			side = fallbackSide
+		}
+		return id, side
+	}
+	id, _ := strconv.ParseInt(raw, 10, 64)
+	return id, fallbackSide
 }
 
 func (s *Server) handleCreateCable(w http.ResponseWriter, r *http.Request) {
@@ -1102,14 +1218,16 @@ func (s *Server) handleCreateCable(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	portA, _ := strconv.ParseInt(r.FormValue("port_a_id"), 10, 64)
-	portB, _ := strconv.ParseInt(r.FormValue("port_b_id"), 10, 64)
+	portA, sideA := parsePortAndSide(r.FormValue("port_a_id"), strings.TrimSpace(r.FormValue("port_a_side")))
+	portB, sideB := parsePortAndSide(r.FormValue("port_b_id"), strings.TrimSpace(r.FormValue("port_b_side")))
 	lengthM, _ := strconv.ParseFloat(r.FormValue("length_m"), 64)
 
 	_, err = s.store.CreateCable(r.Context(), store.Cable{
 		RackID:    rackID,
 		PortAID:   portA,
+		PortASide: sideA,
 		PortBID:   portB,
+		PortBSide: sideB,
 		CableType: r.FormValue("cable_type"),
 		Color:     r.FormValue("color"),
 		LengthM:   lengthM,
@@ -1152,19 +1270,19 @@ func (s *Server) handleCableInspector(w http.ResponseWriter, r *http.Request) {
 	devs, _ := s.store.ListRackDevices(r.Context(), rackID)
 	portsByDev, _ := s.store.ListRackPorts(r.Context(), rackID)
 	allCables, _ := s.store.ListRackCables(r.Context(), rackID)
-	occupied := make(map[int64]int64, len(allCables)*2)
+	occupied := make(map[string]int64, len(allCables)*2)
 	for _, c := range allCables {
-		occupied[c.PortAID] = c.ID
-		occupied[c.PortBID] = c.ID
+		occupied[views.PortSideKey(c.PortAID, c.PortASide)] = c.ID
+		occupied[views.PortSideKey(c.PortBID, c.PortBSide)] = c.ID
 	}
 
 	s.render(w, r, http.StatusOK, views.CableInspectorFragment(views.CableInspectorData{
-		Rack:          rk,
-		Cable:         cable,
-		Devices:       devs,
-		PortsByDev:    portsByDev,
-		OccupiedPorts: occupied,
-		ViewFace:      normalizeFaceParam(r.URL.Query().Get("face")),
+		Rack:              rk,
+		Cable:             cable,
+		Devices:           devs,
+		PortsByDev:        portsByDev,
+		OccupiedPortSides: occupied,
+		ViewFace:          normalizeFaceParam(r.URL.Query().Get("face")),
 	}))
 }
 
@@ -1193,16 +1311,20 @@ func (s *Server) handleUpdateCable(w http.ResponseWriter, r *http.Request) {
 	viewFace := normalizeFaceParam(r.FormValue("view_face"))
 	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
 
-	// Support moving a single cable end directly in Patch Mode via from_port_id + to_port_id.
-	fromPortID, _ := strconv.ParseInt(r.FormValue("from_port_id"), 10, 64)
-	toPortID, _ := strconv.ParseInt(r.FormValue("to_port_id"), 10, 64)
+	// Support moving a single cable end directly in Patch Mode via from_port_id + to_port_id (+ sides).
+	fromPortID, fromSide := parsePortAndSide(r.FormValue("from_port_id"), strings.TrimSpace(r.FormValue("from_port_side")))
+	toPortID, toSide := parsePortAndSide(r.FormValue("to_port_id"), strings.TrimSpace(r.FormValue("to_port_side")))
 	if fromPortID > 0 && toPortID > 0 {
 		autoLabel := fmt.Sprintf("%s:%s to %s:%s", cur.DeviceAName, cur.PortAName, cur.DeviceBName, cur.PortBName)
-		switch fromPortID {
-		case cur.PortAID:
+		matchA := cur.PortAID == fromPortID && (fromSide == "" || cur.PortASide == fromSide)
+		matchB := cur.PortBID == fromPortID && (fromSide == "" || cur.PortBSide == fromSide)
+		switch {
+		case matchA:
 			cur.PortAID = toPortID
-		case cur.PortBID:
+			cur.PortASide = toSide
+		case matchB:
 			cur.PortBID = toPortID
+			cur.PortBSide = toSide
 		default:
 			http.Error(w, "cable is not connected to source port", http.StatusBadRequest)
 			return
@@ -1214,11 +1336,17 @@ func (s *Server) handleUpdateCable(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		if pa, err := strconv.ParseInt(r.FormValue("port_a_id"), 10, 64); err == nil && pa > 0 {
-			cur.PortAID = pa
+		if r.FormValue("port_a_id") != "" {
+			if pa, sa := parsePortAndSide(r.FormValue("port_a_id"), strings.TrimSpace(r.FormValue("port_a_side"))); pa > 0 {
+				cur.PortAID = pa
+				cur.PortASide = sa
+			}
 		}
-		if pb, err := strconv.ParseInt(r.FormValue("port_b_id"), 10, 64); err == nil && pb > 0 {
-			cur.PortBID = pb
+		if r.FormValue("port_b_id") != "" {
+			if pb, sb := parsePortAndSide(r.FormValue("port_b_id"), strings.TrimSpace(r.FormValue("port_b_side"))); pb > 0 {
+				cur.PortBID = pb
+				cur.PortBSide = sb
+			}
 		}
 		if ct := strings.TrimSpace(r.FormValue("cable_type")); ct != "" {
 			cur.CableType = ct
@@ -1377,7 +1505,7 @@ func buildTemplatePortsFromForm(r *http.Request) []store.TemplatePort {
 		idx++
 	}
 	for i := 1; i <= min(96, max(0, keystoneCount)); i++ {
-		ports = append(ports, store.TemplatePort{Idx: idx, Name: fmt.Sprintf("K%02d", i), Kind: "keystone"})
+		ports = append(ports, store.TemplatePort{Idx: idx, Name: fmt.Sprintf("K%02d", i), Kind: "keystone", Face: "both"})
 		idx++
 	}
 	for i := 1; i <= min(48, max(0, powerCount)); i++ {

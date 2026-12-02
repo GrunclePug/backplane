@@ -195,8 +195,32 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 	if _, err := src.CreateDevice(ctx, Device{
 		RackID: srcRacks[0].ID, ParentDeviceID: &bkShelf.ID, Name: "Hosted Modem",
 		Model: "Cable Modem", Category: "gateway", FaceStyle: "server_dark",
-	}, []TemplatePort{{Idx: 1, Name: "LAN", Kind: "rj45"}}); err != nil {
+	}, []TemplatePort{{Idx: 1, Name: "LAN", Kind: "rj45", Face: "rear"}}); err != nil {
 		t.Fatalf("create hosted modem for backup: %v", err)
+	}
+
+	// Verify passthrough patch panel with BOTH front and rear cables on K01 survives backup export/import.
+	srcDevs, _ := src.ListRackDevices(ctx, srcRacks[0].ID)
+	var srcPP, srcModem Device
+	for _, d := range srcDevs {
+		if d.Category == "patch_panel" {
+			srcPP = d
+		}
+		if d.Name == "Hosted Modem" {
+			srcModem = d
+		}
+	}
+	if srcPP.ID > 0 && srcModem.ID > 0 {
+		ppPorts, _ := src.ListDevicePorts(ctx, srcPP.ID)
+		mPorts, _ := src.ListDevicePorts(ctx, srcModem.ID)
+		if len(ppPorts) > 0 && len(mPorts) > 0 {
+			if _, err := src.CreateCable(ctx, Cable{
+				RackID: srcRacks[0].ID, PortAID: ppPorts[0].ID, PortASide: "rear",
+				PortBID: mPorts[0].ID, PortBSide: "rear", CableType: "cat6", Color: "#f59e0b",
+			}); err != nil {
+				t.Fatalf("create rear cable to hosted modem for backup: %v", err)
+			}
+		}
 	}
 
 	bundle, err := src.ExportConfig(ctx, "0.7.0")

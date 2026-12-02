@@ -375,23 +375,28 @@
     }
   }
 
-  function findCableOnPort(canvas, portId) {
+  function findCableOnPort(canvas, portId, portSide) {
     const pid = String(portId);
+    const side = portSide || canvas?.dataset.face || "front";
     const cables = getCanvasCables(canvas);
     for (const c of cables) {
-      if (String(c.port_a_id) === pid) {
+      const sideA = c.port_a_side || "front";
+      const sideB = c.port_b_side || "front";
+      if (String(c.port_a_id) === pid && sideA === side) {
         return {
           cable: c,
           end: "a",
           otherPortId: String(c.port_b_id),
+          otherSide: sideB,
           otherLabel: `${c.device_b}:${c.port_b}`,
         };
       }
-      if (String(c.port_b_id) === pid) {
+      if (String(c.port_b_id) === pid && sideB === side) {
         return {
           cable: c,
           end: "b",
           otherPortId: String(c.port_a_id),
+          otherSide: sideA,
           otherLabel: `${c.device_a}:${c.port_a}`,
         };
       }
@@ -455,13 +460,17 @@
       });
 
       const rackId = canvas.dataset.rackId;
-      const viewFace = document.getElementById("rack-studio")?.dataset.viewFace || canvas.dataset.face || "front";
+      const canvasFace = canvas.dataset.face || "front";
+      const viewFace = document.getElementById("rack-studio")?.dataset.viewFace || canvasFace;
       const readOnly = !document.getElementById("rack-studio");
 
-      // Mark port occupancy even when the opposite end lives on the other rack rail (front vs rear).
+      // Mark port occupancy strictly for the matching elevation side (front vs rear),
+      // so passthrough patch panel keystones stay independently cabled on front & back.
       cables.forEach((c) => {
-        const elA = portEls.get(String(c.port_a_id));
-        const elB = portEls.get(String(c.port_b_id));
+        const sideA = c.port_a_side || "front";
+        const sideB = c.port_b_side || "front";
+        const elA = sideA === canvasFace ? portEls.get(String(c.port_a_id)) : null;
+        const elB = sideB === canvasFace ? portEls.get(String(c.port_b_id)) : null;
         if (elA) {
           elA.classList.add("port-cabled");
           elA.style.setProperty("--cable-color", c.color || "#2f7cf6");
@@ -476,6 +485,9 @@
 
       const ns = "http://www.w3.org/2000/svg";
       cables.forEach((c, idx) => {
+        const sideA = c.port_a_side || "front";
+        const sideB = c.port_b_side || "front";
+        if (sideA !== canvasFace || sideB !== canvasFace) return;
         const elA = portEls.get(String(c.port_a_id));
         const elB = portEls.get(String(c.port_b_id));
         if (!elA || !elB) return;
@@ -612,12 +624,15 @@
   const patchState = {
     active: false,
     portA: null,
+    portASide: "front",
     portAEl: null,
     portALabel: "",
     movingCable: null,
     movingFromPortId: null,
+    movingFromSide: "front",
     movingFromLabel: "",
     anchorPortId: null,
+    anchorSide: "front",
     anchorEl: null,
     anchorLabel: "",
     canvas: null,
@@ -635,8 +650,11 @@
     });
     document.querySelectorAll("[data-port-id]").forEach((el) => {
       const pid = el.dataset.portId;
+      const pSide = el.dataset.portSide || el.closest("[data-rack-canvas]")?.dataset.face || "front";
       const isOccupied = el.classList.contains("port-cabled");
-      const isGrabbedOrigin = Boolean(patchState.movingCable && pid === patchState.movingFromPortId);
+      const isGrabbedOrigin = Boolean(
+        patchState.movingCable && pid === patchState.movingFromPortId && pSide === patchState.movingFromSide
+      );
       const isBlocked = dragging && isOccupied && !isGrabbedOrigin;
       el.classList.toggle("port-occupied-blocked", isBlocked);
       el.classList.toggle("port-grabbed", isGrabbedOrigin);
@@ -649,12 +667,15 @@
   function setPatchMode(on) {
     patchState.active = on;
     patchState.portA = null;
+    patchState.portASide = "front";
     patchState.portAEl = null;
     patchState.portALabel = "";
     patchState.movingCable = null;
     patchState.movingFromPortId = null;
+    patchState.movingFromSide = "front";
     patchState.movingFromLabel = "";
     patchState.anchorPortId = null;
+    patchState.anchorSide = "front";
     patchState.anchorEl = null;
     patchState.anchorLabel = "";
     patchState.canvas = null;
@@ -718,24 +739,29 @@
         const pid = portBtn.dataset.portId;
         const label = portBtn.dataset.portLabel || `Port ${pid}`;
         const canvas = portBtn.closest("[data-rack-canvas]");
+        const pSide = portBtn.dataset.portSide || canvas?.dataset.face || "front";
         const rackId = canvas?.dataset.rackId;
         if (!rackId) return;
 
-        const existingOnPort = findCableOnPort(canvas, pid);
+        const existingOnPort = findCableOnPort(canvas, pid, pSide);
         const status = document.getElementById("patch-mode-status");
 
         // --- Branch 1: Idle in Patch Mode (nothing grabbed yet) ---
         if (!patchState.portA && !patchState.movingCable) {
-          // Clicking an already-cabled port grabs that cable end so it can be moved to a free port!
+          // Clicking an already-cabled port side grabs that cable end so it can be moved to a free port!
           if (existingOnPort) {
             const c = existingOnPort.cable;
+            const anchorSel = `[data-port-id="${existingOnPort.otherPortId}"][data-port-side="${existingOnPort.otherSide}"]`;
             const anchorEl =
-              canvas.querySelector(`[data-port-id="${existingOnPort.otherPortId}"]`) ||
-              document.querySelector(`[data-port-id="${existingOnPort.otherPortId}"]`);
+              canvas.querySelector(anchorSel) ||
+              document.querySelector(anchorSel) ||
+              canvas.querySelector(`[data-port-id="${existingOnPort.otherPortId}"]`);
             patchState.movingCable = c;
             patchState.movingFromPortId = pid;
+            patchState.movingFromSide = pSide;
             patchState.movingFromLabel = label;
             patchState.anchorPortId = existingOnPort.otherPortId;
+            patchState.anchorSide = existingOnPort.otherSide;
             patchState.anchorEl = anchorEl || portBtn;
             patchState.anchorLabel = existingOnPort.otherLabel;
             patchState.canvas = anchorEl?.closest("[data-rack-canvas]") || canvas;
@@ -752,6 +778,7 @@
 
           // Clicking a free port starts patching a brand-new cable.
           patchState.portA = pid;
+          patchState.portASide = pSide;
           patchState.portAEl = portBtn;
           patchState.portALabel = label;
           patchState.canvas = canvas;
@@ -764,7 +791,7 @@
         // --- Branch 2: Moving a grabbed cable end ---
         if (patchState.movingCable) {
           // Clicking the original socket drops the end back where it came from.
-          if (pid === patchState.movingFromPortId) {
+          if (pid === patchState.movingFromPortId && pSide === patchState.movingFromSide) {
             showToast(`Kept cable on ${label}`, false);
             setPatchMode(true);
             return;
@@ -774,7 +801,7 @@
             showToast("Cannot connect a port to itself — click a different free port", true);
             return;
           }
-          // Block plugging into any port that already has a cable!
+          // Block plugging into any port side that already has a cable!
           if (existingOnPort) {
             showToast(`${label} already has a cable — click a free port`, true);
             return;
@@ -782,13 +809,16 @@
 
           const cable = patchState.movingCable;
           const fromPortId = patchState.movingFromPortId;
-          const newLabel =
-            String(cable.port_a_id) === String(fromPortId)
-              ? `${label} to ${patchState.anchorLabel}`
-              : `${patchState.anchorLabel} to ${label}`;
+          const fromSide = patchState.movingFromSide;
+          const isEndA = String(cable.port_a_id) === String(fromPortId) && (cable.port_a_side || "front") === fromSide;
+          const newLabel = isEndA
+            ? `${label} to ${patchState.anchorLabel}`
+            : `${patchState.anchorLabel} to ${label}`;
           const body = new URLSearchParams({
             from_port_id: fromPortId,
+            from_port_side: fromSide,
             to_port_id: pid,
+            to_port_side: pSide,
             label: newLabel,
           });
 
@@ -812,11 +842,15 @@
         }
 
         // --- Branch 3: Completing a new cable from patchState.portA ---
-        if (patchState.portA === pid) {
+        if (patchState.portA === pid && patchState.portASide === pSide) {
           setPatchMode(true);
           return;
         }
-        // Block connecting a second cable onto an already-occupied port!
+        if (patchState.portA === pid) {
+          showToast("Cannot connect a port to itself — click a different port", true);
+          return;
+        }
+        // Block connecting a second cable onto an already-occupied port side!
         if (existingOnPort) {
           showToast(`${label} already has a cable — click a free port`, true);
           return;
@@ -827,7 +861,9 @@
         const cableType = document.getElementById("patch-cable-type")?.value || "cat6";
         const body = new URLSearchParams({
           port_a_id: patchState.portA,
+          port_a_side: patchState.portASide,
           port_b_id: pid,
+          port_b_side: pSide,
           cable_type: cableType,
           color,
           label: `${startLabel} to ${label}`,
@@ -1105,6 +1141,7 @@
         deviceId: devEl.dataset.dragDeviceId,
         deviceName: devEl.dataset.deviceName || "Device",
         deviceFace: devEl.dataset.deviceFace || "front",
+        rearMirror: devEl.dataset.rearMirror === "true",
         uHeight: parseInt(devEl.dataset.uHeight || "1", 10),
         rackId: devEl.closest("[data-rack-canvas]")?.dataset.rackId,
       };
@@ -1162,7 +1199,10 @@
     const payload = { ...dragPayload };
     const targetU = hit.targetU;
     const rackId = hit.canvas.dataset.rackId;
-    const face = payload.kind === "device" && payload.deviceFace === "full" ? "full" : hit.face;
+    const face =
+      payload.kind === "device" && (payload.deviceFace === "full" || payload.rearMirror)
+        ? payload.deviceFace
+        : hit.face;
     if (!rackId || (!targetU && hit.kind !== "swap")) return;
 
     if (payload.kind === "device" && hit.kind === "swap") {
