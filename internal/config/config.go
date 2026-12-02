@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,9 @@ type Config struct {
 	ProbeTimeout     time.Duration
 	HistoryRetention time.Duration
 	DemoSeed         bool
+	BackupDir        string
+	BackupInterval   time.Duration
+	BackupKeep       int
 }
 
 // Load reads envFile (if present; missing is ignored) and environment variables,
@@ -43,6 +47,7 @@ func Load(envFile string) (Config, error) {
 		DBPath:        envOr("BACKPLANE_DB_PATH", "data/backplane.db"),
 		AdminUser:     strings.TrimSpace(os.Getenv("BACKPLANE_ADMIN_USER")),
 		AdminPassword: os.Getenv("BACKPLANE_ADMIN_PASSWORD"),
+		BackupDir:     strings.TrimSpace(os.Getenv("BACKPLANE_BACKUP_DIR")),
 	}
 
 	var err error
@@ -70,11 +75,30 @@ func Load(envFile string) (Config, error) {
 	if cfg.HistoryRetention, err = envDuration("BACKPLANE_HISTORY_RETENTION", 168*time.Hour); err != nil {
 		return Config{}, err
 	}
+	if cfg.BackupInterval, err = envDuration("BACKPLANE_BACKUP_INTERVAL", 24*time.Hour); err != nil {
+		return Config{}, err
+	}
+	if cfg.BackupKeep, err = envInt("BACKPLANE_BACKUP_KEEP", 7); err != nil {
+		return Config{}, err
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// ResolvedBackupDir returns the directory used for local SQLite snapshots.
+// When BACKPLANE_BACKUP_DIR is empty, file-backed databases store snapshots in <db-dir>/backups.
+// In-memory databases return "" unless BACKPLANE_BACKUP_DIR is explicitly configured.
+func (c Config) ResolvedBackupDir() string {
+	if strings.TrimSpace(c.BackupDir) != "" {
+		return filepath.Clean(strings.TrimSpace(c.BackupDir))
+	}
+	if c.DBPath == "" || c.DBPath == ":memory:" || strings.HasPrefix(c.DBPath, "file:") {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(c.DBPath), "backups")
 }
 
 // Validate checks bounds and pairing rules on Config.
@@ -99,6 +123,12 @@ func (c Config) Validate() error {
 	}
 	if c.HistoryRetention < time.Hour {
 		return errors.New("BACKPLANE_HISTORY_RETENTION must be at least 1h")
+	}
+	if c.BackupInterval < 0 || (c.BackupInterval > 0 && c.BackupInterval < 5*time.Minute) {
+		return errors.New("BACKPLANE_BACKUP_INTERVAL must be 0 (disabled) or at least 5m")
+	}
+	if c.BackupKeep < 1 || c.BackupKeep > 365 {
+		return errors.New("BACKPLANE_BACKUP_KEEP must be between 1 and 365")
 	}
 	if (c.AdminUser == "") != (c.AdminPassword == "") {
 		return errors.New("BACKPLANE_ADMIN_USER and BACKPLANE_ADMIN_PASSWORD must both be set or both empty")
@@ -138,6 +168,18 @@ func envDuration(key string, fallback time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("invalid %s=%q: %w", key, v, err)
 	}
 	return d, nil
+}
+
+func envInt(key string, fallback int) (int, error) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s=%q: %w", key, v, err)
+	}
+	return n, nil
 }
 
 func parseLogLevel(raw string) (slog.Level, error) {

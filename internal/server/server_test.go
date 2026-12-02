@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,7 +26,8 @@ import (
 func newTestServer(t *testing.T) (*Server, *store.Store, *events.Broker) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "srv.db"))
+	dbPath := filepath.Join(t.TempDir(), "srv.db")
+	st, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -38,11 +41,13 @@ func newTestServer(t *testing.T) (*Server, *store.Store, *events.Broker) {
 
 	cfg := config.Config{
 		Addr:             ":0",
-		DBPath:           ":memory:",
+		DBPath:           dbPath,
 		SessionTTL:       24 * time.Hour,
 		PollInterval:     15 * time.Second,
 		ProbeInterval:    30 * time.Second,
 		ProbeTimeout:     2 * time.Second,
+		BackupInterval:   24 * time.Hour,
+		BackupKeep:       5,
 		HistoryRetention: 24 * time.Hour,
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -366,5 +371,142 @@ func TestV03CRUDRoutesAndNoInlineHandlers(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("SSE handler did not exit promptly after broker.Close()")
+	}
+}
+
+func TestBackupEndpointsAndJSONImportFlow(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	ctx := context.Background()
+
+	// Complete initial setup first so auth redirects go to /login.
+	if _, err := st.CreateInitialUser(ctx, "admin", "password123"); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+
+	// Unauthenticated access to all backup endpoints must redirect to /login.
+	for _, ep := range []string{"/backups", "/backups/config.json", "/backups/sqlite"} {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+			t.Fatalf("expected unauthenticated %s redirect to /login, got %d %s", ep, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+
+	// Sign in.
+	loginForm := url.Values{"username": {"admin"}, "password": {"password123"}}
+	loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(loginForm.Encode()))
+	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	loginRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusSeeOther || len(loginRec.Result().Cookies()) == 0 {
+		t.Fatalf("login failed: %d", loginRec.Code)
+	}
+	sessionCookie := loginRec.Result().Cookies()[0]
+
+	// 1. GET /backups page renders cleanly.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/backups", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "SQLite Hot Snapshots") {
+		t.Fatalf("GET /backups failed: %d", rec.Code)
+	}
+
+	// 2. GET /backups/config.json downloads a valid portable JSON bundle.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/backups/config.json", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Disposition"), ".json") {
+		t.Fatalf("GET /backups/config.json failed: %d %q", rec.Code, rec.Header().Get("Content-Disposition"))
+	}
+	exportedJSON := rec.Body.Bytes()
+	var bundle store.ConfigBundle
+	if err := json.Unmarshal(exportedJSON, &bundle); err != nil {
+		t.Fatalf("unmarshal exported config JSON: %v", err)
+	}
+	if bundle.FormatVersion != store.ConfigBundleVersion || len(bundle.Racks) != 1 {
+		t.Fatalf("unexpected exported bundle: v=%d racks=%d", bundle.FormatVersion, len(bundle.Racks))
+	}
+
+	// 3. GET /backups/sqlite streams a valid SQLite 3 database header.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/backups/sqlite", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.HasPrefix(rec.Body.Bytes(), []byte("SQLite format 3\x00")) {
+		t.Fatalf("GET /backups/sqlite failed: status=%d len=%d", rec.Code, rec.Body.Len())
+	}
+
+	// 4. POST /backups/snapshots creates a local snapshot, download works, traversal 404s, delete cleans up.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/backups/snapshots", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=") {
+		t.Fatalf("POST /backups/snapshots failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	snaps, err := store.ListSnapshots(srv.cfg.ResolvedBackupDir())
+	if err != nil || len(snaps) != 1 {
+		t.Fatalf("expected 1 local snapshot, got %d (err=%v)", len(snaps), err)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/backups/snapshots/"+snaps[0].Name, nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.HasPrefix(rec.Body.Bytes(), []byte("SQLite format 3\x00")) {
+		t.Fatalf("GET snapshot failed: status=%d len=%d", rec.Code, rec.Body.Len())
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/backups/snapshots/..%2Fsrv.db", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on snapshot path traversal, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/backups/snapshots/"+snaps[0].Name+"/delete", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=") {
+		t.Fatalf("delete snapshot failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// 5. POST /backups/config/import in replace mode takes an automatic pre-import snapshot and restores config.
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("mode", store.ImportModeReplace)
+	fw, err := mw.CreateFormFile("config_file", "backup.json")
+	if err != nil {
+		t.Fatalf("create multipart file: %v", err)
+	}
+	_, _ = fw.Write(exportedJSON)
+	_ = mw.Close()
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/backups/config/import", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=") {
+		t.Fatalf("replace import failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if !strings.Contains(rec.Header().Get("Location"), "Pre-import+snapshot") {
+		t.Fatalf("expected pre-import safety snapshot notice in redirect, got %s", rec.Header().Get("Location"))
+	}
+	// Verify pre-import safety snapshot exists on disk and session/user remain valid.
+	safetySnaps, _ := store.ListSnapshots(srv.cfg.ResolvedBackupDir())
+	if len(safetySnaps) != 1 {
+		t.Fatalf("expected 1 pre-import safety snapshot, got %d", len(safetySnaps))
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/racks", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected session still valid after replace import, got %d", rec.Code)
 	}
 }

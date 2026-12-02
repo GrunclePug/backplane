@@ -111,6 +111,13 @@ func main() {
 		defer wg.Done()
 		probeRunner.Start(ctx)
 	}()
+	if backupDir := cfg.ResolvedBackupDir(); backupDir != "" && cfg.BackupInterval > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st.RunSnapshotLoop(ctx, backupDir, cfg.BackupInterval, cfg.BackupKeep, logger)
+		}()
+	}
 
 	srv := server.New(cfg, st, intMgr, probeRunner, broker, logger, Version)
 	httpSrv := &http.Server{

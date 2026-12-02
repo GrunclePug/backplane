@@ -1,0 +1,209 @@
+package views
+
+import (
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/grunclepug/backplane/internal/store"
+)
+
+// BackupsViewData supplies state for the Backups & Export/Import console.
+type BackupsViewData struct {
+	Counts         store.ConfigSummaryCount
+	BackupDir      string
+	BackupInterval time.Duration
+	BackupKeep     int
+	Snapshots      []store.SnapshotInfo
+}
+
+templ BackupsPage(meta PageMeta, data BackupsViewData) {
+	@AppShell(meta) {
+		<div class="border-b border-line pb-5 mb-6 flex flex-wrap items-end justify-between gap-4">
+			<div>
+				<h1 class="text-xl font-semibold tracking-tight text-ink">Backups &amp; Export</h1>
+				<p class="text-sm text-mute mt-1">Export portable secret-free JSON configurations, import backups transactionally, and manage hot SQLite snapshots.</p>
+			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				<a
+					href="/backups/config.json"
+					class="rounded border border-line-strong bg-raised px-3.5 py-1.5 text-xs font-medium text-ink hover:border-accent transition-colors"
+				>Download JSON config</a>
+				<a
+					href="/backups/sqlite"
+					class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover transition-colors"
+				>Download SQLite (.db)</a>
+			</div>
+		</div>
+		<!-- Current Configuration Inventory Summary -->
+		<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 mb-6">
+			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
+				<div class="text-[11px] text-mute">Sites / Racks</div>
+				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Sites, data.Counts.Racks) }</div>
+			</div>
+			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
+				<div class="text-[11px] text-mute">Devices / Cables</div>
+				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Devices, data.Counts.Cables) }</div>
+			</div>
+			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
+				<div class="text-[11px] text-mute">Networks / IPs</div>
+				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Networks, data.Counts.Allocations) }</div>
+			</div>
+			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
+				<div class="text-[11px] text-mute">Monitors</div>
+				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ strconv.Itoa(data.Counts.Probes) }</div>
+			</div>
+			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
+				<div class="text-[11px] text-mute">Dashboards / Widgets</div>
+				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Dashboards, data.Counts.Widgets) }</div>
+			</div>
+			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
+				<div class="text-[11px] text-mute">Custom Templates</div>
+				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ strconv.Itoa(data.Counts.Templates) }</div>
+			</div>
+		</div>
+		<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+			<!-- Portable JSON Export & Import -->
+			<section class="rounded-md border border-line bg-panel overflow-hidden flex flex-col">
+				<div class="border-b border-line bg-well/50 px-5 py-3.5 flex items-center justify-between">
+					<div>
+						<h2 class="text-sm font-semibold text-ink">Portable JSON Configuration</h2>
+						<p class="text-xs text-mute mt-0.5">Safe to archive or version-control — secrets are always stripped.</p>
+					</div>
+					<span class="rounded border border-good/40 bg-good/10 px-2 py-0.5 font-mono text-[10px] text-good">Secrets redacted</span>
+				</div>
+				<div class="p-5 space-y-5 flex-1">
+					<div class="rounded border border-line bg-well/60 p-3.5 text-xs text-mute space-y-1.5 leading-relaxed">
+						<div><span class="text-ink font-medium">Included:</span> sites, custom hardware templates, racks, devices, ports, cables, IPAM networks &amp; allocations, monitors, dashboards &amp; widgets, and integration shells.</div>
+						<div><span class="text-ink font-medium">Excluded:</span> user passwords, sessions, API keys, local UniFi passwords, webhook URLs/tokens, dashboard access tokens, and telemetry history.</div>
+					</div>
+					<form
+						method="POST"
+						action="/backups/config/import"
+						enctype="multipart/form-data"
+						data-confirm="Import this JSON configuration? Merge adds to your current setup; Replace takes an automatic SQLite safety snapshot first and replaces racks, cables, IPAM, monitors, and dashboards while keeping users and webhooks."
+						class="space-y-4 border-t border-line pt-4 text-xs"
+					>
+						<h3 class="text-xs font-semibold text-ink">Import JSON configuration</h3>
+						<div>
+							<label for="config-file-input" class="block text-mute mb-1.5">Backup JSON file (max 10 MiB)</label>
+							<input
+								id="config-file-input"
+								type="file"
+								name="config_file"
+								accept=".json,application/json"
+								required
+								class="block w-full rounded border border-line bg-well px-3 py-2 text-xs text-ink file:mr-3 file:rounded file:border-0 file:bg-raised file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-ink hover:file:bg-accent/20 cursor-pointer"
+							/>
+						</div>
+						<div>
+							<label for="import-mode-select" class="block text-mute mb-1.5">Import mode</label>
+							<select
+								id="import-mode-select"
+								name="mode"
+								class="w-full rounded border border-line bg-well px-3 py-2 text-xs text-ink focus:border-accent focus:outline-none"
+							>
+								<option value="merge">Merge — keep existing data and add imported items</option>
+								<option value="replace">Replace — wipe config and restore from JSON (keeps users &amp; webhooks)</option>
+							</select>
+						</div>
+						<div class="flex items-center justify-between gap-3 pt-1">
+							<span class="text-[11px] text-faint">Runs atomically inside a single SQLite transaction.</span>
+							<button
+								type="submit"
+								class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover transition-colors cursor-pointer shrink-0"
+							>Import JSON</button>
+						</div>
+					</form>
+				</div>
+			</section>
+			<!-- SQLite Hot Snapshots -->
+			<section class="rounded-md border border-line bg-panel overflow-hidden flex flex-col">
+				<div class="border-b border-line bg-well/50 px-5 py-3.5 flex items-center justify-between gap-3">
+					<div>
+						<h2 class="text-sm font-semibold text-ink">SQLite Hot Snapshots</h2>
+						<p class="text-xs text-mute mt-0.5">Full consistent <code class="font-mono text-ink">VACUUM INTO</code> database backups (includes users, credentials &amp; history).</p>
+					</div>
+					if data.BackupDir != "" {
+						<form method="POST" action="/backups/snapshots">
+							<button
+								type="submit"
+								class="rounded border border-line-strong bg-raised px-3 py-1.5 text-xs font-medium text-ink hover:border-accent transition-colors cursor-pointer whitespace-nowrap"
+							>Create snapshot</button>
+						</form>
+					}
+				</div>
+				<div class="p-5 space-y-4 flex-1">
+					<div class="grid grid-cols-3 gap-2.5 rounded border border-line bg-well/60 p-3 text-xs">
+						<div class="min-w-0">
+							<div class="text-[11px] text-mute">Schedule</div>
+							<div class="font-mono text-ink mt-0.5">
+								if data.BackupDir == "" || data.BackupInterval <= 0 {
+									Disabled
+								} else {
+									Every { data.BackupInterval.String() }
+								}
+							</div>
+						</div>
+						<div>
+							<div class="text-[11px] text-mute">Retention</div>
+							<div class="font-mono text-ink tabular mt-0.5">Keep { strconv.Itoa(data.BackupKeep) }</div>
+						</div>
+						<div class="min-w-0">
+							<div class="text-[11px] text-mute">Directory</div>
+							<div class="font-mono text-ink truncate mt-0.5" title={ data.BackupDir }>
+								if data.BackupDir == "" {
+									n/a (in-memory)
+								} else {
+									{ data.BackupDir }
+								}
+							</div>
+						</div>
+					</div>
+					if len(data.Snapshots) == 0 {
+						<div class="rounded border border-dashed border-line p-6 text-center text-xs text-mute">
+							No local snapshots yet. Click <span class="text-ink font-medium">Create snapshot</span> or wait for the next scheduled run.
+						</div>
+					} else {
+						<div class="rounded border border-line overflow-hidden">
+							<table class="w-full text-left text-xs font-mono tabular">
+								<thead class="border-b border-line bg-well/40 font-sans text-[11px] text-mute">
+									<tr>
+										<th class="py-2 px-3 font-medium">Snapshot</th>
+										<th class="py-2 px-2.5 font-medium">Size</th>
+										<th class="py-2 px-2.5 font-medium">Created (UTC)</th>
+										<th class="py-2 px-3 font-medium text-right">Actions</th>
+									</tr>
+								</thead>
+								<tbody class="divide-y divide-line/60">
+									for _, snap := range data.Snapshots {
+										<tr class="hover:bg-raised/40">
+											<td class="py-2 px-3 text-ink truncate max-w-[210px]" title={ snap.Name }>{ snap.Name }</td>
+											<td class="py-2 px-2.5 text-mute whitespace-nowrap">{ FormatBytes(snap.SizeBytes) }</td>
+											<td class="py-2 px-2.5 text-faint whitespace-nowrap">{ snap.ModTime.UTC().Format("2006-01-02 15:04") }</td>
+											<td class="py-2 px-3 text-right whitespace-nowrap">
+												<div class="inline-flex items-center gap-2 font-sans">
+													<a
+														href={ templ.SafeURL("/backups/snapshots/" + snap.Name) }
+														class="text-accent hover:underline"
+													>Download</a>
+													<form
+														method="POST"
+														action={ templ.SafeURL("/backups/snapshots/" + snap.Name + "/delete") }
+														data-confirm={ fmt.Sprintf("Delete local snapshot %s?", snap.Name) }
+													>
+														<button type="submit" class="text-bad hover:underline cursor-pointer">Delete</button>
+													</form>
+												</div>
+											</td>
+										</tr>
+									}
+								</tbody>
+							</table>
+						</div>
+					}
+				</div>
+			</section>
+		</div>
+	}
+}

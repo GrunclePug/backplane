@@ -186,6 +186,15 @@ func (s *Server) routes() {
 
 	// Audit Log.
 	auth("GET /audit", s.handleAuditPage)
+
+	// Backups & Config Export/Import.
+	auth("GET /backups", s.handleBackupsPage)
+	auth("GET /backups/config.json", s.handleExportConfigJSON)
+	auth("POST /backups/config/import", s.handleImportConfigJSON)
+	auth("GET /backups/sqlite", s.handleDownloadSQLiteBackup)
+	auth("POST /backups/snapshots", s.handleCreateSnapshot)
+	auth("GET /backups/snapshots/{name}", s.handleDownloadSnapshot)
+	auth("POST /backups/snapshots/{name}/delete", s.handleDeleteSnapshot)
 }
 
 func (s *Server) requestLogger(next http.Handler) http.Handler {

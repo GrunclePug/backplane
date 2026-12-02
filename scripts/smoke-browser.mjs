@@ -379,10 +379,18 @@ async function main() {
     }
     console.log(`PASS: IPAM Next Free IP populated ${nextIP}`);
 
-    // 7. Spot-check Dashboards, Probes, Integrations, Templates, Account for zero CSP/console errors
+    // 7. Spot-check Dashboards, Probes, Integrations, Templates, Account, and Backups (+ local snapshot creation)
     for (const p of ["/dashboards/1", "/probes", "/integrations", "/templates", "/account"]) {
       await navigate(p);
     }
+    await navigate("/backups");
+    await cdp.eval(`document.querySelector('form[action="/backups/snapshots"] button[type="submit"]').click()`);
+    await waitForCondition(
+      cdp,
+      `document.body?.textContent?.includes("backplane-snapshot-")`,
+      "local sqlite snapshot created"
+    );
+    console.log("PASS: Backups page created and listed a live SQLite hot snapshot");
 
     // 8. Navigate back to /racks/1 so an SSE stream is actively open, then SIGTERM backplane and verify < 2s shutdown!
     await navigate("/racks/1");

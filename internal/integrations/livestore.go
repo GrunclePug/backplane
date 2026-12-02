@@ -172,6 +172,17 @@ func (ls *LiveStore) Delete(integrationID int64) {
 	ls.mu.Unlock()
 }
 
+// RetainOnly drops snapshots for any integration ID not present in keep.
+func (ls *LiveStore) RetainOnly(keep map[int64]bool) {
+	ls.mu.Lock()
+	for id := range ls.snaps {
+		if !keep[id] {
+			delete(ls.snaps, id)
+		}
+	}
+	ls.mu.Unlock()
+}
+
 // Snapshot returns a copy of integrationID's current snapshot if present.
 func (ls *LiveStore) Snapshot(integrationID int64) (IntegrationSnapshot, bool) {
 	ls.mu.RLock()

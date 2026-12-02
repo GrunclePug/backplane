@@ -18,6 +18,7 @@ A self-hosted server rack designer, live UniFi/homelab visualizer, and control p
 * **Health probes & incident alerting**: hybrid ICMP, TCP, and HTTP monitors with optional self-signed TLS skip, consecutive-failure flap damping, tracked open/resolved incidents, device-linked health badges in the rack elevation, and retried status-checked Discord or generic JSON webhooks with a built-in Test button.
 * **Custom & public LAN kiosk dashboards**: compose live rack elevations, switch port strips, metric tiles with editable warning/danger thresholds, probe groups, IPAM summaries, and editable quick-link cards. Dashboards start private by default and can be toggled to read-only public LAN kiosks at `/d/<slug>` (with optional `?token=` and iframe support).
 * **Hardened session auth & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login with password rotation (`/account`), per-IP login rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging.
+* **Backups, JSON export/import & SQLite snapshots**: one-click `VACUUM INTO` hot SQLite downloads, scheduled local snapshots with automatic retention pruning, and portable secret-free JSON config export/import (atomic `merge` or `replace` with automatic pre-import safety snapshots) under **Backups** (`/backups`).
 * **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS (auto-detected x64/arm64 with pinned SHA-256 verification), vendored HTMX 2.0.10, and SQLite via `modernc.org/sqlite`.
 
 ## Installation
@@ -73,6 +74,9 @@ Settings are read from environment variables, loaded from `-env` (default `.env`
 | `BACKPLANE_PROBE_TIMEOUT` | | `5s` | Timeout per health probe execution |
 | `BACKPLANE_HISTORY_RETENTION` | | `168h` | Retention window for probe latency history |
 | `BACKPLANE_DEMO_SEED` | `-demo` | `false` | Seed a sample rack and simulator feed on an empty database |
+| `BACKPLANE_BACKUP_DIR` | | `<db-dir>/backups` | Directory for scheduled and manual local SQLite snapshots |
+| `BACKPLANE_BACKUP_INTERVAL` | | `24h` | Scheduled SQLite snapshot interval (`0` disables; minimum `5m`) |
+| `BACKPLANE_BACKUP_KEEP` | | `7` | Number of local SQLite snapshots retained after pruning (`1`–`365`) |
 | | `-env` | `.env` | Path to optional `.env` file |
 | | `-version` | | Print version and exit |
 

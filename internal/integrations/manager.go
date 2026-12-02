@@ -131,6 +131,44 @@ func (m *Manager) ReloadIntegration(ctx context.Context, id int64) {
 	m.startWorkerLockedCheck(it)
 }
 
+// ReconcileAll aligns running integration workers and in-memory live snapshots with the database
+// (e.g. after importing a configuration backup).
+func (m *Manager) ReconcileAll(ctx context.Context) {
+	ints, err := m.store.ListIntegrations(ctx)
+	if err != nil {
+		m.logger.Error("reconcile integrations", "err", err)
+		return
+	}
+	enabledByID := make(map[int64]store.Integration, len(ints))
+	keepLive := make(map[int64]bool, len(ints))
+	for _, it := range ints {
+		if it.Enabled {
+			enabledByID[it.ID] = it
+			keepLive[it.ID] = true
+		}
+	}
+
+	m.mu.Lock()
+	for id, w := range m.workers {
+		if _, ok := enabledByID[id]; !ok {
+			w.cancel()
+			closeClientIdle(w.client)
+			delete(m.workers, id)
+		}
+	}
+	m.mu.Unlock()
+
+	m.live.RetainOnly(keepLive)
+
+	for _, it := range enabledByID {
+		m.stopWorker(it.ID)
+		m.startWorkerLockedCheck(it)
+	}
+	if m.broker != nil {
+		m.broker.Publish("live", "reconciled")
+	}
+}
+
 func (m *Manager) stopWorker(id int64) {
 	m.mu.Lock()
 	if w, ok := m.workers[id]; ok {

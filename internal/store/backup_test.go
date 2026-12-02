@@ -1,0 +1,382 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestVacuumIntoAndSnapshots(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "live.db")
+	backupDir := filepath.Join(dir, "backups")
+
+	st, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("open live store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if err := st.SeedBuiltins(ctx); err != nil {
+		t.Fatalf("seed builtins: %v", err)
+	}
+	if err := st.SeedDemoData(ctx); err != nil {
+		t.Fatalf("seed demo: %v", err)
+	}
+	if _, err := st.CreateInitialUser(ctx, "admin", "password123"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	// Create 3 snapshots with keep=2; oldest should be pruned automatically.
+	var last SnapshotInfo
+	for range 3 {
+		info, err := st.CreateSnapshot(ctx, backupDir, 2)
+		if err != nil {
+			t.Fatalf("create snapshot: %v", err)
+		}
+		if info.SizeBytes <= 0 {
+			t.Fatalf("expected non-empty snapshot, got %d bytes", info.SizeBytes)
+		}
+		last = info
+	}
+
+	snaps, err := ListSnapshots(backupDir)
+	if err != nil {
+		t.Fatalf("list snapshots: %v", err)
+	}
+	if len(snaps) != 2 {
+		t.Fatalf("expected retention keep=2 snapshots, got %d", len(snaps))
+	}
+
+	// Open the snapshot independently as a standalone SQLite database and verify contents + integrity.
+	snapPath, err := ResolveSnapshotPath(backupDir, last.Name)
+	if err != nil {
+		t.Fatalf("resolve snapshot path: %v", err)
+	}
+	snapStore, err := Open(ctx, snapPath)
+	if err != nil {
+		t.Fatalf("open snapshot db: %v", err)
+	}
+	defer func() { _ = snapStore.Close() }()
+
+	var integrity string
+	if err := snapStore.db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil {
+		t.Fatalf("integrity check: %v", err)
+	}
+	if integrity != "ok" {
+		t.Fatalf("expected integrity_check=ok, got %q", integrity)
+	}
+	users, err := snapStore.UserCount(ctx)
+	if err != nil || users != 1 {
+		t.Fatalf("expected 1 user in snapshot, got %d (err=%v)", users, err)
+	}
+	racks, err := snapStore.ListRacks(ctx)
+	if err != nil || len(racks) != 1 {
+		t.Fatalf("expected 1 rack in snapshot, got %d (err=%v)", len(racks), err)
+	}
+
+	// Path traversal and invalid snapshot names must be rejected.
+	for _, bad := range []string{"../live.db", "sub/backplane-snapshot-1.db", "other.db", "", "backplane-snapshot-missing.db"} {
+		if _, err := ResolveSnapshotPath(backupDir, bad); err == nil {
+			t.Fatalf("expected ResolveSnapshotPath(%q) to fail", bad)
+		}
+	}
+
+	// Symlinks inside backupDir must be rejected even with a valid filename.
+	linkPath := filepath.Join(backupDir, "backplane-snapshot-symlink.db")
+	if err := os.Symlink(dbPath, linkPath); err == nil {
+		if _, err := ResolveSnapshotPath(backupDir, "backplane-snapshot-symlink.db"); err == nil {
+			t.Fatal("expected symlink snapshot to be rejected")
+		}
+	}
+
+	if err := DeleteSnapshot(backupDir, last.Name); err != nil {
+		t.Fatalf("delete snapshot: %v", err)
+	}
+	remaining, err := ListSnapshots(backupDir)
+	if err != nil {
+		t.Fatalf("list after delete: %v", err)
+	}
+	if len(remaining) != 1 {
+		t.Fatalf("expected 1 snapshot after delete, got %d", len(remaining))
+	}
+}
+
+func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
+	ctx := context.Background()
+	src, err := Open(ctx, filepath.Join(t.TempDir(), "src.db"))
+	if err != nil {
+		t.Fatalf("open src: %v", err)
+	}
+	defer func() { _ = src.Close() }()
+
+	if err := src.SeedBuiltins(ctx); err != nil {
+		t.Fatalf("seed builtins: %v", err)
+	}
+	if err := src.SeedDemoData(ctx); err != nil {
+		t.Fatalf("seed demo: %v", err)
+	}
+	if _, err := src.CreateInitialUser(ctx, "srcadmin", "srcpassword123"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	sites, _ := src.ListSites(ctx)
+	// Add an integration with secrets that must NEVER appear in the JSON export.
+	unifiInt, err := src.CreateIntegration(ctx, Integration{
+		SiteID:          sites[0].ID,
+		Name:            "Lab UniFi",
+		Kind:            "unifi",
+		BaseURL:         "https://unifi.example.invalid",
+		SiteRef:         "default",
+		APIKey:          "SUPER_SECRET_UNIFI_KEY_999",
+		LocalUsername:   "localadmin",
+		LocalPassword:   "SUPER_SECRET_LOCAL_PASS_888",
+		InsecureTLS:     true,
+		Enabled:         true,
+		PollIntervalSec: 20,
+	})
+	if err != nil {
+		t.Fatalf("create unifi integration: %v", err)
+	}
+
+	// Add a custom template and a webhook with secret token.
+	if _, err := src.CreateDeviceTemplate(ctx, DeviceTemplate{
+		Manufacturer: "CustomLab",
+		Model:        "Shelf-2U",
+		Category:     "shelf",
+		UHeight:      2,
+		DepthMM:      450,
+		WeightKG:     3.2,
+		WattageW:     0,
+		FaceStyle:    "shelf",
+		Ports:        []TemplatePort{{Idx: 1, Name: "Eth 1", Kind: "rj45"}},
+	}); err != nil {
+		t.Fatalf("create custom template: %v", err)
+	}
+	if err := src.CreateAlertWebhook(ctx, "Discord", "discord", "https://discord.example.invalid/api/webhooks/123/SECRET_WEBHOOK_TOKEN"); err != nil {
+		t.Fatalf("create webhook: %v", err)
+	}
+
+	// Set a secret dashboard access_token to verify it is stripped from JSON export.
+	dashes, _ := src.ListDashboards(ctx)
+	dashes[0].AccessToken = "SECRET_KIOSK_TOKEN_777"
+	if err := src.UpdateDashboard(ctx, dashes[0]); err != nil {
+		t.Fatalf("update dashboard token: %v", err)
+	}
+	// Inject a quick_links widget with a javascript: URL to confirm import sanitization.
+	if _, err := src.CreateDashboardWidget(ctx, DashboardWidget{
+		DashboardID: dashes[0].ID,
+		Title:       "Links",
+		Kind:        "quick_links",
+		ColSpan:     4,
+		RowSpan:     2,
+		ConfigJSON:  `{"links":[{"label":"Safe","href":"https://example.invalid"},{"label":"Bad","href":"javascript:alert(1)"}]}`,
+	}); err != nil {
+		t.Fatalf("create quick_links widget: %v", err)
+	}
+
+	bundle, err := src.ExportConfig(ctx, "0.4.0")
+	if err != nil {
+		t.Fatalf("export config: %v", err)
+	}
+	if bundle.FormatVersion != ConfigBundleVersion || !bundle.SecretsRedacted {
+		t.Fatalf("unexpected bundle header: version=%d redacted=%v", bundle.FormatVersion, bundle.SecretsRedacted)
+	}
+
+	rawJSON, err := json.MarshalIndent(bundle, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal bundle: %v", err)
+	}
+	jsonText := string(rawJSON)
+	for _, secret := range []string{"SUPER_SECRET_UNIFI_KEY_999", "SUPER_SECRET_LOCAL_PASS_888", "SECRET_WEBHOOK_TOKEN", "SECRET_KIOSK_TOKEN_777", "srcpassword123"} {
+		if strings.Contains(jsonText, secret) {
+			t.Fatalf("JSON export leaked secret %q", secret)
+		}
+	}
+
+	// Decode back from JSON to simulate real file upload.
+	var decoded ConfigBundle
+	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
+		t.Fatalf("unmarshal exported bundle: %v", err)
+	}
+
+	// Import into a brand-new database with an existing user + webhook and dummy prior rack to shift IDs!
+	dst, err := Open(ctx, filepath.Join(t.TempDir(), "dst.db"))
+	if err != nil {
+		t.Fatalf("open dst: %v", err)
+	}
+	defer func() { _ = dst.Close() }()
+
+	if err := dst.SeedBuiltins(ctx); err != nil {
+		t.Fatalf("seed dst builtins: %v", err)
+	}
+	if _, err := dst.CreateInitialUser(ctx, "dstadmin", "dstpassword123"); err != nil {
+		t.Fatalf("create dst user: %v", err)
+	}
+	if err := dst.CreateAlertWebhook(ctx, "ExistingHook", "generic", "https://hooks.example.invalid/keep"); err != nil {
+		t.Fatalf("create dst webhook: %v", err)
+	}
+	// Create and delete a dummy site/rack so autoincrement IDs in dst differ from src!
+	tmpSite, _ := dst.CreateSite(ctx, "Temp", "temp", "")
+	tmpRack, _ := dst.CreateRack(ctx, Rack{SiteID: tmpSite.ID, Name: "Old Rack", UHeight: 12})
+	_ = dst.DeleteRack(ctx, tmpRack.ID)
+
+	summary, err := dst.ImportConfig(ctx, decoded, ImportModeReplace)
+	if err != nil {
+		t.Fatalf("replace import failed: %v", err)
+	}
+	if summary.Racks != 1 || summary.Devices == 0 || summary.Cables == 0 || summary.Templates != 1 {
+		t.Fatalf("unexpected import summary: %+v", summary)
+	}
+	if summary.RedactedIntegrations != 1 {
+		t.Fatalf("expected 1 redacted non-demo integration, got %d", summary.RedactedIntegrations)
+	}
+
+	// Verify users and webhooks were preserved across replace import.
+	if uCnt, _ := dst.UserCount(ctx); uCnt != 1 {
+		t.Fatalf("expected dst user preserved, got %d", uCnt)
+	}
+	hooks, _ := dst.ListAlertWebhooks(ctx)
+	if len(hooks) != 1 || hooks[0].Name != "ExistingHook" {
+		t.Fatalf("expected dst webhook preserved, got %+v", hooks)
+	}
+
+	// Verify non-demo integration was imported disabled with empty credentials.
+	dstInts, _ := dst.ListIntegrations(ctx)
+	foundUnifi := false
+	for _, it := range dstInts {
+		if it.Name == unifiInt.Name {
+			foundUnifi = true
+			if it.Enabled || it.APIKey != "" || it.LocalPassword != "" {
+				t.Fatalf("expected imported unifi integration disabled with empty secrets, got enabled=%v key=%q", it.Enabled, it.APIKey)
+			}
+		}
+	}
+	if !foundUnifi {
+		t.Fatal("imported unifi integration not found")
+	}
+
+	// Verify dashboard widget rack_id was remapped to dst's new rack ID (not src's old ID!) and javascript: link sanitized.
+	dstRacks, _ := dst.ListRacks(ctx)
+	if len(dstRacks) != 1 {
+		t.Fatalf("expected 1 rack in dst, got %d", len(dstRacks))
+	}
+	dstDashes, _ := dst.ListDashboards(ctx)
+	if len(dstDashes) != 1 {
+		t.Fatalf("expected 1 dashboard in dst, got %d", len(dstDashes))
+	}
+	widgets, _ := dst.ListDashboardWidgets(ctx, dstDashes[0].ID)
+	sawRemappedRack := false
+	sawSanitizedLink := false
+	for _, w := range widgets {
+		if w.Kind == "rack_elevation" {
+			var cfg map[string]any
+			_ = json.Unmarshal([]byte(w.ConfigJSON), &cfg)
+			if rid, ok := jsonInt64(cfg["rack_id"]); ok && rid == dstRacks[0].ID {
+				sawRemappedRack = true
+			}
+		}
+		if w.Kind == "quick_links" {
+			if strings.Contains(w.ConfigJSON, "javascript:") {
+				t.Fatalf("expected javascript: href sanitized on import, got %s", w.ConfigJSON)
+			}
+			sawSanitizedLink = true
+		}
+	}
+	if !sawRemappedRack {
+		t.Fatalf("expected rack_elevation widget rack_id remapped to %d", dstRacks[0].ID)
+	}
+	if !sawSanitizedLink {
+		t.Fatal("expected quick_links widget present and sanitized")
+	}
+
+	// Merge mode should add a second copy of the rack without clobbering existing racks or integrations.
+	mergeSum, err := dst.ImportConfig(ctx, decoded, ImportModeMerge)
+	if err != nil {
+		t.Fatalf("merge import failed: %v", err)
+	}
+	if mergeSum.Racks != 1 {
+		t.Fatalf("expected merge to add 1 rack, got %+v", mergeSum)
+	}
+	racksAfterMerge, _ := dst.ListRacks(ctx)
+	if len(racksAfterMerge) != 2 {
+		t.Fatalf("expected 2 racks after merge, got %d", len(racksAfterMerge))
+	}
+}
+
+func TestValidateConfigBundleRejectsInvalidBundles(t *testing.T) {
+	cases := []struct {
+		name   string
+		bundle ConfigBundle
+	}{
+		{
+			name:   "wrong format version",
+			bundle: ConfigBundle{FormatVersion: 99},
+		},
+		{
+			name: "device U collision",
+			bundle: ConfigBundle{
+				FormatVersion: 1,
+				Sites:         []BackupSite{{Name: "Lab", Slug: "lab"}},
+				Racks: []BackupRack{{
+					Ref:      "r1",
+					SiteSlug: "lab",
+					Name:     "R1",
+					UHeight:  12,
+					Devices: []BackupDevice{
+						{Ref: "d1", Name: "A", UPosition: 2, UHeight: 2, Face: "front"},
+						{Ref: "d2", Name: "B", UPosition: 3, UHeight: 1, Face: "full"},
+					},
+				}},
+			},
+		},
+		{
+			name: "double cable on same port",
+			bundle: ConfigBundle{
+				FormatVersion: 1,
+				Sites:         []BackupSite{{Name: "Lab", Slug: "lab"}},
+				Racks: []BackupRack{{
+					Ref:      "r1",
+					SiteSlug: "lab",
+					Name:     "R1",
+					UHeight:  12,
+					Devices: []BackupDevice{
+						{Ref: "d1", Name: "SW", UPosition: 1, UHeight: 1, Face: "front", Ports: []BackupPort{{PortIdx: 1, Name: "P1", Kind: "rj45"}, {PortIdx: 2, Name: "P2", Kind: "rj45"}}},
+						{Ref: "d2", Name: "SRV", UPosition: 2, UHeight: 1, Face: "front", Ports: []BackupPort{{PortIdx: 1, Name: "NIC1", Kind: "rj45"}}},
+					},
+					Cables: []BackupCable{
+						{DeviceARef: "d1", PortAIdx: 1, DeviceBRef: "d2", PortBIdx: 1},
+						{DeviceARef: "d1", PortAIdx: 2, DeviceBRef: "d2", PortBIdx: 1},
+					},
+				}},
+			},
+		},
+		{
+			name: "ip outside network cidr",
+			bundle: ConfigBundle{
+				FormatVersion: 1,
+				Sites:         []BackupSite{{Name: "Lab", Slug: "lab"}},
+				Networks: []BackupNetwork{{
+					SiteSlug: "lab",
+					Name:     "Mgmt",
+					CIDR:     "192.0.2.0/24",
+					Allocations: []BackupAllocation{
+						{IP: "198.51.100.5", Status: "static"},
+					},
+				}},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateConfigBundle(tc.bundle); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+}
