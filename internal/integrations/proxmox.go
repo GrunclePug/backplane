@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +22,7 @@ import (
 // ProxmoxProvider talks to the Proxmox VE REST API using PVEAPIToken authentication.
 type ProxmoxProvider struct{}
 
-// flexInt decodes a JSON number or quoted integer string (Proxmox LXC endpoints may emit either).
+// flexInt decodes a JSON number, quoted integer string, null, or non-numeric placeholder (e.g. "N/A").
 type flexInt int
 
 func (f *flexInt) UnmarshalJSON(b []byte) error {
@@ -32,24 +34,65 @@ func (f *flexInt) UnmarshalJSON(b []byte) error {
 	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
 		unq, err := strconv.Unquote(s)
 		if err != nil {
-			return err
+			*f = 0
+			return nil
 		}
+		unq = strings.TrimSpace(unq)
 		if unq == "" {
 			*f = 0
 			return nil
 		}
 		n, err := strconv.Atoi(unq)
 		if err != nil {
-			return err
+			*f = 0
+			return nil
 		}
 		*f = flexInt(n)
 		return nil
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil {
-		return err
+		if fl, ferr := strconv.ParseFloat(s, 64); ferr == nil {
+			*f = flexInt(int(fl))
+			return nil
+		}
+		*f = 0
+		return nil
 	}
 	*f = flexInt(n)
+	return nil
+}
+
+// flexInt64 decodes a JSON integer, float, quoted number string, or null into int64.
+type flexInt64 int64
+
+func (f *flexInt64) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" {
+		*f = 0
+		return nil
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		unq, err := strconv.Unquote(s)
+		if err != nil {
+			*f = 0
+			return nil
+		}
+		s = strings.TrimSpace(unq)
+		if s == "" {
+			*f = 0
+			return nil
+		}
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		*f = flexInt64(n)
+		return nil
+	}
+	if fl, err := strconv.ParseFloat(s, 64); err == nil {
+		*f = flexInt64(int64(fl))
+		return nil
+	}
+	*f = 0
 	return nil
 }
 
@@ -212,9 +255,168 @@ func (p *ProxmoxProvider) Poll(ctx context.Context, client *http.Client, cfg sto
 		return store.SnapshotPayload{}, err
 	}
 
-	// Best-effort guest IP lookup with bounded concurrency.
+	// Best-effort per-node hardware discovery (physical NICs + physical drives) and guest IPs.
+	p.populateNodeHardware(ctx, client, cfg, &snap)
 	p.populateGuestIPs(ctx, client, cfg, snap.Guests)
+	if len(snap.Ports) > 0 {
+		snap.Capabilities = append(snap.Capabilities, "interfaces")
+	}
+	if len(snap.Drives) > 0 {
+		snap.Capabilities = append(snap.Capabilities, "drives")
+	}
 	return snap, nil
+}
+
+type pveNetIface struct {
+	Iface       string  `json:"iface"`
+	Type        string  `json:"type"` // eth, bridge, bond, vlan, ...
+	Active      flexInt `json:"active"`
+	Address     string  `json:"address"`
+	CIDR        string  `json:"cidr"`
+	BridgePorts string  `json:"bridge_ports"`
+	Slaves      string  `json:"slaves"`
+	Comments    string  `json:"comments"`
+	Speed       flexInt `json:"speed"`
+}
+
+type pveDisk struct {
+	DevPath string    `json:"devpath"`
+	Type    string    `json:"type"` // nvme, ssd, hdd, unknown
+	Model   string    `json:"model"`
+	Vendor  string    `json:"vendor"`
+	Serial  string    `json:"serial"`
+	Size    flexInt64 `json:"size"`
+	Health  string    `json:"health"`
+	RPM     flexInt   `json:"rpm"`
+	Used    string    `json:"used"`
+	Bus     string    `json:"bus"`
+}
+
+func (p *ProxmoxProvider) populateNodeHardware(ctx context.Context, client *http.Client, cfg store.Integration, snap *store.SnapshotPayload) {
+	for i := range snap.Devices {
+		dev := &snap.Devices[i]
+		if dev.Kind != "proxmox_node" || dev.State != "online" {
+			continue
+		}
+		escNode := url.PathEscape(dev.ExternalID)
+
+		// 1. Physical network interfaces via GET /nodes/{node}/network.
+		netCtx, netCancel := context.WithTimeout(ctx, 4*time.Second)
+		var netResp pveEnvelope[[]pveNetIface]
+		if _, err := p.doJSON(netCtx, client, cfg, http.MethodGet, "/nodes/"+escNode+"/network", &netResp); err == nil {
+			memberOf := map[string]string{}
+			activeParent := map[string]bool{}
+			var eths []pveNetIface
+			for _, nif := range netResp.Data {
+				if dev.IP == "" {
+					if ip := firstUsableIP(nif.CIDR); ip != "" {
+						dev.IP = ip
+					} else if ip := firstUsableIP(nif.Address); ip != "" {
+						dev.IP = ip
+					}
+				}
+				switch strings.ToLower(strings.TrimSpace(nif.Type)) {
+				case "bridge", "ovsbridge":
+					for _, m := range strings.Fields(nif.BridgePorts) {
+						memberOf[m] = nif.Iface
+						if int(nif.Active) > 0 {
+							activeParent[m] = true
+						}
+					}
+				case "bond", "ovsbond":
+					for _, m := range strings.Fields(nif.Slaves) {
+						memberOf[m] = nif.Iface
+						if int(nif.Active) > 0 {
+							activeParent[m] = true
+						}
+					}
+				case "eth":
+					if nif.Iface != "" && !isVirtualInterface(nif.Iface) {
+						eths = append(eths, nif)
+					}
+				}
+			}
+			slices.SortFunc(eths, func(a, b pveNetIface) int {
+				return naturalCompare(a.Iface, b.Iface)
+			})
+			for idx, nif := range eths {
+				up := int(nif.Active) > 0 || activeParent[nif.Iface]
+				state := "DOWN"
+				if up {
+					state = "UP"
+				}
+				speed := int(nif.Speed)
+				hint := strings.TrimSpace(nif.Iface + " " + nif.Comments)
+				if speed <= 0 {
+					speed = parseMediaSpeedMbps(nif.Comments)
+				}
+				conn := connectorForSpeedAndHint(speed, hint)
+				activeSpeed := 0
+				if up {
+					activeSpeed = speed
+				}
+				netLabel := memberOf[nif.Iface]
+				if netLabel == "" && nif.CIDR != "" {
+					netLabel = nif.CIDR
+				}
+				snap.Ports = append(snap.Ports, store.LivePort{
+					IntegrationID:    cfg.ID,
+					DeviceExternalID: dev.ExternalID,
+					PortIdx:          idx + 1,
+					Name:             nif.Iface,
+					Connector:        conn,
+					State:            state,
+					SpeedMbps:        activeSpeed,
+					MaxSpeedMbps:     speed,
+					NativeNetwork:    netLabel,
+				})
+			}
+		}
+		netCancel()
+
+		// 2. Physical disks via GET /nodes/{node}/disks/list.
+		diskCtx, diskCancel := context.WithTimeout(ctx, 5*time.Second)
+		var diskResp pveEnvelope[[]pveDisk]
+		if _, err := p.doJSON(diskCtx, client, cfg, http.MethodGet, "/nodes/"+escNode+"/disks/list", &diskResp); err == nil {
+			var nodeDrives []store.LiveDrive
+			for _, dk := range diskResp.Data {
+				base := filepath.Base(strings.TrimSpace(dk.DevPath))
+				if !isPhysicalDiskName(base) || int64(dk.Size) <= 0 {
+					continue
+				}
+				model := strings.TrimSpace(dk.Model)
+				if vendor := strings.TrimSpace(dk.Vendor); vendor != "" && model != "" && !strings.HasPrefix(strings.ToLower(model), strings.ToLower(vendor)) && !strings.EqualFold(vendor, "ATA") {
+					model = vendor + " " + model
+				}
+				rpm := max(0, int(dk.RPM))
+				dt := classifyDriveType(base, dk.Type, dk.Bus, model, rpm, -1)
+				iface := classifyDriveInterface(base, dk.Bus, model)
+				if iface == "" && dt == "nvme" {
+					iface = "NVMe"
+				}
+				pool := strings.TrimSpace(dk.Used)
+				if strings.EqualFold(pool, "unused") {
+					pool = ""
+				}
+				nodeDrives = append(nodeDrives, store.LiveDrive{
+					IntegrationID:    cfg.ID,
+					DeviceExternalID: dev.ExternalID,
+					Name:             base,
+					DriveType:        dt,
+					Model:            model,
+					Serial:           strings.TrimSpace(dk.Serial),
+					Interface:        iface,
+					SizeBytes:        int64(dk.Size),
+					RPM:              rpm,
+					Health:           normalizeDriveHealth(dk.Health),
+					Pool:             pool,
+				})
+			}
+			sortLiveDrives(nodeDrives)
+			snap.Drives = append(snap.Drives, nodeDrives...)
+		}
+		diskCancel()
+	}
 }
 
 func (p *ProxmoxProvider) pollNodesFallback(ctx context.Context, client *http.Client, cfg store.Integration, filterNode string, snap *store.SnapshotPayload) error {

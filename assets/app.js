@@ -90,8 +90,8 @@
     });
   });
 
-  let lastPortClickTs = 0;
-  let lastChildClickTs = 0;
+  let lastPortClickTs = -1000;
+  let lastChildClickTs = -1000;
 
   // Prevent parent device inspector HTMX requests when clicking a nested port, hosted child device, or while in Patch Mode.
   document.addEventListener("htmx:beforeRequest", (e) => {

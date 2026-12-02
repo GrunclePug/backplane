@@ -221,6 +221,11 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 				t.Fatalf("create rear cable to hosted modem for backup: %v", err)
 			}
 		}
+		if _, err := src.CreateDeviceDrive(ctx, srcRacks[0].ID, srcModem.ID, DeviceDrive{
+			Name: "nvme0n1", DriveType: "nvme", Model: "WD SN810", Interface: "NVMe", SizeBytes: 512_000_000_000, Source: "auto",
+		}); err != nil {
+			t.Fatalf("create drive for backup roundtrip: %v", err)
+		}
 	}
 
 	bundle, err := src.ExportConfig(ctx, "0.7.0")
@@ -327,6 +332,10 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 	impModemPorts, _ := dst.ListDevicePorts(ctx, importedModem.ID)
 	if len(impModemPorts) != 1 || impModemPorts[0].Face != "rear" || impModemPorts[0].SpeedMbps != 2500 {
 		t.Fatalf("expected imported Hosted Modem port face=rear speed=2500, got %+v", impModemPorts)
+	}
+	impModemDrives, _ := dst.ListDeviceDrives(ctx, importedModem.ID)
+	if len(impModemDrives) != 1 || impModemDrives[0].DriveType != "nvme" || impModemDrives[0].SizeBytes != 512_000_000_000 {
+		t.Fatalf("expected imported Hosted Modem NVMe drive preserved, got %+v", impModemDrives)
 	}
 	dstDashes, _ := dst.ListDashboards(ctx)
 	if len(dstDashes) != 1 {

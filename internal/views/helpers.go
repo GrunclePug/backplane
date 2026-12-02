@@ -255,6 +255,7 @@ type RackViewData struct {
 	Rows             []RackRow
 	RearRows         []RackRow
 	PortsByDev       map[int64][]store.DevicePort
+	DrivesByDev      map[int64][]store.DeviceDrive
 	Cables           []store.Cable
 	SuggestedCables  []SuggestedCable
 	Live             store.RackLiveState
@@ -296,6 +297,8 @@ type DeviceInspectorData struct {
 	AttachableDevices []store.Device
 	Templates         []store.DeviceTemplate
 	Ports             []store.DevicePort
+	Drives            []store.DeviceDrive
+	LiveDrives        map[string]store.LiveDrive
 	LiveDevice        *store.LiveDevice
 	LivePorts         map[int]store.LivePort
 	Outlets           []store.LiveOutlet
@@ -863,6 +866,189 @@ func FormatCableType(ct string) string {
 	default:
 		return strings.ToUpper(strings.ReplaceAll(ct, "_", " "))
 	}
+}
+
+// FormatPortKind returns a human-readable connector label ("RJ45", "SFP+", "SFP28", "QSFP", ...).
+func FormatPortKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "sfp":
+		return "SFP"
+	case "sfp_plus", "sfp+":
+		return "SFP+"
+	case "sfp28":
+		return "SFP28"
+	case "qsfp":
+		return "QSFP"
+	case "power":
+		return "Power"
+	case "console":
+		return "Console"
+	case "keystone":
+		return "Keystone"
+	default:
+		return "RJ45"
+	}
+}
+
+// ResolvedDeviceDrives returns persisted drives if present, otherwise falls back to live-discovered drives.
+func ResolvedDeviceDrives(persisted []store.DeviceDrive, live []store.LiveDrive) []store.DeviceDrive {
+	if len(persisted) > 0 {
+		return persisted
+	}
+	if len(live) == 0 {
+		return nil
+	}
+	out := make([]store.DeviceDrive, 0, len(live))
+	for i, ld := range live {
+		slot := ld.SlotIdx
+		if slot <= 0 {
+			slot = i + 1
+		}
+		out = append(out, store.DeviceDrive{
+			SlotIdx:   slot,
+			Name:      ld.Name,
+			DriveType: store.NormalizeDriveType(ld.DriveType),
+			Model:     ld.Model,
+			Serial:    ld.Serial,
+			Interface: ld.Interface,
+			SizeBytes: ld.SizeBytes,
+			RPM:       ld.RPM,
+			Pool:      ld.Pool,
+			Source:    "auto",
+		})
+	}
+	return out
+}
+
+// LiveDriveMap indexes live drives by block device name for fast tooltip/health lookup.
+func LiveDriveMap(live []store.LiveDrive) map[string]store.LiveDrive {
+	if len(live) == 0 {
+		return nil
+	}
+	m := make(map[string]store.LiveDrive, len(live))
+	for _, d := range live {
+		m[d.Name] = d
+	}
+	return m
+}
+
+// DriveTypeLabel formats a canonical drive_type into a short display tag ("NVMe", "SSD", "HDD", "Disk").
+func DriveTypeLabel(dt string) string {
+	switch store.NormalizeDriveType(dt) {
+	case "nvme":
+		return "NVMe"
+	case "ssd":
+		return "SSD"
+	case "hdd":
+		return "HDD"
+	default:
+		return "Disk"
+	}
+}
+
+// FormatDriveCapacity formats a physical disk size in SI units (TB / GB) matching hardware labels.
+func FormatDriveCapacity(b int64) string {
+	if b <= 0 {
+		return ""
+	}
+	f := float64(b)
+	switch {
+	case f >= 1e12:
+		tb := f / 1e12
+		if tb >= 10 || math.Abs(tb-math.Round(tb)) < 0.05 {
+			return fmt.Sprintf("%.0f TB", tb)
+		}
+		return fmt.Sprintf("%.1f TB", tb)
+	case f >= 1e9:
+		gb := f / 1e9
+		return fmt.Sprintf("%.0f GB", gb)
+	default:
+		return fmt.Sprintf("%.0f MB", f/1e6)
+	}
+}
+
+// DriveSummaryText summarizes a device's drives by type and total raw capacity (e.g. "2 NVMe · 6 HDD · 52 TB").
+func DriveSummaryText(drives []store.DeviceDrive) string {
+	if len(drives) == 0 {
+		return ""
+	}
+	var nvmeCnt, ssdCnt, hddCnt, otherCnt int
+	var totalBytes int64
+	for _, d := range drives {
+		totalBytes += d.SizeBytes
+		switch store.NormalizeDriveType(d.DriveType) {
+		case "nvme":
+			nvmeCnt++
+		case "ssd":
+			ssdCnt++
+		case "hdd":
+			hddCnt++
+		default:
+			otherCnt++
+		}
+	}
+	var parts []string
+	if nvmeCnt > 0 {
+		parts = append(parts, fmt.Sprintf("%d NVMe", nvmeCnt))
+	}
+	if ssdCnt > 0 {
+		parts = append(parts, fmt.Sprintf("%d SSD", ssdCnt))
+	}
+	if hddCnt > 0 {
+		parts = append(parts, fmt.Sprintf("%d HDD", hddCnt))
+	}
+	if otherCnt > 0 {
+		parts = append(parts, fmt.Sprintf("%d Disk", otherCnt))
+	}
+	if capStr := FormatDriveCapacity(totalBytes); capStr != "" {
+		parts = append(parts, capStr)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// DriveBayClass returns the CSS modifier classes for a typed drive bay sled on a rack faceplate.
+func DriveBayClass(d store.DeviceDrive, live *store.LiveDrive) string {
+	cls := "drive-bay drive-bay-" + store.NormalizeDriveType(d.DriveType)
+	if live != nil {
+		switch live.Health {
+		case "failed":
+			cls += " drive-health-failed"
+		case "degraded":
+			cls += " drive-health-degraded"
+		}
+	}
+	return cls
+}
+
+// DriveHoverTitle builds a concise hover tooltip describing a physical drive bay.
+func DriveHoverTitle(d store.DeviceDrive, live *store.LiveDrive) string {
+	var parts []string
+	if d.Name != "" {
+		parts = append(parts, d.Name)
+	}
+	typeStr := DriveTypeLabel(d.DriveType)
+	if d.RPM > 0 {
+		typeStr += fmt.Sprintf(" (%d RPM)", d.RPM)
+	}
+	parts = append(parts, typeStr)
+	if capStr := FormatDriveCapacity(d.SizeBytes); capStr != "" {
+		parts = append(parts, capStr)
+	}
+	if d.Model != "" {
+		parts = append(parts, d.Model)
+	}
+	if d.Pool != "" {
+		parts = append(parts, "pool: "+d.Pool)
+	}
+	if live != nil {
+		if live.TempC > 0 {
+			parts = append(parts, fmt.Sprintf("%.0f°C", live.TempC))
+		}
+		if live.Health != "" && live.Health != "unknown" {
+			parts = append(parts, live.Health)
+		}
+	}
+	return strings.Join(parts, " · ")
 }
 
 // PortKindClass returns port shape CSS modifier.

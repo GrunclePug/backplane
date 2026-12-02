@@ -322,10 +322,11 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 		for _, idx := range indices {
 			lp := livePorts[idx]
 			ports = append(ports, store.TemplatePort{
-				Idx:  lp.PortIdx,
-				Name: lp.Name,
-				Kind: connectorToTemplatePortKind(lp.Connector),
-				PoE:  lp.PoEEnabled || lp.PoEActive,
+				Idx:       lp.PortIdx,
+				Name:      lp.Name,
+				Kind:      connectorToTemplatePortKind(lp.Connector),
+				SpeedMbps: max(lp.MaxSpeedMbps, lp.SpeedMbps),
+				PoE:       lp.PoEEnabled || lp.PoEActive,
 			})
 		}
 	} else if len(tmplPorts) > 0 {
@@ -361,6 +362,7 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/integrations", "err", err.Error())
 		return
 	}
+	_, _, _, _ = s.ints.SyncBoundDeviceHardware(r.Context(), dev, false)
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "mount_live_device", "device", dev.Name, fmt.Sprintf("rack:%d U%d", rackID, uPos), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
 	http.Redirect(w, r, fmt.Sprintf("/racks/%d", rackID), http.StatusSeeOther)

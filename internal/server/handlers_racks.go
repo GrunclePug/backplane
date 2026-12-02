@@ -181,6 +181,10 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 	if err != nil {
 		return views.RackViewData{}, err
 	}
+	drivesByDev, err := s.store.ListRackDrives(ctx, rackID)
+	if err != nil {
+		return views.RackViewData{}, err
+	}
 	cables, err := s.store.ListRackCables(ctx, rackID)
 	if err != nil {
 		return views.RackViewData{}, err
@@ -225,6 +229,7 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 		Rows:             primaryRows,
 		RearRows:         rearRows,
 		PortsByDev:       portsByDev,
+		DrivesByDev:      drivesByDev,
 		Cables:           cables,
 		SuggestedCables:  suggested,
 		Live:             live,
@@ -640,6 +645,12 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		dev.WattageW = watts
 	}
 
+	prevIntID := int64(0)
+	if dev.IntegrationID != nil {
+		prevIntID = *dev.IntegrationID
+	}
+	prevExtID := dev.ExternalID
+
 	binding := strings.TrimSpace(r.FormValue("live_binding"))
 	if binding == "" {
 		dev.IntegrationID = nil
@@ -660,6 +671,20 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.UpdateDevice(r.Context(), dev); err != nil {
 		redirectWithMsg(w, r, targetURL, "err", err.Error())
 		return
+	}
+	// When binding to a live integration (or switching bindings), immediately auto-sync server/NAS ports and drives.
+	if dev.IntegrationID != nil && dev.ExternalID != "" {
+		bindingChanged := *dev.IntegrationID != prevIntID || dev.ExternalID != prevExtID
+		if bindingChanged {
+			s.ints.InvalidateHardwareCache(dev.ID)
+			syncPorts := dev.Category == "server" || dev.Category == "nas"
+			if !syncPorts {
+				if ld, ok := s.ints.Live().GetLiveDevice(*dev.IntegrationID, dev.ExternalID); ok {
+					syncPorts = ld.ProductLine == "server" || ld.ProductLine == "nas"
+				}
+			}
+			_, _, _, _ = s.ints.SyncBoundDeviceHardware(r.Context(), dev, syncPorts)
+		}
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_device", "device", dev.Name, fmt.Sprintf("U%d", dev.UPosition), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
@@ -704,9 +729,14 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		return views.DeviceInspectorData{}, err
 	}
 	ports, _ := s.store.ListDevicePorts(ctx, dev.ID)
+	drives, _ := s.store.ListDeviceDrives(ctx, dev.ID)
 	rackDevs, _ := s.store.ListRackDevices(ctx, dev.RackID)
 	probesByDev, _ := s.store.ListProbesByRack(ctx, dev.RackID)
 	liveState := s.ints.Live().LoadRackLiveState(rackDevs, probesByDev)
+	liveDrivesByName := make(map[string]store.LiveDrive, len(liveState.Drives[dev.ID]))
+	for _, ldr := range liveState.Drives[dev.ID] {
+		liveDrivesByName[ldr.Name] = ldr
+	}
 	liveDevs := s.ints.Live().ListDevices(0)
 	ints, _ := s.store.ListIntegrations(ctx)
 
@@ -759,6 +789,8 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		AttachableDevices: attachable,
 		Templates:         templates,
 		Ports:             ports,
+		Drives:            drives,
+		LiveDrives:        liveDrivesByName,
 		LiveDevice:        ldPtr,
 		LivePorts:         liveState.Ports[dev.ID],
 		Outlets:           liveState.Outlets[dev.ID],
@@ -1223,6 +1255,7 @@ func (s *Server) handleUpdatePort(w http.ResponseWriter, r *http.Request) {
 	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
 
 	name := strings.TrimSpace(r.FormValue("name"))
+	kind := strings.TrimSpace(r.FormValue("kind"))
 	portFace := strings.TrimSpace(r.FormValue("port_face"))
 	if portFace != "" && portFace != "front" && portFace != "rear" && portFace != "both" {
 		http.Error(w, "invalid port_face", http.StatusBadRequest)
@@ -1238,11 +1271,14 @@ func (s *Server) handleUpdatePort(w http.ResponseWriter, r *http.Request) {
 		speedMbps = v
 	}
 
-	if err := s.store.UpdateDevicePortSpec(r.Context(), rackID, devID, portID, name, portFace, speedMbps); err != nil {
+	if err := s.store.UpdateDevicePortSpec(r.Context(), rackID, devID, portID, name, kind, portFace, speedMbps); err != nil {
 		redirectWithMsg(w, r, targetURL, "err", err.Error())
 		return
 	}
 	detail := fmt.Sprintf("port:%d", portID)
+	if kind != "" {
+		detail += " kind=" + store.NormalizePortKind(kind)
+	}
 	if speedMbps >= 0 {
 		if speedMbps == 0 {
 			detail += " speed=auto"
@@ -1257,6 +1293,142 @@ func (s *Server) handleUpdatePort(w http.ResponseWriter, r *http.Request) {
 		msg = fmt.Sprintf("Set port speed on %s to %s", dev.Name, views.FormatPortSpeed(speedMbps))
 	}
 	redirectWithMsg(w, r, targetURL, "ok", msg)
+}
+
+func (s *Server) handleSyncDeviceHardware(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	devID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.RackID != rackID {
+		http.NotFound(w, r)
+		return
+	}
+	_ = r.ParseForm()
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+	if dev.IntegrationID == nil || dev.ExternalID == "" {
+		redirectWithMsg(w, r, targetURL, "err", dev.Name+" is not bound to a live integration")
+		return
+	}
+	if it, ierr := s.store.GetIntegration(r.Context(), *dev.IntegrationID); ierr == nil && it.Enabled {
+		_ = s.ints.SyncOne(r.Context(), it)
+	}
+	s.ints.InvalidateHardwareCache(dev.ID)
+	pCnt, dCnt, _, err := s.ints.SyncBoundDeviceHardware(r.Context(), dev, true)
+	if err != nil {
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "sync_device_hardware", "device", dev.Name, fmt.Sprintf("ports:%d drives:%d", pCnt, dCnt), "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	redirectWithMsg(w, r, targetURL, "ok", fmt.Sprintf("Synced %s: %d ports, %d drives", dev.Name, pCnt, dCnt))
+}
+
+func (s *Server) handleCreateDeviceDrive(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	devID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.RackID != rackID {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+
+	driveType := store.NormalizeDriveType(r.FormValue("drive_type"))
+	sizeGB, _ := strconv.ParseFloat(strings.TrimSpace(r.FormValue("size_gb")), 64)
+	var sizeBytes int64
+	if sizeGB > 0 {
+		sizeBytes = int64(sizeGB * 1_000_000_000)
+	}
+	rpm, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("rpm")))
+	count, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("count")))
+	if count < 1 {
+		count = 1
+	}
+	if count > 24 {
+		count = 24
+	}
+	baseName := strings.TrimSpace(r.FormValue("name"))
+	model := strings.TrimSpace(r.FormValue("model"))
+	iface := strings.TrimSpace(r.FormValue("interface"))
+	pool := strings.TrimSpace(r.FormValue("pool"))
+
+	for i := 0; i < count; i++ {
+		dName := baseName
+		if dName != "" && count > 1 {
+			dName = fmt.Sprintf("%s-%d", baseName, i+1)
+		}
+		if _, err := s.store.CreateDeviceDrive(r.Context(), rackID, devID, store.DeviceDrive{
+			Name:      dName,
+			DriveType: driveType,
+			Model:     model,
+			Interface: iface,
+			SizeBytes: sizeBytes,
+			RPM:       rpm,
+			Pool:      pool,
+			Source:    "manual",
+		}); err != nil {
+			redirectWithMsg(w, r, targetURL, "err", err.Error())
+			return
+		}
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "add_drive", "device", dev.Name, fmt.Sprintf("%dx %s", count, driveType), "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	redirectWithMsg(w, r, targetURL, "ok", fmt.Sprintf("Added %d %s drive(s) to %s", count, strings.ToUpper(driveType), dev.Name))
+}
+
+func (s *Server) handleDeleteDeviceDrive(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	devID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	driveID, err := parseID(r.PathValue("driveId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.RackID != rackID {
+		http.NotFound(w, r)
+		return
+	}
+	_ = r.ParseForm()
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+	if err := s.store.DeleteDeviceDrive(r.Context(), rackID, devID, driveID); err != nil {
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_drive", "device", dev.Name, fmt.Sprintf("drive:%d", driveID), "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	redirectWithMsg(w, r, targetURL, "ok", "Removed drive from "+dev.Name)
 }
 
 func parsePortAndSide(raw, fallbackSide string) (int64, string) {

@@ -525,6 +525,26 @@ async function main() {
     }
     console.log("PASS: Hovering cabled ports highlighted front & rear cables, passthrough x-ray trace, and connected devices");
 
+    // 4e. Verify auto-detected physical drives render on server/NAS faceplates and in Device Inspector!
+    const driveCheck = await cdp.eval(`(() => {
+      const nasUnit = [...document.querySelectorAll("[data-device-id]")].find((el) => el.dataset.deviceName === "nas-01");
+      if (!nasUnit) throw new Error("missing nas-01");
+      const bayWrap = nasUnit.querySelector("[data-device-drives]");
+      const nvmeBays = nasUnit.querySelectorAll(".drive-bay-nvme").length;
+      const hddBays = nasUnit.querySelectorAll(".drive-bay-hdd").length;
+      nasUnit.click();
+      return { driveCountAttr: bayWrap?.dataset.deviceDrives || "", nvmeBays, hddBays };
+    })()`);
+    if (driveCheck.driveCountAttr !== "8" || driveCheck.nvmeBays !== 2 || driveCheck.hddBays !== 6) {
+      throw new Error(`Expected nas-01 to show 8 auto-detected drive bays (2 NVMe + 6 HDD), got ${JSON.stringify(driveCheck)}`);
+    }
+    await waitForCondition(
+      cdp,
+      `document.getElementById("inspector-panel")?.textContent?.includes("Physical drives (8)") && document.getElementById("inspector-panel")?.textContent?.includes("Sync ports & drives")`,
+      "Device Inspector showed auto-detected physical drives & sync button"
+    );
+    console.log("PASS: Server/NAS auto-detected typed drive bays (NVMe/HDD) rendered on faceplate & Device Inspector");
+
     // 5. Test single Confirm Modal on HTMX PoE power-cycle form (verifying P01 double-modal fix!)
     await waitForCondition(cdp, `!document.querySelector(".htmx-settling")`, "HTMX swap settled");
     await cdp.eval(`(() => {

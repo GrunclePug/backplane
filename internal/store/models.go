@@ -152,6 +152,22 @@ func (p DevicePort) HasFace(face string) bool {
 	return f == "both" || f == face
 }
 
+// DeviceDrive is a physical storage drive (NVMe, SSD, HDD) belonging to a server or NAS device.
+type DeviceDrive struct {
+	ID        int64
+	DeviceID  int64
+	SlotIdx   int
+	Name      string // e.g. nvme0n1, sda
+	DriveType string // nvme, ssd, hdd, disk
+	Model     string
+	Serial    string
+	Interface string // NVMe, SATA, SAS, USB
+	SizeBytes int64
+	RPM       int
+	Pool      string
+	Source    string // auto | manual
+}
+
 // Cable connects two DevicePorts within a rack.
 type Cable struct {
 	ID          int64
@@ -440,6 +456,24 @@ type LivePool struct {
 	UpdatedAt     time.Time
 }
 
+// LiveDrive is a normalized live snapshot of a physical storage drive on a server or NAS.
+type LiveDrive struct {
+	IntegrationID    int64
+	DeviceExternalID string
+	SlotIdx          int
+	Name             string // e.g. nvme0n1, sda
+	DriveType        string // nvme, ssd, hdd, disk
+	Model            string
+	Serial           string
+	Interface        string // NVMe, SATA, SAS, USB
+	SizeBytes        int64
+	RPM              int
+	TempC            float64
+	Health           string // healthy, degraded, failed, unknown
+	Pool             string
+	UpdatedAt        time.Time
+}
+
 // Network models a subnet / VLAN in IPAM.
 type Network struct {
 	ID             int64
@@ -565,6 +599,7 @@ type DashboardWidget struct {
 type RackLiveState struct {
 	Devices     map[int64]LiveDevice
 	Ports       map[int64]map[int]LivePort
+	Drives      map[int64][]LiveDrive
 	Outlets     map[int64][]LiveOutlet
 	Radios      map[int64][]LiveRadio
 	Guests      map[int64][]LiveGuest

@@ -1,10 +1,12 @@
 package integrations
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +42,7 @@ type Manager struct {
 	runCtx        context.Context
 	nextGen       uint64
 	workers       map[int64]*integrationWorker
+	hwSigByDev    map[int64]string
 	wg            sync.WaitGroup
 	onStateChange StateChangeFunc
 }
@@ -66,7 +69,8 @@ func NewManager(st *store.Store, live *LiveStore, broker *events.Broker, logger 
 			"snmp":       newSNMPProvider(),
 			"demo":       NewDemoProvider(),
 		},
-		workers: make(map[int64]*integrationWorker),
+		workers:    make(map[int64]*integrationWorker),
+		hwSigByDev: make(map[int64]string),
 	}
 }
 
@@ -158,6 +162,7 @@ func (m *Manager) ReconcileAll(ctx context.Context) {
 			delete(m.workers, id)
 		}
 	}
+	clear(m.hwSigByDev)
 	m.mu.Unlock()
 
 	m.live.RetainOnly(keepLive)
@@ -293,6 +298,7 @@ func (m *Manager) syncWorkerOnce(ctx context.Context, w *integrationWorker) erro
 	}
 
 	prev, next := m.live.ReplaceSuccess(w.cfg.ID, w.cfg.SiteID, payload)
+	m.reconcileIntegrationHardware(ctx, w.cfg.ID, next)
 	syncStatusErr := ""
 	if len(payload.PartialErrors) > 0 {
 		syncStatusErr = "partial: " + strings.Join(payload.PartialErrors, "; ")
@@ -370,6 +376,7 @@ func (m *Manager) SyncOne(ctx context.Context, it store.Integration) error {
 		return err
 	}
 	prev, next := m.live.ReplaceSuccess(it.ID, it.SiteID, payload)
+	m.reconcileIntegrationHardware(ctx, it.ID, next)
 	syncErr := ""
 	if len(payload.PartialErrors) > 0 {
 		syncErr = "partial: " + strings.Join(payload.PartialErrors, "; ")
@@ -386,6 +393,111 @@ func (m *Manager) SyncOne(ctx context.Context, it store.Integration) error {
 		m.broker.Publish("live", fmt.Sprintf("integration:%d", it.ID))
 	}
 	return nil
+}
+
+// SyncBoundDeviceHardware reconciles a single live-bound device's persisted ports and drives
+// immediately from the latest in-memory live snapshot (used on mount, re-bind, and manual sync).
+func (m *Manager) SyncBoundDeviceHardware(ctx context.Context, dev store.Device, includePorts bool) (portsCount, drivesCount int, changed bool, err error) {
+	if m.store == nil || dev.IntegrationID == nil || dev.ExternalID == "" {
+		return 0, 0, false, nil
+	}
+	intID := *dev.IntegrationID
+	var ports []store.LivePort
+	if includePorts {
+		if pm := m.live.ListPortsForDevice(intID, dev.ExternalID); len(pm) > 0 {
+			ports = sortedPortsFromMap(pm)
+		}
+	}
+	drives := m.live.ListDrivesForDevice(intID, dev.ExternalID)
+	changed, err = m.store.SyncDeviceHardwareFromLive(ctx, dev.ID, ports, drives, includePorts)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	sig := hardwareSignature(intID, dev.ExternalID, includePorts, ports, drives)
+	m.mu.Lock()
+	if m.hwSigByDev == nil {
+		m.hwSigByDev = make(map[int64]string)
+	}
+	m.hwSigByDev[dev.ID] = sig
+	m.mu.Unlock()
+	return len(ports), len(drives), changed, nil
+}
+
+// InvalidateHardwareCache clears the cached hardware signature for deviceID so the next poll re-checks SQLite.
+func (m *Manager) InvalidateHardwareCache(deviceID int64) {
+	m.mu.Lock()
+	delete(m.hwSigByDev, deviceID)
+	m.mu.Unlock()
+}
+
+func (m *Manager) reconcileIntegrationHardware(ctx context.Context, integrationID int64, snap IntegrationSnapshot) {
+	if m.store == nil {
+		return
+	}
+	bound, err := m.store.ListBoundDevicesByIntegration(ctx, integrationID)
+	if err != nil || len(bound) == 0 {
+		return
+	}
+	for _, dev := range bound {
+		ld, hasLD := snap.DevicesByExt[dev.ExternalID]
+		syncPorts := dev.Category == "server" || dev.Category == "nas" || (hasLD && (ld.ProductLine == "server" || ld.ProductLine == "nas"))
+		var ports []store.LivePort
+		if syncPorts {
+			if pm := snap.PortsByDev[dev.ExternalID]; len(pm) > 0 {
+				ports = sortedPortsFromMap(pm)
+			}
+		}
+		drives := snap.DrivesByDev[dev.ExternalID]
+		if len(ports) == 0 && len(drives) == 0 {
+			continue
+		}
+		sig := hardwareSignature(integrationID, dev.ExternalID, syncPorts, ports, drives)
+		m.mu.Lock()
+		same := m.hwSigByDev[dev.ID] == sig
+		m.mu.Unlock()
+		if same {
+			continue
+		}
+		changed, syncErr := m.store.SyncDeviceHardwareFromLive(ctx, dev.ID, ports, drives, syncPorts)
+		if syncErr != nil {
+			if m.logger != nil {
+				m.logger.Warn("auto-sync device hardware failed", "device", dev.Name, "err", syncErr)
+			}
+			continue
+		}
+		m.mu.Lock()
+		if m.hwSigByDev == nil {
+			m.hwSigByDev = make(map[int64]string)
+		}
+		m.hwSigByDev[dev.ID] = sig
+		m.mu.Unlock()
+		if changed && m.logger != nil {
+			m.logger.Info("auto-synced device hardware from live integration", "device", dev.Name, "ports", len(ports), "drives", len(drives))
+		}
+	}
+}
+
+func sortedPortsFromMap(pm map[int]store.LivePort) []store.LivePort {
+	out := make([]store.LivePort, 0, len(pm))
+	for _, p := range pm {
+		out = append(out, p)
+	}
+	slices.SortFunc(out, func(a, b store.LivePort) int {
+		return cmp.Compare(a.PortIdx, b.PortIdx)
+	})
+	return out
+}
+
+func hardwareSignature(intID int64, extID string, syncPorts bool, ports []store.LivePort, drives []store.LiveDrive) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d|%s|%t|", intID, extID, syncPorts)
+	for _, p := range ports {
+		fmt.Fprintf(&b, "P:%d:%s:%s:%d:%t;", p.PortIdx, p.Name, store.ConnectorToPortKind(p.Connector), max(p.MaxSpeedMbps, p.SpeedMbps), p.PoEEnabled || p.PoEActive)
+	}
+	for _, d := range drives {
+		fmt.Fprintf(&b, "D:%d:%s:%s:%s:%s:%s:%d:%d:%s;", d.SlotIdx, d.Name, d.DriveType, d.Model, d.Serial, d.Interface, d.SizeBytes, d.RPM, d.Pool)
+	}
+	return b.String()
 }
 
 // TestConnection performs a read-only test poll against cfg without altering LiveStore.

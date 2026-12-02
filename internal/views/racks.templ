@@ -605,9 +605,11 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 	{{ primaryPorts, opticalPorts := SplitPortBanks(ports) }}
 	{{ guests := data.Live.Guests[dev.ID] }}
 	{{ pools := data.Live.Pools[dev.ID] }}
+	{{ drives := ResolvedDeviceDrives(data.DrivesByDev[dev.ID], data.Live.Drives[dev.ID]) }}
+	{{ liveDriveMap := LiveDriveMap(data.Live.Drives[dev.ID]) }}
 	{{ probeSt := ProbeRollupStatus(data.Live.ProbesByDev[dev.ID]) }}
 	{{ var bays []int }}
-	if face == "front" {
+	if face == "front" && len(drives) == 0 {
 		{{ bays = DriveBaySlice(dev.UHeight, dev.Category) }}
 	}
 	{{ children := data.ChildrenByParent[dev.ID] }}
@@ -908,10 +910,47 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 							</div>
 						}
 					</div>
-				} else if len(bays) > 0 || (hasLive && (dev.Category == "server" || dev.Category == "nas")) {
-					<!-- Server / NAS Drive Sleds (front only) + Live Telemetry -->
+				} else if len(drives) > 0 || len(bays) > 0 || (hasLive && (dev.Category == "server" || dev.Category == "nas")) {
+					<!-- Server / NAS Physical Drives (front only) + Live Telemetry -->
 					<div class="flex-1 flex items-center justify-end gap-3 min-w-0">
-						if len(bays) > 0 && !data.Compact {
+						if face == "front" && len(drives) > 0 && !data.Compact {
+							if len(drives) <= 3 {
+								<div class="flex items-center gap-1.5 shrink-0" data-device-drives={ strconv.Itoa(len(drives)) }>
+									for _, dr := range drives {
+										{{ ldr, hasLdr := liveDriveMap[dr.Name] }}
+										{{ var ldrPtr *store.LiveDrive }}
+										if hasLdr {
+											{{ ldrPtr = &ldr }}
+										}
+										<div
+											class={ "drive-sled-pill drive-bay-" + store.NormalizeDriveType(dr.DriveType) }
+											title={ DriveHoverTitle(dr, ldrPtr) }
+										>
+											<span class={ driveHealthDotClass(ldrPtr) }></span>
+											<span class="font-medium">{ DriveTypeLabel(dr.DriveType) }</span>
+											if capStr := FormatDriveCapacity(dr.SizeBytes); capStr != "" {
+												<span class="text-mute">{ capStr }</span>
+											}
+										</div>
+									}
+								</div>
+							} else {
+								<div class={ driveBayGridClass(len(drives)) } data-device-drives={ strconv.Itoa(len(drives)) }>
+									for _, dr := range drives {
+										{{ ldr, hasLdr := liveDriveMap[dr.Name] }}
+										{{ var ldrPtr *store.LiveDrive }}
+										if hasLdr {
+											{{ ldrPtr = &ldr }}
+										}
+										<div class={ DriveBayClass(dr, ldrPtr) } title={ DriveHoverTitle(dr, ldrPtr) }>
+											if len(drives) <= 12 {
+												<span>{ DriveTypeLabel(dr.DriveType) }</span>
+											}
+										</div>
+									}
+								</div>
+							}
+						} else if len(bays) > 0 && !data.Compact {
 							<div class={ driveBayGridClass(len(bays)) }>
 								for range bays {
 									<div class="drive-bay"></div>
@@ -947,7 +986,7 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 										{ fmt.Sprintf("%d VMs", len(guests)) }
 									</span>
 								}
-								if len(pools) > 0 {
+								if len(pools) > 0 && dev.Category == "nas" {
 									<span class="rounded border border-line-strong bg-well/90 px-1.5 py-0.5 text-[10px] text-good">
 										{ fmt.Sprintf("%d pools", len(pools)) }
 									</span>
@@ -960,9 +999,11 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 			<!-- Right Aux Ports (for servers/UPS/rear panels) -->
 			if len(ports) > 0 && dev.Category != "switch" && dev.Category != "gateway" && dev.Category != "pdu" {
 				<div class="shrink-0 port-bank">
-					for _, p := range ports {
-						@RackPortButton(data, dev, p, livePorts, face)
-					}
+					<div class={ serverPortBankClass(len(ports)) }>
+						for _, p := range ports {
+							@RackPortButton(data, dev, p, livePorts, face)
+						}
+					</div>
 				</div>
 			}
 		</div>
@@ -1552,6 +1593,14 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 							</button>
 						</form>
 					}
+					if data.Device.IntegrationID != nil {
+						<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/sync-hardware", data.Rack.ID, data.Device.ID)) }>
+							<input type="hidden" name="view_face" value={ portViewFace(data.ViewFace, data.Device.Face) }/>
+							<button type="submit" class="rounded border border-line-strong bg-raised px-2.5 py-1 text-xs font-medium text-ink hover:border-accent cursor-pointer" title="Refresh detected NIC ports and physical drives from the bound live integration">
+								Sync ports &amp; drives
+							</button>
+						</form>
+					}
 				</div>
 			</div>
 		} else {
@@ -1792,6 +1841,98 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 				</div>
 			</div>
 		}
+		if len(data.Drives) > 0 || data.Device.Category == "server" || data.Device.Category == "nas" {
+			{{ curDriveFace := portViewFace(data.ViewFace, data.Device.Face) }}
+			<div class="border-t border-line pt-3 space-y-2">
+				<div class="flex items-center justify-between gap-2 text-xs">
+					<span class="font-medium text-ink">Physical drives ({ strconv.Itoa(len(data.Drives)) })</span>
+					if summary := DriveSummaryText(data.Drives); summary != "" {
+						<span class="font-mono text-[10px] text-mute tabular truncate">{ summary }</span>
+					}
+				</div>
+				if len(data.Drives) > 0 {
+					<div class="divide-y divide-line rounded border border-line bg-well/70 text-xs">
+						for _, dr := range data.Drives {
+							{{ ldr, hasLdr := data.LiveDrives[dr.Name] }}
+							{{ var ldrPtr *store.LiveDrive }}
+							if hasLdr {
+								{{ ldrPtr = &ldr }}
+							}
+							<div class="px-2.5 py-2 flex items-start justify-between gap-2">
+								<div class="min-w-0 space-y-0.5">
+									<div class="flex items-center gap-1.5 flex-wrap">
+										<span class={ driveHealthDotClass(ldrPtr) }></span>
+										<span class={ driveTypeBadgeClass(dr.DriveType) }>{ DriveTypeLabel(dr.DriveType) }</span>
+										<span class="font-mono font-medium text-ink">{ dr.Name }</span>
+										if capStr := FormatDriveCapacity(dr.SizeBytes); capStr != "" {
+											<span class="font-mono text-[10px] text-ink/85 tabular">{ capStr }</span>
+										}
+										if dr.Source == "manual" {
+											<span class="rounded border border-line-strong px-1 py-px font-mono text-[9px] text-mute">manual</span>
+										}
+									</div>
+									<div class="font-mono text-[10px] text-mute truncate tabular">
+										if dr.Model != "" {
+											<span>{ dr.Model }</span>
+										}
+										if dr.RPM > 0 {
+											if dr.Model != "" {
+												<span class="mx-1">·</span>
+											}
+											<span>{ fmt.Sprintf("%d RPM", dr.RPM) }</span>
+										}
+										if dr.Interface != "" && dr.Interface != DriveTypeLabel(dr.DriveType) {
+											<span class="mx-1">·</span>
+											<span>{ dr.Interface }</span>
+										}
+										if dr.Pool != "" {
+											<span class="mx-1">·</span>
+											<span class="text-sky-300">{ dr.Pool }</span>
+										}
+										if hasLdr && ldr.TempC > 0 {
+											<span class="mx-1">·</span>
+											<span>{ fmt.Sprintf("%.0f°C", ldr.TempC) }</span>
+										}
+									</div>
+								</div>
+								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/drives/%d/delete", data.Rack.ID, data.Device.ID, dr.ID)) } class="shrink-0">
+									<input type="hidden" name="view_face" value={ curDriveFace }/>
+									<button type="submit" class="rounded border border-line bg-panel px-1.5 py-0.5 font-mono text-[10px] text-mute hover:border-bad/50 hover:text-bad cursor-pointer" title="Remove drive">×</button>
+								</form>
+							</div>
+						}
+					</div>
+				} else {
+					<div class="rounded border border-line/70 bg-well/50 px-2.5 py-2 text-[11px] text-mute">
+						if data.Device.IntegrationID != nil {
+							No physical drives discovered yet — click <span class="text-ink font-medium">Sync ports &amp; drives</span> or add drives manually below.
+						} else {
+							Bind to a server integration (Prometheus, Proxmox, TrueNAS) to auto-detect drives, or add drives manually below.
+						}
+					</div>
+				}
+				<details class="rounded border border-line bg-well/60 px-2.5 py-1.5">
+					<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">+ Add drive manually</summary>
+					<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/drives", data.Rack.ID, data.Device.ID)) } class="space-y-2 mt-2 text-xs">
+						<input type="hidden" name="view_face" value={ curDriveFace }/>
+						<div class="grid grid-cols-3 gap-1.5">
+							<select name="drive_type" class="rounded border border-line bg-panel px-1.5 py-1 font-mono text-[11px] text-ink">
+								<option value="nvme">NVMe</option>
+								<option value="ssd">SSD</option>
+								<option value="hdd">HDD</option>
+							</select>
+							<input type="number" name="size_gb" min="0" step="1" placeholder="Size (GB)" class="rounded border border-line bg-panel px-1.5 py-1 font-mono text-[11px] text-ink"/>
+							<input type="number" name="count" value="1" min="1" max="24" title="Quantity" placeholder="Qty" class="rounded border border-line bg-panel px-1.5 py-1 font-mono text-[11px] text-ink"/>
+						</div>
+						<div class="grid grid-cols-2 gap-1.5">
+							<input type="text" name="model" placeholder="Model (optional)" class="rounded border border-line bg-panel px-2 py-1 text-[11px] text-ink"/>
+							<input type="text" name="pool" placeholder="Pool / mount (optional)" class="rounded border border-line bg-panel px-2 py-1 font-mono text-[11px] text-ink"/>
+						</div>
+						<button type="submit" class="w-full rounded border border-line-strong bg-raised px-2.5 py-1 text-[11px] font-medium text-ink hover:border-accent cursor-pointer">Add drive(s)</button>
+					</form>
+				</details>
+			</div>
+		}
 		<!-- Ports & Front/Rear Placement -->
 		if len(data.Ports) > 0 {
 			{{ frontCnt, rearCnt, bothCnt := PortFaceCounts(data.Ports) }}
@@ -1844,7 +1985,10 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 					<div class="mt-2 max-h-56 overflow-y-auto divide-y divide-line/60 text-[11px]">
 						for _, p := range data.Ports {
 							<div class="py-1.5 flex items-center justify-between gap-1.5">
-								<span class="font-mono text-ink truncate min-w-0">{ p.Name }</span>
+								<div class="flex items-center gap-1.5 min-w-0">
+									<span class="font-mono text-ink truncate">{ p.Name }</span>
+									<span class="rounded border border-line bg-panel px-1 py-px font-mono text-[9px] text-mute shrink-0">{ FormatPortKind(p.Kind) }</span>
+								</div>
 								<div class="flex items-center gap-1 shrink-0 font-mono text-[10px]">
 									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/ports/%d/update", data.Rack.ID, data.Device.ID, p.ID)) }>
 										<input type="hidden" name="view_face" value={ curFace }/>
@@ -2019,6 +2163,19 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 				<input type="hidden" name="view_face" value={ pViewFace }/>
 				<div class="grid grid-cols-2 gap-2">
 					<div>
+						<label class="block text-[10px] text-mute mb-0.5">Connector</label>
+						<select name="kind" class="w-full rounded border border-line bg-panel px-2 py-1 font-mono text-[11px] text-ink">
+							<option value="rj45" selected?={ data.Port.Kind == "rj45" || data.Port.Kind == "" }>RJ45</option>
+							<option value="sfp" selected?={ data.Port.Kind == "sfp" }>SFP (1G)</option>
+							<option value="sfp_plus" selected?={ data.Port.Kind == "sfp_plus" }>SFP+ (10G)</option>
+							<option value="sfp28" selected?={ data.Port.Kind == "sfp28" }>SFP28 (25G)</option>
+							<option value="qsfp" selected?={ data.Port.Kind == "qsfp" }>QSFP (40/100G)</option>
+							<option value="keystone" selected?={ data.Port.Kind == "keystone" }>Keystone</option>
+							<option value="console" selected?={ data.Port.Kind == "console" }>Console</option>
+							<option value="power" selected?={ data.Port.Kind == "power" }>Power</option>
+						</select>
+					</div>
+					<div>
 						<label class="block text-[10px] text-mute mb-0.5">Port speed</label>
 						<select name="speed_mbps" class="w-full rounded border border-line bg-panel px-2 py-1 font-mono text-[11px] text-ink">
 							<option value="0" selected?={ data.Port.SpeedMbps == 0 }>Auto / unspecified</option>
@@ -2032,10 +2189,10 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 							<option value="100000" selected?={ data.Port.SpeedMbps == 100000 }>100 Gbps</option>
 						</select>
 					</div>
-					<div>
-						<label class="block text-[10px] text-mute mb-0.5">Port label</label>
-						<input type="text" name="name" value={ data.Port.Name } class="w-full rounded border border-line bg-panel px-2 py-1 font-mono text-[11px] text-ink"/>
-					</div>
+				</div>
+				<div>
+					<label class="block text-[10px] text-mute mb-0.5">Port label</label>
+					<input type="text" name="name" value={ data.Port.Name } class="w-full rounded border border-line bg-panel px-2 py-1 font-mono text-[11px] text-ink"/>
 				</div>
 				<button type="submit" class="w-full rounded border border-line-strong bg-raised px-2.5 py-1 text-[11px] font-medium text-ink hover:border-accent cursor-pointer">Save port settings</button>
 			</form>
@@ -2670,13 +2827,48 @@ func portBankGridClass(count int) string {
 }
 
 func driveBayGridClass(count int) string {
+	if count >= 16 {
+		return "grid grid-cols-6 gap-1 w-48 shrink-0"
+	}
 	if count >= 12 {
 		return "grid grid-cols-4 gap-1 w-44 shrink-0"
 	}
 	if count >= 8 {
-		return "grid grid-cols-4 gap-1 w-36 shrink-0"
+		return "grid grid-cols-4 gap-1 w-40 shrink-0"
 	}
-	return "grid grid-cols-4 gap-1 w-28 shrink-0"
+	return "grid grid-cols-4 gap-1 w-36 shrink-0"
+}
+
+func serverPortBankClass(count int) string {
+	if count > 6 {
+		return "port-grid-2row"
+	}
+	return "flex items-center gap-0.5"
+}
+
+func driveHealthDotClass(ldr *store.LiveDrive) string {
+	if ldr != nil {
+		switch ldr.Health {
+		case "failed":
+			return "h-1.5 w-1.5 rounded-full bg-bad shadow-[0_0_4px_#ef4444] shrink-0"
+		case "degraded":
+			return "h-1.5 w-1.5 rounded-full bg-warn shadow-[0_0_4px_#f59e0b] shrink-0"
+		}
+	}
+	return "h-1.5 w-1.5 rounded-full bg-good/90 shrink-0"
+}
+
+func driveTypeBadgeClass(dt string) string {
+	switch store.NormalizeDriveType(dt) {
+	case "nvme":
+		return "rounded border border-teal-400/45 bg-teal-400/10 px-1 py-px font-mono text-[9px] text-teal-200 shrink-0"
+	case "ssd":
+		return "rounded border border-sky-400/45 bg-sky-400/10 px-1 py-px font-mono text-[9px] text-sky-200 shrink-0"
+	case "hdd":
+		return "rounded border border-amber-400/40 bg-amber-400/10 px-1 py-px font-mono text-[9px] text-amber-200 shrink-0"
+	default:
+		return "rounded border border-line-strong bg-panel px-1 py-px font-mono text-[9px] text-mute shrink-0"
+	}
 }
 
 func liveStateDotClass(state string) string {

@@ -121,30 +121,45 @@ type BackupRack struct {
 
 // BackupDevice represents a rack-mounted device and its physical ports.
 type BackupDevice struct {
-	Ref                  string       `json:"ref"`
-	ParentRef            string       `json:"parent_ref,omitempty"`
-	SlotOrder            int          `json:"slot_order,omitempty"`
-	TemplateManufacturer string       `json:"template_manufacturer,omitempty"`
-	TemplateModel        string       `json:"template_model,omitempty"`
-	Name                 string       `json:"name"`
-	Manufacturer         string       `json:"manufacturer,omitempty"`
-	Model                string       `json:"model,omitempty"`
-	Category             string       `json:"category"`
-	UPosition            int          `json:"u_position"`
-	UHeight              int          `json:"u_height"`
-	Face                 string       `json:"face"`
-	DepthMM              int          `json:"depth_mm"`
-	WeightKG             float64      `json:"weight_kg"`
-	WattageW             int          `json:"wattage_w"`
-	FaceStyle            string       `json:"face_style"`
-	MgmtIP               string       `json:"mgmt_ip,omitempty"`
-	MgmtURL              string       `json:"mgmt_url,omitempty"`
-	MAC                  string       `json:"mac,omitempty"`
-	Serial               string       `json:"serial,omitempty"`
-	Notes                string       `json:"notes,omitempty"`
-	IntegrationRef       string       `json:"integration_ref,omitempty"`
-	ExternalID           string       `json:"external_id,omitempty"`
-	Ports                []BackupPort `json:"ports,omitempty"`
+	Ref                  string        `json:"ref"`
+	ParentRef            string        `json:"parent_ref,omitempty"`
+	SlotOrder            int           `json:"slot_order,omitempty"`
+	TemplateManufacturer string        `json:"template_manufacturer,omitempty"`
+	TemplateModel        string        `json:"template_model,omitempty"`
+	Name                 string        `json:"name"`
+	Manufacturer         string        `json:"manufacturer,omitempty"`
+	Model                string        `json:"model,omitempty"`
+	Category             string        `json:"category"`
+	UPosition            int           `json:"u_position"`
+	UHeight              int           `json:"u_height"`
+	Face                 string        `json:"face"`
+	DepthMM              int           `json:"depth_mm"`
+	WeightKG             float64       `json:"weight_kg"`
+	WattageW             int           `json:"wattage_w"`
+	FaceStyle            string        `json:"face_style"`
+	MgmtIP               string        `json:"mgmt_ip,omitempty"`
+	MgmtURL              string        `json:"mgmt_url,omitempty"`
+	MAC                  string        `json:"mac,omitempty"`
+	Serial               string        `json:"serial,omitempty"`
+	Notes                string        `json:"notes,omitempty"`
+	IntegrationRef       string        `json:"integration_ref,omitempty"`
+	ExternalID           string        `json:"external_id,omitempty"`
+	Ports                []BackupPort  `json:"ports,omitempty"`
+	Drives               []BackupDrive `json:"drives,omitempty"`
+}
+
+// BackupDrive represents a single physical storage drive on an exported device.
+type BackupDrive struct {
+	SlotIdx   int    `json:"slot_idx"`
+	Name      string `json:"name"`
+	DriveType string `json:"drive_type"`
+	Model     string `json:"model,omitempty"`
+	Serial    string `json:"serial,omitempty"`
+	Interface string `json:"interface,omitempty"`
+	SizeBytes int64  `json:"size_bytes,omitempty"`
+	RPM       int    `json:"rpm,omitempty"`
+	Pool      string `json:"pool,omitempty"`
+	Source    string `json:"source,omitempty"`
 }
 
 // BackupPort represents a single physical port on an exported device.
@@ -734,6 +749,32 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 				return ConfigBundle{}, err
 			}
 			_ = pRows.Close()
+
+			dRows, err := tx.QueryContext(ctx,
+				`SELECT slot_idx, name, drive_type, model, serial, interface, size_bytes, rpm, pool, source
+				 FROM device_drives WHERE device_id = ? ORDER BY slot_idx, id`,
+				dm.id,
+			)
+			if err != nil {
+				return ConfigBundle{}, fmt.Errorf("export drives for device %d: %w", dm.id, err)
+			}
+			for dRows.Next() {
+				var bdr BackupDrive
+				if err := dRows.Scan(
+					&bdr.SlotIdx, &bdr.Name, &bdr.DriveType, &bdr.Model, &bdr.Serial,
+					&bdr.Interface, &bdr.SizeBytes, &bdr.RPM, &bdr.Pool, &bdr.Source,
+				); err != nil {
+					_ = dRows.Close()
+					return ConfigBundle{}, err
+				}
+				bdr.DriveType = NormalizeDriveType(bdr.DriveType)
+				bundle.Racks[rm.idx].Devices[dm.idx].Drives = append(bundle.Racks[rm.idx].Devices[dm.idx].Drives, bdr)
+			}
+			if err := dRows.Err(); err != nil {
+				_ = dRows.Close()
+				return ConfigBundle{}, err
+			}
+			_ = dRows.Close()
 		}
 
 		cRows, err := tx.QueryContext(ctx,
@@ -1179,6 +1220,7 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 			`DELETE FROM ip_allocations`,
 			`DELETE FROM networks`,
 			`DELETE FROM cables`,
+			`DELETE FROM device_drives`,
 			`DELETE FROM device_ports`,
 			`DELETE FROM devices`,
 			`DELETE FROM racks`,
@@ -1500,6 +1542,30 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 				pid, _ := pRes.LastInsertId()
 				portIDByKey[fmt.Sprintf("%s#%d", ref, bp.PortIdx)] = pid
 				summary.Ports++
+			}
+
+			for drvIdx, bdr := range bd.Drives {
+				slot := bdr.SlotIdx
+				if slot <= 0 {
+					slot = drvIdx + 1
+				}
+				dName := strings.TrimSpace(bdr.Name)
+				if dName == "" {
+					dName = fmt.Sprintf("disk-%d", slot)
+				}
+				dSrc := strings.TrimSpace(bdr.Source)
+				if dSrc != "manual" {
+					dSrc = "auto"
+				}
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO device_drives (device_id, slot_idx, name, drive_type, model, serial, interface, size_bytes, rpm, pool, source)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					devID, slot, dName, NormalizeDriveType(bdr.DriveType),
+					strings.TrimSpace(bdr.Model), strings.TrimSpace(bdr.Serial), strings.TrimSpace(bdr.Interface),
+					max(int64(0), bdr.SizeBytes), max(0, bdr.RPM), strings.TrimSpace(bdr.Pool), dSrc,
+				); err != nil {
+					return ImportSummary{}, fmt.Errorf("insert drive %s:%d: %w", bd.Name, slot, err)
+				}
 			}
 		}
 

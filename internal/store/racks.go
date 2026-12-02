@@ -1336,21 +1336,21 @@ func updatePortFaceTx(ctx context.Context, tx *sql.Tx, portID int64, targetFace 
 	return err
 }
 
-// UpdateDevicePortSpec updates a port's configured speed (when speedMbps >= 0), optional name, and optional face.
-func (s *Store) UpdateDevicePortSpec(ctx context.Context, rackID, deviceID, portID int64, name, face string, speedMbps int) error {
+// UpdateDevicePortSpec updates a port's configured speed (when speedMbps >= 0), optional name, optional kind, and optional face.
+func (s *Store) UpdateDevicePortSpec(ctx context.Context, rackID, deviceID, portID int64, name, kind, face string, speedMbps int) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin port spec tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var curName string
+	var curName, curKind string
 	var curSpeed int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT p.name, p.speed_mbps FROM device_ports p JOIN devices d ON d.id = p.device_id
+		`SELECT p.name, p.kind, p.speed_mbps FROM device_ports p JOIN devices d ON d.id = p.device_id
 		 WHERE p.id = ? AND p.device_id = ? AND d.rack_id = ?`,
 		portID, deviceID, rackID,
-	).Scan(&curName, &curSpeed); err != nil {
+	).Scan(&curName, &curKind, &curSpeed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -1366,11 +1366,15 @@ func (s *Store) UpdateDevicePortSpec(ctx context.Context, rackID, deviceID, port
 	if newName == "" {
 		newName = curName
 	}
+	newKind := curKind
+	if strings.TrimSpace(kind) != "" {
+		newKind = NormalizePortKind(kind)
+	}
 	newSpeed := curSpeed
 	if speedMbps >= 0 {
 		newSpeed = speedMbps
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE device_ports SET name = ?, speed_mbps = ? WHERE id = ?`, newName, newSpeed, portID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE device_ports SET name = ?, kind = ?, speed_mbps = ? WHERE id = ?`, newName, newKind, newSpeed, portID); err != nil {
 		return fmt.Errorf("update port %d: %w", portID, err)
 	}
 	return tx.Commit()
@@ -1773,6 +1777,511 @@ func SummarizeRack(rack Rack, devices []Device, cables []Cable, liveByDev map[in
 	sum.UsedU = len(usedSet)
 	sum.FreeU = max(0, rack.UHeight-sum.UsedU)
 	return sum
+}
+
+// ConnectorToPortKind maps a live connector label (e.g. "SFP+", "SFP28", "QSFP", "RJ45") to a stored DevicePort.Kind.
+func ConnectorToPortKind(connector string) string {
+	c := strings.ToLower(strings.TrimSpace(connector))
+	switch {
+	case strings.Contains(c, "qsfp"):
+		return "qsfp"
+	case strings.Contains(c, "sfp28"):
+		return "sfp28"
+	case strings.Contains(c, "sfp+") || strings.Contains(c, "sfp_plus"):
+		return "sfp_plus"
+	case strings.Contains(c, "sfp"):
+		return "sfp"
+	case c == "power":
+		return "power"
+	case c == "console":
+		return "console"
+	case c == "keystone":
+		return "keystone"
+	default:
+		return "rj45"
+	}
+}
+
+// NormalizePortKind normalizes a port kind string to a valid canonical DevicePort.Kind.
+func NormalizePortKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "sfp":
+		return "sfp"
+	case "sfp+", "sfp_plus", "sfpplus":
+		return "sfp_plus"
+	case "sfp28":
+		return "sfp28"
+	case "qsfp", "qsfp+", "qsfp28":
+		return "qsfp"
+	case "power":
+		return "power"
+	case "console":
+		return "console"
+	case "keystone":
+		return "keystone"
+	default:
+		return "rj45"
+	}
+}
+
+// NormalizeDriveType normalizes a drive type string into nvme, ssd, hdd, or disk.
+func NormalizeDriveType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "nvme":
+		return "nvme"
+	case "ssd":
+		return "ssd"
+	case "hdd":
+		return "hdd"
+	default:
+		return "disk"
+	}
+}
+
+// ListBoundDevicesByIntegration returns all mounted devices bound to integrationID.
+func (s *Store) ListBoundDevicesByIntegration(ctx context.Context, integrationID int64) ([]Device, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, rack_id, parent_device_id, slot_order, template_id, name, manufacturer, model, category,
+		        u_position, u_height, face, depth_mm, weight_kg, wattage_w, face_style,
+		        mgmt_ip, mgmt_url, mac, serial, notes, integration_id, external_id, created_at, updated_at
+		 FROM devices
+		 WHERE integration_id = ? AND external_id != ''
+		 ORDER BY id`,
+		integrationID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list bound devices for integration %d: %w", integrationID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []Device
+	for rows.Next() {
+		d, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// ListDeviceDrives returns all physical drives stored on deviceID ordered by slot index.
+func (s *Store) ListDeviceDrives(ctx context.Context, deviceID int64) ([]DeviceDrive, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, device_id, slot_idx, name, drive_type, model, serial, interface, size_bytes, rpm, pool, source
+		 FROM device_drives
+		 WHERE device_id = ?
+		 ORDER BY slot_idx, id`,
+		deviceID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list device drives: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []DeviceDrive
+	for rows.Next() {
+		var d DeviceDrive
+		if err := rows.Scan(
+			&d.ID, &d.DeviceID, &d.SlotIdx, &d.Name, &d.DriveType,
+			&d.Model, &d.Serial, &d.Interface, &d.SizeBytes, &d.RPM, &d.Pool, &d.Source,
+		); err != nil {
+			return nil, fmt.Errorf("scan device drive: %w", err)
+		}
+		d.DriveType = NormalizeDriveType(d.DriveType)
+		if d.Source == "" {
+			d.Source = "auto"
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// ListRackDrives returns all drives for every device mounted in rackID, grouped by device ID.
+func (s *Store) ListRackDrives(ctx context.Context, rackID int64) (map[int64][]DeviceDrive, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT dr.id, dr.device_id, dr.slot_idx, dr.name, dr.drive_type, dr.model, dr.serial,
+		        dr.interface, dr.size_bytes, dr.rpm, dr.pool, dr.source
+		 FROM device_drives dr
+		 JOIN devices d ON d.id = dr.device_id
+		 WHERE d.rack_id = ?
+		 ORDER BY dr.device_id, dr.slot_idx, dr.id`,
+		rackID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list rack drives: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[int64][]DeviceDrive)
+	for rows.Next() {
+		var d DeviceDrive
+		if err := rows.Scan(
+			&d.ID, &d.DeviceID, &d.SlotIdx, &d.Name, &d.DriveType,
+			&d.Model, &d.Serial, &d.Interface, &d.SizeBytes, &d.RPM, &d.Pool, &d.Source,
+		); err != nil {
+			return nil, fmt.Errorf("scan rack drive: %w", err)
+		}
+		d.DriveType = NormalizeDriveType(d.DriveType)
+		if d.Source == "" {
+			d.Source = "auto"
+		}
+		out[d.DeviceID] = append(out[d.DeviceID], d)
+	}
+	return out, rows.Err()
+}
+
+// CreateDeviceDrive adds a manual physical drive entry onto deviceID inside rackID.
+func (s *Store) CreateDeviceDrive(ctx context.Context, rackID, deviceID int64, d DeviceDrive) (DeviceDrive, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return DeviceDrive{}, fmt.Errorf("begin create drive tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM devices WHERE id = ? AND rack_id = ?`, deviceID, rackID).Scan(&exists); err != nil {
+		return DeviceDrive{}, err
+	}
+	if exists == 0 {
+		return DeviceDrive{}, ErrNotFound
+	}
+
+	var maxSlot int
+	_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(slot_idx), 0) FROM device_drives WHERE device_id = ?`, deviceID).Scan(&maxSlot)
+
+	d.DeviceID = deviceID
+	d.SlotIdx = maxSlot + 1
+	d.DriveType = NormalizeDriveType(d.DriveType)
+	d.Name = strings.TrimSpace(d.Name)
+	if d.Name == "" {
+		d.Name = fmt.Sprintf("bay-%d", d.SlotIdx)
+	}
+	d.Model = strings.TrimSpace(d.Model)
+	d.Serial = strings.TrimSpace(d.Serial)
+	d.Interface = strings.TrimSpace(d.Interface)
+	if d.Interface == "" {
+		switch d.DriveType {
+		case "nvme":
+			d.Interface = "NVMe"
+		case "ssd", "hdd":
+			d.Interface = "SATA"
+		}
+	}
+	if d.SizeBytes < 0 {
+		d.SizeBytes = 0
+	}
+	if d.RPM < 0 {
+		d.RPM = 0
+	}
+	d.Pool = strings.TrimSpace(d.Pool)
+	if d.Source != "auto" {
+		d.Source = "manual"
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO device_drives (device_id, slot_idx, name, drive_type, model, serial, interface, size_bytes, rpm, pool, source)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.DeviceID, d.SlotIdx, d.Name, d.DriveType, d.Model, d.Serial, d.Interface, d.SizeBytes, d.RPM, d.Pool, d.Source,
+	)
+	if err != nil {
+		return DeviceDrive{}, fmt.Errorf("insert device drive: %w", err)
+	}
+	d.ID, _ = res.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return DeviceDrive{}, err
+	}
+	return d, nil
+}
+
+// DeleteDeviceDrive removes a physical drive entry from deviceID inside rackID.
+func (s *Store) DeleteDeviceDrive(ctx context.Context, rackID, deviceID, driveID int64) error {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM device_drives
+		 WHERE id = ? AND device_id = ?
+		   AND EXISTS (SELECT 1 FROM devices WHERE id = ? AND rack_id = ?)`,
+		driveID, deviceID, deviceID, rackID,
+	)
+	if err != nil {
+		return fmt.Errorf("delete device drive: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SyncDeviceHardwareFromLive reconciles a mounted device's stored ports (when syncPorts && len(livePorts) > 0)
+// and stored auto-discovered drives (when len(liveDrives) > 0) against live integration telemetry.
+// Existing port IDs, cables, port sides (front/rear/both), power outlets, and manually added drives are preserved.
+// Returns changed=false with zero SQLite writes when persisted hardware already matches live state.
+func (s *Store) SyncDeviceHardwareFromLive(ctx context.Context, deviceID int64, livePorts []LivePort, liveDrives []LiveDrive, syncPorts bool) (bool, error) {
+	doPorts := syncPorts && len(livePorts) > 0
+	doDrives := len(liveDrives) > 0
+	if !doPorts && !doDrives {
+		return false, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin sync hardware tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM devices WHERE id = ?`, deviceID).Scan(&exists); err != nil {
+		return false, err
+	}
+	if exists == 0 {
+		return false, ErrNotFound
+	}
+
+	changed := false
+
+	if doPorts {
+		sortedLive := slices.Clone(livePorts)
+		slices.SortFunc(sortedLive, func(a, b LivePort) int {
+			return cmp.Compare(a.PortIdx, b.PortIdx)
+		})
+		// Deduplicate by PortIdx (> 0).
+		liveByIdx := make(map[int]LivePort, len(sortedLive))
+		var cleanLive []LivePort
+		for _, lp := range sortedLive {
+			if lp.PortIdx <= 0 {
+				continue
+			}
+			if _, dup := liveByIdx[lp.PortIdx]; dup {
+				continue
+			}
+			liveByIdx[lp.PortIdx] = lp
+			cleanLive = append(cleanLive, lp)
+		}
+
+		if len(cleanLive) > 0 {
+			rows, err := tx.QueryContext(ctx,
+				`SELECT id, port_idx, name, kind, face, speed_mbps, poe_capable
+				 FROM device_ports WHERE device_id = ? ORDER BY port_idx`,
+				deviceID,
+			)
+			if err != nil {
+				return false, fmt.Errorf("query existing ports: %w", err)
+			}
+			var existing []DevicePort
+			for rows.Next() {
+				var p DevicePort
+				var poe int
+				if err := rows.Scan(&p.ID, &p.PortIdx, &p.Name, &p.Kind, &p.Face, &p.SpeedMbps, &poe); err != nil {
+					_ = rows.Close()
+					return false, err
+				}
+				p.Face = normalizePortFace(p.Face)
+				p.PoECapable = poe != 0
+				existing = append(existing, p)
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return false, err
+			}
+			_ = rows.Close()
+
+			// Inherit prevailing face for newly inserted ports (e.g. if server ports were moved to Rear).
+			frontCnt, rearCnt, bothCnt := 0, 0, 0
+			existingByIdx := make(map[int]DevicePort, len(existing))
+			for _, p := range existing {
+				existingByIdx[p.PortIdx] = p
+				switch p.Face {
+				case "rear":
+					rearCnt++
+				case "both":
+					bothCnt++
+				default:
+					frontCnt++
+				}
+			}
+			defaultFace := "front"
+			if rearCnt > frontCnt && rearCnt >= bothCnt {
+				defaultFace = "rear"
+			}
+
+			// Determine which existing ports have cables attached so we NEVER prune a cabled port.
+			cabledPortIDs := make(map[int64]bool)
+			cRows, err := tx.QueryContext(ctx,
+				`SELECT DISTINCT p.id FROM device_ports p
+				 WHERE p.device_id = ?
+				   AND (EXISTS (SELECT 1 FROM cables c WHERE c.port_a_id = p.id)
+				     OR EXISTS (SELECT 1 FROM cables c WHERE c.port_b_id = p.id))`,
+				deviceID,
+			)
+			if err != nil {
+				return false, fmt.Errorf("query cabled ports: %w", err)
+			}
+			for cRows.Next() {
+				var pid int64
+				if err := cRows.Scan(&pid); err == nil {
+					cabledPortIDs[pid] = true
+				}
+			}
+			_ = cRows.Close()
+
+			// 1. Prune excess non-power template/phantom ports that are NOT present in live NICs and have NO cable.
+			for _, ep := range existing {
+				if ep.Kind == "power" || cabledPortIDs[ep.ID] {
+					continue
+				}
+				if _, stillPresent := liveByIdx[ep.PortIdx]; !stillPresent {
+					if _, err := tx.ExecContext(ctx, `DELETE FROM device_ports WHERE id = ?`, ep.ID); err != nil {
+						return false, fmt.Errorf("prune excess port %d: %w", ep.ID, err)
+					}
+					delete(existingByIdx, ep.PortIdx)
+					changed = true
+				}
+			}
+
+			// 2. Update matched ports and insert any newly discovered ports.
+			for _, lp := range cleanLive {
+				newName := strings.TrimSpace(lp.Name)
+				if newName == "" {
+					newName = fmt.Sprintf("Port %d", lp.PortIdx)
+				}
+				newKind := ConnectorToPortKind(lp.Connector)
+				liveSpeed := max(lp.MaxSpeedMbps, lp.SpeedMbps)
+				livePoE := lp.PoEEnabled || lp.PoEActive
+
+				if ep, ok := existingByIdx[lp.PortIdx]; ok {
+					if ep.Kind == "power" {
+						continue
+					}
+					targetSpeed := ep.SpeedMbps
+					if liveSpeed > 0 {
+						targetSpeed = liveSpeed
+					}
+					targetPoE := livePoE || ep.PoECapable
+					if ep.Name != newName || ep.Kind != newKind || ep.SpeedMbps != targetSpeed || ep.PoECapable != targetPoE {
+						if _, err := tx.ExecContext(ctx,
+							`UPDATE device_ports SET name = ?, kind = ?, speed_mbps = ?, poe_capable = ? WHERE id = ?`,
+							newName, newKind, targetSpeed, boolToInt(targetPoE), ep.ID,
+						); err != nil {
+							return false, fmt.Errorf("update live port %d: %w", ep.ID, err)
+						}
+						changed = true
+					}
+				} else {
+					if _, err := tx.ExecContext(ctx,
+						`INSERT INTO device_ports (device_id, port_idx, name, kind, face, speed_mbps, poe_capable)
+						 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+						deviceID, lp.PortIdx, newName, newKind, defaultFace, max(0, liveSpeed), boolToInt(livePoE),
+					); err != nil {
+						return false, fmt.Errorf("insert live port %d: %w", lp.PortIdx, err)
+					}
+					changed = true
+				}
+			}
+		}
+	}
+
+	if doDrives {
+		dRows, err := tx.QueryContext(ctx,
+			`SELECT id, slot_idx, name, drive_type, model, serial, interface, size_bytes, rpm, pool, source
+			 FROM device_drives WHERE device_id = ? ORDER BY slot_idx, id`,
+			deviceID,
+		)
+		if err != nil {
+			return false, fmt.Errorf("query existing drives: %w", err)
+		}
+		var existingAuto, existingManual []DeviceDrive
+		for dRows.Next() {
+			var d DeviceDrive
+			if err := dRows.Scan(
+				&d.ID, &d.SlotIdx, &d.Name, &d.DriveType, &d.Model, &d.Serial,
+				&d.Interface, &d.SizeBytes, &d.RPM, &d.Pool, &d.Source,
+			); err != nil {
+				_ = dRows.Close()
+				return false, err
+			}
+			d.DriveType = NormalizeDriveType(d.DriveType)
+			if d.Source == "manual" {
+				existingManual = append(existingManual, d)
+			} else {
+				existingAuto = append(existingAuto, d)
+			}
+		}
+		if err := dRows.Err(); err != nil {
+			_ = dRows.Close()
+			return false, err
+		}
+		_ = dRows.Close()
+
+		desired := make([]DeviceDrive, 0, len(liveDrives))
+		for i, ld := range liveDrives {
+			slot := i + 1
+			name := strings.TrimSpace(ld.Name)
+			if name == "" {
+				name = fmt.Sprintf("disk-%d", slot)
+			}
+			desired = append(desired, DeviceDrive{
+				DeviceID:  deviceID,
+				SlotIdx:   slot,
+				Name:      name,
+				DriveType: NormalizeDriveType(ld.DriveType),
+				Model:     strings.TrimSpace(ld.Model),
+				Serial:    strings.TrimSpace(ld.Serial),
+				Interface: strings.TrimSpace(ld.Interface),
+				SizeBytes: max(int64(0), ld.SizeBytes),
+				RPM:       max(0, ld.RPM),
+				Pool:      strings.TrimSpace(ld.Pool),
+				Source:    "auto",
+			})
+		}
+
+		sameAuto := len(existingAuto) == len(desired)
+		if sameAuto {
+			for i := range desired {
+				a, b := existingAuto[i], desired[i]
+				if a.SlotIdx != b.SlotIdx || a.Name != b.Name || a.DriveType != b.DriveType ||
+					a.Model != b.Model || a.Serial != b.Serial || a.Interface != b.Interface ||
+					a.SizeBytes != b.SizeBytes || a.RPM != b.RPM || a.Pool != b.Pool {
+					sameAuto = false
+					break
+				}
+			}
+		}
+
+		if !sameAuto {
+			// Delete old auto drives; temporarily shift manual drives to negative slots to avoid UNIQUE(device_id, slot_idx) collisions.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM device_drives WHERE device_id = ? AND source != 'manual'`, deviceID); err != nil {
+				return false, fmt.Errorf("clear old auto drives: %w", err)
+			}
+			for i, m := range existingManual {
+				if _, err := tx.ExecContext(ctx, `UPDATE device_drives SET slot_idx = ? WHERE id = ?`, -(i + 1), m.ID); err != nil {
+					return false, fmt.Errorf("park manual drive %d: %w", m.ID, err)
+				}
+			}
+			for _, d := range desired {
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO device_drives (device_id, slot_idx, name, drive_type, model, serial, interface, size_bytes, rpm, pool, source)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'auto')`,
+					deviceID, d.SlotIdx, d.Name, d.DriveType, d.Model, d.Serial, d.Interface, d.SizeBytes, d.RPM, d.Pool,
+				); err != nil {
+					return false, fmt.Errorf("insert auto drive %s: %w", d.Name, err)
+				}
+			}
+			for i, m := range existingManual {
+				if _, err := tx.ExecContext(ctx, `UPDATE device_drives SET slot_idx = ? WHERE id = ?`, len(desired)+i+1, m.ID); err != nil {
+					return false, fmt.Errorf("restore manual drive %d: %w", m.ID, err)
+				}
+			}
+			changed = true
+		}
+	}
+
+	if !changed {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func sanitizeHexColor(raw string) string {

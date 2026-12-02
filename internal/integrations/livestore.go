@@ -16,6 +16,7 @@ type IntegrationSnapshot struct {
 	Devices       []store.LiveDevice
 	DevicesByExt  map[string]store.LiveDevice
 	PortsByDev    map[string]map[int]store.LivePort
+	DrivesByDev   map[string][]store.LiveDrive
 	OutletsByDev  map[string][]store.LiveOutlet
 	RadiosByDev   map[string][]store.LiveRadio
 	WLANs         []store.LiveWLAN
@@ -78,6 +79,19 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 			portsByDev[p.DeviceExternalID] = make(map[int]store.LivePort)
 		}
 		portsByDev[p.DeviceExternalID][p.PortIdx] = p
+	}
+
+	drivesByDev := make(map[string][]store.LiveDrive)
+	for _, dr := range payload.Drives {
+		dr.IntegrationID = integrationID
+		dr.DriveType = store.NormalizeDriveType(dr.DriveType)
+		if dr.UpdatedAt.IsZero() {
+			dr.UpdatedAt = now
+		}
+		drivesByDev[dr.DeviceExternalID] = append(drivesByDev[dr.DeviceExternalID], dr)
+	}
+	for devExt := range drivesByDev {
+		sortLiveDrives(drivesByDev[devExt])
 	}
 
 	clients := make([]store.LiveClient, len(payload.Clients))
@@ -170,6 +184,7 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 		Devices:       devs,
 		DevicesByExt:  devsByExt,
 		PortsByDev:    portsByDev,
+		DrivesByDev:   drivesByDev,
 		OutletsByDev:  outletsByDev,
 		RadiosByDev:   radiosByDev,
 		WLANs:         wlans,
@@ -361,6 +376,17 @@ func (ls *LiveStore) GetLiveDevice(integrationID int64, externalID string) (stor
 	return ld, ok
 }
 
+// ListDrivesForDevice returns a copy of live discovered physical drives for one device.
+func (ls *LiveStore) ListDrivesForDevice(integrationID int64, externalID string) []store.LiveDrive {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	snap, ok := ls.snaps[integrationID]
+	if !ok {
+		return nil
+	}
+	return slices.Clone(snap.DrivesByDev[externalID])
+}
+
 // ListOutletsForDevice returns live controllable outlets for a device.
 func (ls *LiveStore) ListOutletsForDevice(integrationID int64, externalID string) []store.LiveOutlet {
 	ls.mu.RLock()
@@ -533,6 +559,7 @@ func (ls *LiveStore) LoadRackLiveState(devices []store.Device, probesByDev map[i
 	state := store.RackLiveState{
 		Devices:     make(map[int64]store.LiveDevice),
 		Ports:       make(map[int64]map[int]store.LivePort),
+		Drives:      make(map[int64][]store.LiveDrive),
 		Outlets:     make(map[int64][]store.LiveOutlet),
 		Radios:      make(map[int64][]store.LiveRadio),
 		Guests:      make(map[int64][]store.LiveGuest),
@@ -573,6 +600,9 @@ func (ls *LiveStore) LoadRackLiveState(devices []store.Device, probesByDev map[i
 			}
 			state.Ports[d.ID] = cp
 		}
+		if drives := snap.DrivesByDev[d.ExternalID]; len(drives) > 0 {
+			state.Drives[d.ID] = slices.Clone(drives)
+		}
 		if outlets := snap.OutletsByDev[d.ExternalID]; len(outlets) > 0 {
 			state.Outlets[d.ID] = slices.Clone(outlets)
 		}
@@ -592,8 +622,10 @@ func (ls *LiveStore) LoadRackLiveState(devices []store.Device, probesByDev map[i
 			})
 			state.Guests[d.ID] = guests
 		}
-		if ld.Kind == "truenas_host" {
-			state.Pools[d.ID] = slices.Clone(snap.Pools)
+		if ld.Kind == "truenas_host" || ld.Kind == "prometheus_host" || ld.Kind == "snmp_host" {
+			if len(snap.Pools) > 0 {
+				state.Pools[d.ID] = slices.Clone(snap.Pools)
+			}
 		}
 	}
 	return state
@@ -606,6 +638,7 @@ func cloneSnapshot(src *IntegrationSnapshot) IntegrationSnapshot {
 		Devices:       slices.Clone(src.Devices),
 		DevicesByExt:  make(map[string]store.LiveDevice, len(src.DevicesByExt)),
 		PortsByDev:    make(map[string]map[int]store.LivePort, len(src.PortsByDev)),
+		DrivesByDev:   make(map[string][]store.LiveDrive, len(src.DrivesByDev)),
 		OutletsByDev:  make(map[string][]store.LiveOutlet, len(src.OutletsByDev)),
 		RadiosByDev:   make(map[string][]store.LiveRadio, len(src.RadiosByDev)),
 		WLANs:         slices.Clone(src.WLANs),
@@ -642,6 +675,9 @@ func cloneSnapshot(src *IntegrationSnapshot) IntegrationSnapshot {
 			inner[idx] = p
 		}
 		cp.PortsByDev[devID] = inner
+	}
+	for devID, drs := range src.DrivesByDev {
+		cp.DrivesByDev[devID] = slices.Clone(drs)
 	}
 	for devID, os := range src.OutletsByDev {
 		cp.OutletsByDev[devID] = slices.Clone(os)

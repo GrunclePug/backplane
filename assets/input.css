@@ -350,11 +350,20 @@ body {
 
 /* Server hot-swap drive bay sled */
 .drive-bay {
-  height: 10px;
-  border-radius: 1.5px;
+  height: 12px;
+  border-radius: 2px;
   background: linear-gradient(90deg, #0c0f13 0%, #181d25 22%, #11151b 100%);
   border: 1px solid #2b323e;
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 3px 0 8px;
+  font-family: var(--font-mono);
+  font-size: 7px;
+  line-height: 1;
+  color: #8c95a3;
+  overflow: hidden;
 }
 
 .drive-bay::after {
@@ -367,7 +376,73 @@ body {
   height: 3px;
   border-radius: 9999px;
   background: #22c55e;
-  opacity: 0.7;
+  opacity: 0.85;
+}
+
+.drive-bay-nvme {
+  border-color: rgba(20, 184, 166, 0.42);
+  border-left: 2px solid #14b8a6;
+  color: #99f6e4;
+}
+
+.drive-bay-ssd {
+  border-color: rgba(56, 189, 248, 0.4);
+  border-left: 2px solid #38bdf8;
+  color: #bae6fd;
+}
+
+.drive-bay-hdd {
+  border-color: rgba(245, 158, 11, 0.34);
+  border-left: 2px solid #f59e0b;
+  color: #fde68a;
+}
+
+.drive-bay-disk {
+  border-left: 2px solid #64748b;
+}
+
+.drive-bay.drive-health-degraded::after {
+  background: #f59e0b;
+  box-shadow: 0 0 4px #f59e0b;
+}
+
+.drive-bay.drive-health-failed::after {
+  background: #ef4444;
+  box-shadow: 0 0 5px #ef4444;
+}
+
+.drive-sled-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #0c0f13 0%, #161b23 30%, #10141a 100%);
+  border: 1px solid #2b323e;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.drive-sled-pill.drive-bay-nvme {
+  border-color: rgba(20, 184, 166, 0.45);
+  border-left: 2px solid #14b8a6;
+  color: #99f6e4;
+}
+
+.drive-sled-pill.drive-bay-ssd {
+  border-color: rgba(56, 189, 248, 0.42);
+  border-left: 2px solid #38bdf8;
+  color: #bae6fd;
+}
+
+.drive-sled-pill.drive-bay-hdd {
+  border-color: rgba(245, 158, 11, 0.38);
+  border-left: 2px solid #f59e0b;
+  color: #fde68a;
 }
 
 /* Physical RJ45, SFP+, Keystone & Outlet ports */

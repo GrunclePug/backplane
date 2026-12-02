@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/grunclepug/backplane/internal/store"
@@ -146,7 +147,40 @@ type tnAlert struct {
 	Formatted string `json:"formatted"`
 }
 
-// Poll connects to TrueNAS over wss:///api/current, authenticates, and reads host info, ZFS pools, and alerts.
+type tnDisk struct {
+	Name         string    `json:"name"`
+	DevName      string    `json:"devname"`
+	Type         string    `json:"type"` // HDD, SSD, UNKNOWN
+	Size         flexInt64 `json:"size"`
+	Model        string    `json:"model"`
+	Serial       string    `json:"serial"`
+	Subsystem    string    `json:"subsystem"`
+	Bus          string    `json:"bus"`
+	RotationRate flexInt   `json:"rotationrate"`
+	Pool         string    `json:"pool"`
+}
+
+type tnInterface struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Type        string `json:"type"` // PHYSICAL, BRIDGE, LINK_AGGREGATION, VLAN
+	Description string `json:"description"`
+	State       struct {
+		Name               string   `json:"name"`
+		LinkState          string   `json:"link_state"`           // LINK_STATE_UP, LINK_STATE_DOWN
+		LinkAddress        string   `json:"link_address"`         // MAC
+		ActiveMediaType    string   `json:"active_media_type"`    // Ethernet
+		ActiveMediaSubtype string   `json:"active_media_subtype"` // 1000baseT, 10Gbase-SR, ...
+		SupportedMedia     []string `json:"supported_media"`
+		Aliases            []struct {
+			Type    string `json:"type"`
+			Address string `json:"address"`
+		} `json:"aliases"`
+	} `json:"state"`
+}
+
+// Poll connects to TrueNAS over wss:///api/current, authenticates, and reads host info,
+// ZFS pools, alerts, physical drives (disk.query), and physical NICs (interface.query).
 func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integration, prev *IntegrationSnapshot) (store.SnapshotPayload, error) {
 	wsURL, err := truenasWSURL(cfg.BaseURL)
 	if err != nil {
@@ -192,21 +226,137 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 		snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("alert.list: %v", err))
 	}
 
-	activeAlerts := 0
-	for _, a := range alerts {
-		if !a.Dismissed {
-			activeAlerts++
-		}
-	}
-
 	hostID := strings.TrimSpace(sys.Hostname)
 	if hostID == "" {
 		hostID = "truenas"
 	}
+
+	poolHealthy := make(map[string]bool, len(pools))
 	state := "online"
 	for _, pl := range pools {
-		if !pl.Healthy || !strings.EqualFold(pl.Status, "ONLINE") {
+		ok := pl.Healthy && strings.EqualFold(pl.Status, "ONLINE")
+		poolHealthy[pl.Name] = ok
+		if !ok {
 			state = "degraded"
+		}
+	}
+
+	// Best-effort physical disk inventory via disk.query.
+	var disks []tnDisk
+	reqID++
+	if err := truenasRPCCall(ctx, ws, reqID, "disk.query", []any{}, &disks); err == nil {
+		var liveDrives []store.LiveDrive
+		for _, dk := range disks {
+			devName := strings.TrimSpace(dk.Name)
+			if devName == "" {
+				devName = strings.TrimSpace(dk.DevName)
+			}
+			if !isPhysicalDiskName(devName) || int64(dk.Size) <= 0 {
+				continue
+			}
+			rpm := max(0, int(dk.RotationRate))
+			busHint := strings.TrimSpace(dk.Bus + " " + dk.Subsystem)
+			dt := classifyDriveType(devName, dk.Type, busHint, dk.Model, rpm, -1)
+			iface := classifyDriveInterface(devName, busHint, dk.Model)
+			if iface == "" && dt == "nvme" {
+				iface = "NVMe"
+			}
+			health := "healthy"
+			if dk.Pool != "" {
+				if ok, exists := poolHealthy[dk.Pool]; exists && !ok {
+					health = "degraded"
+				}
+			}
+			liveDrives = append(liveDrives, store.LiveDrive{
+				IntegrationID:    cfg.ID,
+				DeviceExternalID: hostID,
+				Name:             devName,
+				DriveType:        dt,
+				Model:            strings.TrimSpace(dk.Model),
+				Serial:           strings.TrimSpace(dk.Serial),
+				Interface:        iface,
+				SizeBytes:        int64(dk.Size),
+				RPM:              rpm,
+				Health:           health,
+				Pool:             strings.TrimSpace(dk.Pool),
+			})
+		}
+		sortLiveDrives(liveDrives)
+		snap.Drives = append(snap.Drives, liveDrives...)
+	} else if prev != nil {
+		snap.Drives = append(snap.Drives, prev.DrivesByDev[hostID]...)
+	}
+
+	// Best-effort physical NIC inventory via interface.query.
+	var primaryMAC, primaryIP string
+	var ifaces []tnInterface
+	reqID++
+	if err := truenasRPCCall(ctx, ws, reqID, "interface.query", []any{}, &ifaces); err == nil {
+		var phys []tnInterface
+		for _, nif := range ifaces {
+			name := strings.TrimSpace(nif.Name)
+			if name == "" {
+				name = strings.TrimSpace(nif.ID)
+			}
+			for _, al := range nif.State.Aliases {
+				if primaryIP == "" && strings.EqualFold(al.Type, "INET") {
+					if ip := firstUsableIP(al.Address); ip != "" {
+						primaryIP = ip
+					}
+				}
+			}
+			if nif.Type != "" && !strings.EqualFold(nif.Type, "PHYSICAL") {
+				continue
+			}
+			if name == "" || isVirtualInterface(name) {
+				continue
+			}
+			nif.Name = name
+			phys = append(phys, nif)
+		}
+		slices.SortFunc(phys, func(a, b tnInterface) int {
+			return naturalCompare(a.Name, b.Name)
+		})
+		for idx, nif := range phys {
+			up := strings.EqualFold(nif.State.LinkState, "LINK_STATE_UP")
+			pState := "DOWN"
+			if up {
+				pState = "UP"
+			}
+			mac := strings.ToLower(strings.TrimSpace(nif.State.LinkAddress))
+			if mac == "00:00:00:00:00:00" {
+				mac = ""
+			}
+			if mac != "" && (primaryMAC == "" || up) {
+				primaryMAC = mac
+			}
+			speedMbps, maxSpeedMbps, conn := parseMediaSubtype(nif.State.ActiveMediaSubtype, nif.State.SupportedMedia)
+			if !up {
+				speedMbps = 0
+			}
+			snap.Ports = append(snap.Ports, store.LivePort{
+				IntegrationID:    cfg.ID,
+				DeviceExternalID: hostID,
+				PortIdx:          idx + 1,
+				Name:             nif.Name,
+				Connector:        conn,
+				State:            pState,
+				SpeedMbps:        speedMbps,
+				MaxSpeedMbps:     maxSpeedMbps,
+			})
+		}
+	} else if prev != nil {
+		if pm := prev.PortsByDev[hostID]; len(pm) > 0 {
+			for _, p := range pm {
+				snap.Ports = append(snap.Ports, p)
+			}
+		}
+	}
+
+	activeAlerts := 0
+	for _, a := range alerts {
+		if !a.Dismissed {
+			activeAlerts++
 		}
 	}
 
@@ -219,6 +369,12 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 	if strings.HasPrefix(strings.ToLower(consoleURL), "wss://") {
 		consoleURL = "https://" + consoleURL[6:]
 	}
+	if len(snap.Ports) > 0 {
+		snap.Capabilities = append(snap.Capabilities, "interfaces")
+	}
+	if len(snap.Drives) > 0 {
+		snap.Capabilities = append(snap.Capabilities, "drives")
+	}
 	snap.Devices = append(snap.Devices, store.LiveDevice{
 		IntegrationID: cfg.ID,
 		SiteID:        cfg.SiteID,
@@ -227,6 +383,8 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 		Model:         "TrueNAS",
 		Kind:          "truenas_host",
 		ProductLine:   "nas",
+		MAC:           primaryMAC,
+		IP:            primaryIP,
 		ConsoleURL:    consoleURL,
 		State:         state,
 		Firmware:      sys.Version,

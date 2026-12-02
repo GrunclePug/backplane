@@ -261,6 +261,19 @@ func TestProxmoxClusterResourcesFlexVMIDGuestIPsAndUPIDPolling(t *testing.T) {
 				{"type":"lxc","node":"proxima","vmid":"102","name":"dns","status":"running","template":0,"cpu":0.03,"mem":500,"maxmem":1024,"uptime":2000},
 				{"type":"qemu","node":"proxima","vmid":9000,"name":"ubuntu-template","status":"stopped","template":1}
 			]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/proxima/network":
+			_, _ = w.Write([]byte(`{"data":[
+				{"iface":"lo","type":"loopback","active":1},
+				{"iface":"eno1","type":"eth","active":1,"speed":1000},
+				{"iface":"enp2s0f0","type":"eth","active":1,"speed":10000,"comments":"10G SFP+ trunk"},
+				{"iface":"vmbr0","type":"bridge","active":1,"cidr":"192.0.2.20/24","bridge_ports":"eno1"}
+			]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/proxima/disks/list":
+			_, _ = w.Write([]byte(`{"data":[
+				{"devpath":"/dev/nvme0n1","type":"nvme","model":"Samsung 990 PRO","serial":"S1","size":2000398934016,"health":"PASSED","rpm":0,"used":"ZFS"},
+				{"devpath":"/dev/sda","type":"ssd","model":"Crucial MX500","serial":"S2","size":1000204886016,"health":"PASSED","rpm":"N/A","used":"LVM"},
+				{"devpath":"/dev/sdb","type":"hdd","model":"WD Red Plus","serial":"S3","size":8001563222016,"health":"PASSED","rpm":5400,"used":"ZFS"}
+			]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/proxima/lxc/102/interfaces":
 			_, _ = w.Write([]byte(`{"data":[{"name":"lo","inet":"127.0.0.1/8"},{"name":"eth0","inet":"192.0.2.53/24"}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/proxima/qemu/101/agent/network-get-interfaces":
@@ -303,6 +316,12 @@ func TestProxmoxClusterResourcesFlexVMIDGuestIPsAndUPIDPolling(t *testing.T) {
 	}
 	if ipByVMID[101] != "192.0.2.30" || ipByVMID[102] != "192.0.2.53" {
 		t.Fatalf("expected guest IPs discovered for both QEMU and LXC, got %+v", ipByVMID)
+	}
+	if len(snap.Ports) != 2 || snap.Ports[0].Name != "eno1" || snap.Ports[0].Connector != "RJ45" || snap.Ports[1].Name != "enp2s0f0" || snap.Ports[1].Connector != "SFP+" {
+		t.Fatalf("expected 2 Proxmox physical NICs (RJ45 + SFP+), got %+v", snap.Ports)
+	}
+	if len(snap.Drives) != 3 || snap.Drives[0].DriveType != "nvme" || snap.Drives[1].DriveType != "ssd" || snap.Drives[2].DriveType != "hdd" || snap.Drives[2].RPM != 5400 {
+		t.Fatalf("expected 3 Proxmox physical drives (nvme + ssd + hdd), got %+v", snap.Drives)
 	}
 
 	// UPID polling succeeds after running -> stopped/OK transition.
@@ -409,6 +428,18 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[{"name":"tank","status":"ONLINE","healthy":true,"allocated":1000,"size":4000}]}`, req.ID)
 			case "alert.list":
 				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[{"level":"WARNING","dismissed":false}]}`, req.ID)
+			case "disk.query":
+				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[
+					{"name":"nvme0n1","type":"SSD","bus":"NVME","subsystem":"nvme","size":1000204886016,"model":"WD SN700","serial":"N1","rotationrate":null,"pool":"boot-pool"},
+					{"name":"sda","type":"HDD","bus":"SATA","subsystem":"scsi","size":16000900661248,"model":"ST16000NM001G","serial":"H1","rotationrate":7200,"pool":"tank"},
+					{"name":"sdb","type":"HDD","bus":"SATA","subsystem":"scsi","size":16000900661248,"model":"ST16000NM001G","serial":"H2","rotationrate":7200,"pool":"tank"}
+				]}`, req.ID)
+			case "interface.query":
+				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[
+					{"id":"enp4s0","name":"enp4s0","type":"PHYSICAL","state":{"link_state":"LINK_STATE_UP","link_address":"02:00:5e:10:aa:01","active_media_subtype":"2500Base-T","supported_media":["1000baseT","2500Base-T"],"aliases":[{"type":"INET","address":"192.0.2.10"}]}},
+					{"id":"ix0","name":"ix0","type":"PHYSICAL","state":{"link_state":"LINK_STATE_DOWN","link_address":"02:00:5e:10:aa:02","active_media_subtype":"","supported_media":["1000baseT","10Gbase-SR","10Gbase-Twinax"]}},
+					{"id":"br0","name":"br0","type":"BRIDGE","state":{"link_state":"LINK_STATE_UP"}}
+				]}`, req.ID)
 			default:
 				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32601,"message":"Method not found"}}`, req.ID)
 			}
@@ -436,6 +467,16 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 	}
 	if len(snap.Pools) != 1 || snap.Pools[0].PoolName != "tank" || snap.Pools[0].AlertsCount != 1 {
 		t.Fatalf("unexpected truenas pools: %+v", snap.Pools)
+	}
+	if len(snap.Drives) != 3 || snap.Drives[0].DriveType != "nvme" || snap.Drives[1].DriveType != "hdd" || snap.Drives[1].RPM != 7200 || snap.Drives[1].Pool != "tank" {
+		t.Fatalf("expected 3 TrueNAS drives (1 nvme + 2 hdd), got %+v", snap.Drives)
+	}
+	if len(snap.Ports) != 2 || snap.Ports[0].Name != "enp4s0" || snap.Ports[0].Connector != "RJ45" || snap.Ports[0].MaxSpeedMbps != 2500 ||
+		snap.Ports[1].Name != "ix0" || snap.Ports[1].Connector != "SFP+" || snap.Ports[1].MaxSpeedMbps != 10000 {
+		t.Fatalf("expected 2 TrueNAS physical NICs (2.5G RJ45 + 10G SFP+ via supported_media), got %+v", snap.Ports)
+	}
+	if snap.Devices[0].MAC != "02:00:5e:10:aa:01" || snap.Devices[0].IP != "192.0.2.10" {
+		t.Fatalf("expected TrueNAS MAC & IP populated from interface.query, got %+v", snap.Devices[0])
 	}
 
 	// Test without Username -> uses auth.login_with_api_key.

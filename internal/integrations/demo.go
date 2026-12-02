@@ -476,6 +476,23 @@ func (d *DemoProvider) Poll(_ context.Context, _ *http.Client, cfg store.Integra
 		{IntegrationID: cfg.ID, PoolName: "nvme-fast", Status: "ONLINE", Healthy: true, UsedBytes: 620_000_000_000, TotalBytes: 2_000_000_000_000, AlertsCount: 0},
 	}
 
+	snap.Drives = []store.LiveDrive{
+		// demo-pve-01: 2x NVMe + 2x SATA SSD
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-pve-01", SlotIdx: 1, Name: "nvme0n1", DriveType: "nvme", Model: "Samsung PM9A3 1.92TB", Interface: "NVMe", SizeBytes: 1_920_000_000_000, TempC: 39, Health: "healthy", Pool: "nvme-vm"},
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-pve-01", SlotIdx: 2, Name: "nvme1n1", DriveType: "nvme", Model: "Samsung PM9A3 1.92TB", Interface: "NVMe", SizeBytes: 1_920_000_000_000, TempC: 40, Health: "healthy", Pool: "nvme-vm"},
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-pve-01", SlotIdx: 3, Name: "sda", DriveType: "ssd", Model: "Intel D3-S4520 960GB", Interface: "SATA", SizeBytes: 960_000_000_000, TempC: 31, Health: "healthy", Pool: "rpool"},
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-pve-01", SlotIdx: 4, Name: "sdb", DriveType: "ssd", Model: "Intel D3-S4520 960GB", Interface: "SATA", SizeBytes: 960_000_000_000, TempC: 32, Health: "healthy", Pool: "rpool"},
+		// demo-nas-01: 2x NVMe + 6x 8TB HDD
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-nas-01", SlotIdx: 1, Name: "nvme0n1", DriveType: "nvme", Model: "WD Red SN700 2TB", Interface: "NVMe", SizeBytes: 2_000_000_000_000, TempC: 41, Health: "healthy", Pool: "nvme-fast"},
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-nas-01", SlotIdx: 2, Name: "nvme1n1", DriveType: "nvme", Model: "WD Red SN700 2TB", Interface: "NVMe", SizeBytes: 2_000_000_000_000, TempC: 42, Health: "healthy", Pool: "nvme-fast"},
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-nas-01", SlotIdx: 3, Name: "sda", DriveType: "hdd", Model: "Seagate Exos X18 8TB", Interface: "SATA", SizeBytes: 8_000_000_000_000, RPM: 7200, TempC: 34, Health: "healthy", Pool: "tank"},
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-nas-01", SlotIdx: 4, Name: "sdb", DriveType: "hdd", Model: "Seagate Exos X18 8TB", Interface: "SATA", SizeBytes: 8_000_000_000_000, RPM: 7200, TempC: 35, Health: "healthy", Pool: "tank"},
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-nas-01", SlotIdx: 5, Name: "sdc", DriveType: "hdd", Model: "Seagate Exos X18 8TB", Interface: "SATA", SizeBytes: 8_000_000_000_000, RPM: 7200, TempC: 34, Health: "healthy", Pool: "tank"},
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-nas-01", SlotIdx: 6, Name: "sdd", DriveType: "hdd", Model: "Seagate Exos X18 8TB", Interface: "SATA", SizeBytes: 8_000_000_000_000, RPM: 7200, TempC: 36, Health: "healthy", Pool: "tank"},
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-nas-01", SlotIdx: 7, Name: "sde", DriveType: "hdd", Model: "Seagate Exos X18 8TB", Interface: "SATA", SizeBytes: 8_000_000_000_000, RPM: 7200, TempC: 35, Health: "healthy", Pool: "tank"},
+		{IntegrationID: cfg.ID, DeviceExternalID: "demo-nas-01", SlotIdx: 8, Name: "sdf", DriveType: "hdd", Model: "Seagate Exos X18 8TB", Interface: "SATA", SizeBytes: 8_000_000_000_000, RPM: 7200, TempC: 35, Health: "healthy", Pool: "tank"},
+	}
+
 	return snap, nil
 }
 

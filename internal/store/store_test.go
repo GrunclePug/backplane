@@ -859,15 +859,115 @@ func TestPatchPanelFrontAndRearAndPortSides(t *testing.T) {
 		t.Fatal("expected error switching dual-cabled keystone to single-sided")
 	}
 
-	// Update port speeds and labels (e.g. modem 1G + 2.5G ports) and verify persistence.
-	if err := st.UpdateDevicePortSpec(ctx, rk.ID, modem.ID, modemPorts[0].ID, "LAN 1", "", 1000); err != nil {
+	// Update port speeds, kinds, and labels (e.g. modem 1G + 2.5G ports) and verify persistence.
+	if err := st.UpdateDevicePortSpec(ctx, rk.ID, modem.ID, modemPorts[0].ID, "LAN 1", "rj45", "", 1000); err != nil {
 		t.Fatalf("set modem port 1 speed to 1G: %v", err)
 	}
-	if err := st.UpdateDevicePortSpec(ctx, rk.ID, modem.ID, modemPorts[1].ID, "LAN 2.5G", "", 2500); err != nil {
+	if err := st.UpdateDevicePortSpec(ctx, rk.ID, modem.ID, modemPorts[1].ID, "LAN 2.5G", "sfp_plus", "", 2500); err != nil {
 		t.Fatalf("set modem port 2 speed to 2.5G: %v", err)
 	}
 	modemPortsAfter, _ := st.ListDevicePorts(ctx, modem.ID)
-	if modemPortsAfter[0].SpeedMbps != 1000 || modemPortsAfter[0].Name != "LAN 1" || modemPortsAfter[1].SpeedMbps != 2500 || modemPortsAfter[1].Name != "LAN 2.5G" {
+	if modemPortsAfter[0].SpeedMbps != 1000 || modemPortsAfter[0].Name != "LAN 1" || modemPortsAfter[1].SpeedMbps != 2500 || modemPortsAfter[1].Name != "LAN 2.5G" || modemPortsAfter[1].Kind != "sfp_plus" {
 		t.Fatalf("unexpected modem port specs after update: %+v", modemPortsAfter)
+	}
+}
+
+func TestSyncDeviceHardwareFromLivePortsAndDrives(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "hw.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	site, _ := st.CreateSite(ctx, "Lab", "lab", "")
+	rk, _ := st.CreateRack(ctx, Rack{SiteID: site.ID, Name: "R1", UHeight: 24})
+	sw, _ := st.CreateDevice(ctx, Device{RackID: rk.ID, Name: "sw", Category: "switch", UPosition: 20, UHeight: 1, Face: "front"}, []TemplatePort{
+		{Idx: 1, Name: "Port 1", Kind: "rj45"},
+	})
+	// Mount server with 5 generic template ports (simulating template before live sync) and move them all to rear.
+	srv, err := st.CreateDevice(ctx, Device{RackID: rk.ID, Name: "srv-1", Category: "server", UPosition: 10, UHeight: 2, Face: "front"}, []TemplatePort{
+		{Idx: 1, Name: "NIC 1", Kind: "rj45", Face: "rear"},
+		{Idx: 2, Name: "NIC 2", Kind: "rj45", Face: "rear"},
+		{Idx: 3, Name: "NIC 3", Kind: "rj45", Face: "rear"},
+		{Idx: 4, Name: "NIC 4", Kind: "rj45", Face: "rear"},
+		{Idx: 5, Name: "NIC 5", Kind: "rj45", Face: "rear"},
+	})
+	if err != nil {
+		t.Fatalf("create server: %v", err)
+	}
+	srvPortsBefore, _ := st.ListDevicePorts(ctx, srv.ID)
+	swPorts, _ := st.ListDevicePorts(ctx, sw.ID)
+	// Cable port 1 so we verify sync preserves port ID, face, and cable!
+	if _, err := st.CreateCable(ctx, Cable{
+		RackID: rk.ID, PortAID: srvPortsBefore[0].ID, PortASide: "rear",
+		PortBID: swPorts[0].ID, PortBSide: "front", CableType: "cat6", Color: "#2f7cf6",
+	}); err != nil {
+		t.Fatalf("create cable: %v", err)
+	}
+
+	// Add one manual drive to verify auto-sync preserves manual drives cleanly.
+	if _, err := st.CreateDeviceDrive(ctx, rk.ID, srv.ID, DeviceDrive{
+		Name: "backup-usb", DriveType: "hdd", SizeBytes: 4_000_000_000_000, Source: "manual",
+	}); err != nil {
+		t.Fatalf("create manual drive: %v", err)
+	}
+
+	// Live hardware discovers only 2 physical NICs (eno1 1G RJ45 + ix0 10G SFP+) and 3 drives (1 NVMe + 2 HDD).
+	livePorts := []LivePort{
+		{PortIdx: 1, Name: "eno1", Connector: "RJ45", State: "UP", SpeedMbps: 1000, MaxSpeedMbps: 1000},
+		{PortIdx: 2, Name: "ix0", Connector: "SFP+", State: "UP", SpeedMbps: 10000, MaxSpeedMbps: 10000},
+	}
+	liveDrives := []LiveDrive{
+		{SlotIdx: 1, Name: "nvme0n1", DriveType: "nvme", Model: "WD SN810", Interface: "NVMe", SizeBytes: 512_000_000_000},
+		{SlotIdx: 2, Name: "sda", DriveType: "hdd", Model: "Exos 16TB", Interface: "SATA", SizeBytes: 16_000_000_000_000, RPM: 7200, Pool: "tank"},
+		{SlotIdx: 3, Name: "sdb", DriveType: "hdd", Model: "Exos 16TB", Interface: "SATA", SizeBytes: 16_000_000_000_000, RPM: 7200, Pool: "tank"},
+	}
+
+	changed, err := st.SyncDeviceHardwareFromLive(ctx, srv.ID, livePorts, liveDrives, true)
+	if err != nil || !changed {
+		t.Fatalf("expected changed=true sync, got changed=%v err=%v", changed, err)
+	}
+
+	// Ports 3..5 (uncabled phantoms) pruned; port 1 kept same ID + rear face + cable; port 2 updated to ix0 SFP+ 10G rear.
+	portsAfter, _ := st.ListDevicePorts(ctx, srv.ID)
+	if len(portsAfter) != 2 {
+		t.Fatalf("expected 2 reconciled ports, got %d: %+v", len(portsAfter), portsAfter)
+	}
+	if portsAfter[0].ID != srvPortsBefore[0].ID || portsAfter[0].Name != "eno1" || portsAfter[0].Face != "rear" || portsAfter[0].SpeedMbps != 1000 {
+		t.Fatalf("unexpected port 1 after sync: %+v", portsAfter[0])
+	}
+	if portsAfter[1].Name != "ix0" || portsAfter[1].Kind != "sfp_plus" || portsAfter[1].SpeedMbps != 10000 || portsAfter[1].Face != "rear" {
+		t.Fatalf("unexpected port 2 after sync: %+v", portsAfter[1])
+	}
+	cablesAfter, _ := st.ListRackCables(ctx, rk.ID)
+	if len(cablesAfter) != 1 || cablesAfter[0].PortAID != srvPortsBefore[0].ID {
+		t.Fatalf("expected existing cable preserved across sync, got %+v", cablesAfter)
+	}
+
+	// Drives: 3 auto drives + 1 preserved manual drive at slot 4.
+	drivesAfter, _ := st.ListDeviceDrives(ctx, srv.ID)
+	if len(drivesAfter) != 4 {
+		t.Fatalf("expected 4 drives (3 auto + 1 manual), got %d: %+v", len(drivesAfter), drivesAfter)
+	}
+	if drivesAfter[0].DriveType != "nvme" || drivesAfter[1].DriveType != "hdd" || drivesAfter[3].Source != "manual" || drivesAfter[3].Name != "backup-usb" {
+		t.Fatalf("unexpected drives after sync: %+v", drivesAfter)
+	}
+
+	// Second identical sync MUST be a no-op (changed=false).
+	changed2, err := st.SyncDeviceHardwareFromLive(ctx, srv.ID, livePorts, liveDrives, true)
+	if err != nil || changed2 {
+		t.Fatalf("expected second identical sync to be no-op, got changed=%v err=%v", changed2, err)
+	}
+
+	// Adding a 3rd NIC (25G SFP28) must inherit the device's prevailing "rear" face!
+	livePorts = append(livePorts, LivePort{PortIdx: 3, Name: "enp5s0", Connector: "SFP28", MaxSpeedMbps: 25000})
+	changed3, err := st.SyncDeviceHardwareFromLive(ctx, srv.ID, livePorts, liveDrives, true)
+	if err != nil || !changed3 {
+		t.Fatalf("expected 3rd port addition changed=true, got changed=%v err=%v", changed3, err)
+	}
+	portsFinal, _ := st.ListDevicePorts(ctx, srv.ID)
+	if len(portsFinal) != 3 || portsFinal[2].Kind != "sfp28" || portsFinal[2].SpeedMbps != 25000 || portsFinal[2].Face != "rear" {
+		t.Fatalf("expected new 3rd NIC inherited rear face + sfp28 25G, got %+v", portsFinal)
 	}
 }

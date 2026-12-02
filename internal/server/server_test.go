@@ -1093,4 +1093,78 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `value="cat5e"`) || !strings.Contains(rec.Body.String(), "port-rated-25g") {
 		t.Fatal("expected cat5e option and port-rated-25g class rendered on rack page")
 	}
+
+	// 14. Auto-synced drives, manual drive add/delete, port connector kind update, and Sync ports & drives endpoint!
+	driveForm := url.Values{
+		"drive_type": {"nvme"}, "size_gb": {"1000"}, "count": {"2"}, "model": {"SN850X"}, "pool": {"fast"}, "view_face": {"front"},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+ppRackID+"/devices/"+strconv.FormatInt(ppSrv.ID, 10)+"/drives", strings.NewReader(driveForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("create manual drives failed: %d", rec.Code)
+	}
+	srvDrives, _ := st.ListDeviceDrives(ctx, ppSrv.ID)
+	if len(srvDrives) != 2 || srvDrives[0].DriveType != "nvme" || srvDrives[0].SizeBytes != 1_000_000_000_000 {
+		t.Fatalf("expected 2 manual NVMe drives, got %+v", srvDrives)
+	}
+
+	// Update port connector kind via Port Inspector endpoint.
+	kindForm := url.Values{"kind": {"sfp_plus"}, "speed_mbps": {"10000"}, "view_face": {"split"}}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+ppRackID+"/devices/"+strconv.FormatInt(ppSrv.ID, 10)+"/ports/"+strconv.FormatInt(ppSrvList[0].ID, 10)+"/update", strings.NewReader(kindForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("update port kind failed: %d", rec.Code)
+	}
+	ppSrvPortsKind, _ := st.ListDevicePorts(ctx, ppSrv.ID)
+	if ppSrvPortsKind[0].Kind != "sfp_plus" || ppSrvPortsKind[0].SpeedMbps != 10000 {
+		t.Fatalf("expected port 1 updated to sfp_plus 10000, got %+v", ppSrvPortsKind[0])
+	}
+
+	// Verify demo NAS device on Rack 1 automatically got its 8 real physical drives synced via SyncOne!
+	demoRackDevs, _ := st.ListRackDevices(ctx, 1)
+	var demoNAS store.Device
+	for _, d := range demoRackDevs {
+		if d.ExternalID == "demo-nas-01" {
+			demoNAS = d
+			break
+		}
+	}
+	if demoNAS.ID == 0 {
+		t.Fatal("missing demo-nas-01 on demo rack")
+	}
+	demoInts, _ := st.ListIntegrations(ctx)
+	if err := srv.ints.SyncOne(ctx, demoInts[0]); err != nil {
+		t.Fatalf("sync demo integration: %v", err)
+	}
+	nasDrives, _ := st.ListDeviceDrives(ctx, demoNAS.ID)
+	if len(nasDrives) != 8 || nasDrives[0].DriveType != "nvme" || nasDrives[2].DriveType != "hdd" {
+		t.Fatalf("expected demo-nas-01 auto-synced with 8 drives (2 nvme + 6 hdd), got %+v", nasDrives)
+	}
+	// Trigger manual Sync ports & drives endpoint on demo NAS.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/1/devices/"+strconv.FormatInt(demoNAS.ID, 10)+"/sync-hardware", strings.NewReader("view_face=front"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "8+drives") {
+		t.Fatalf("sync-hardware failed: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	// Delete one manual drive from ppSrv.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/racks/"+ppRackID+"/devices/"+strconv.FormatInt(ppSrv.ID, 10)+"/drives/"+strconv.FormatInt(srvDrives[0].ID, 10)+"/delete", strings.NewReader("view_face=front"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("delete drive failed: %d", rec.Code)
+	}
+	if afterDel, _ := st.ListDeviceDrives(ctx, ppSrv.ID); len(afterDel) != 1 {
+		t.Fatalf("expected 1 drive remaining after delete, got %d", len(afterDel))
+	}
 }

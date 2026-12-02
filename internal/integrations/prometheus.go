@@ -162,6 +162,8 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 		mac       string
 		duplex    string
 		operState string
+		ifAlias   string
+		mediaHint string
 		up        bool
 		hasUp     bool
 		speedBps  float64
@@ -177,6 +179,36 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 		nets[dev] = n
 		return n
 	}
+
+	type diskInfo struct {
+		name       string
+		model      string
+		serial     string
+		path       string
+		rotational int // -1 unknown, 0 flash, 1 spinning
+		sizeBytes  int64
+		health     string
+		tempC      float64
+	}
+	disks := map[string]*diskInfo{}
+	getDisk := func(dev string) *diskInfo {
+		if d, ok := disks[dev]; ok {
+			return d
+		}
+		d := &diskInfo{name: dev, rotational: -1}
+		disks[dev] = d
+		return d
+	}
+	type nvmeInfo struct {
+		device string
+		model  string
+		serial string
+		state  string
+	}
+	nvmes := map[string]*nvmeInfo{}
+	diskPartSizes := map[string]map[string]float64{} // parentDisk -> partDev -> sizeBytes
+	nvmeTemps := map[string]float64{}                // nvme0 -> max tempC
+	fallbackDiskNames := map[string]bool{}
 
 	type fsInfo struct {
 		mount  string
@@ -283,10 +315,61 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 						tempCPU = s.value
 					}
 				}
+				// Match NVMe drive temperature chips such as "nvme_nvme0" or "nvme0".
+				if strings.HasPrefix(chip, "nvme_") {
+					ctrl := strings.TrimPrefix(chip, "nvme_")
+					if s.value > nvmeTemps[ctrl] {
+						nvmeTemps[ctrl] = s.value
+					}
+				} else if strings.HasPrefix(chip, "nvme") {
+					if s.value > nvmeTemps[chip] {
+						nvmeTemps[chip] = s.value
+					}
+				}
 			}
 		case "node_thermal_zone_temp":
 			if s.value > 0 && s.value < 150 && s.value > tempMax {
 				tempMax = s.value
+			}
+		case "node_disk_info":
+			dev := strings.TrimSpace(s.labels["device"])
+			if isPhysicalDiskName(dev) {
+				d := getDisk(dev)
+				if m := strings.TrimSpace(s.labels["model"]); m != "" {
+					d.model = m
+				}
+				if ser := strings.TrimSpace(s.labels["serial"]); ser != "" {
+					d.serial = ser
+				}
+				if pth := strings.TrimSpace(s.labels["path"]); pth != "" {
+					d.path = pth
+				}
+				switch strings.TrimSpace(s.labels["rotational"]) {
+				case "0":
+					d.rotational = 0
+				case "1":
+					d.rotational = 1
+				}
+			}
+		case "node_nvme_info":
+			ctrl := strings.TrimSpace(s.labels["device"])
+			if ctrl != "" {
+				nvmes[ctrl] = &nvmeInfo{
+					device: ctrl,
+					model:  strings.TrimSpace(s.labels["model"]),
+					serial: strings.TrimSpace(s.labels["serial"]),
+					state:  strings.TrimSpace(s.labels["state"]),
+				}
+			}
+		case "node_disk_size_bytes":
+			dev := strings.TrimSpace(s.labels["device"])
+			if isPhysicalDiskName(dev) && s.value > 0 {
+				getDisk(dev).sizeBytes = int64(s.value)
+			}
+		case "node_disk_read_bytes_total":
+			dev := strings.TrimSpace(s.labels["device"])
+			if isPhysicalDiskName(dev) {
+				fallbackDiskNames[dev] = true
 			}
 		case "node_network_info":
 			dev := s.labels["device"]
@@ -300,6 +383,17 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 				}
 				if os := s.labels["operstate"]; os != "" {
 					n.operState = os
+				}
+				if al := strings.TrimSpace(s.labels["ifalias"]); al != "" {
+					n.ifAlias = al
+				}
+			}
+		case "node_ethtool_supported_port_info":
+			dev := s.labels["device"]
+			if dev != "" && !isVirtualInterface(dev) && s.value >= 1 {
+				if portType := strings.TrimSpace(s.labels["port"]); portType != "" {
+					n := getNet(dev)
+					n.mediaHint = strings.TrimSpace(n.mediaHint + " " + portType)
 				}
 			}
 		case "node_network_up":
@@ -331,6 +425,17 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 				f := getFS(mount, fstype)
 				f.size = s.value
 				f.hasSz = true
+			}
+			// Track unique partition sizes per parent physical disk for capacity estimation when node_disk_size_bytes is absent.
+			if fsDev := strings.TrimSpace(s.labels["device"]); fsDev != "" && s.value > 0 {
+				if parent := partitionToParentDisk(fsDev); parent != "" {
+					if diskPartSizes[parent] == nil {
+						diskPartSizes[parent] = map[string]float64{}
+					}
+					if s.value > diskPartSizes[parent][fsDev] {
+						diskPartSizes[parent][fsDev] = s.value
+					}
+				}
 			}
 		case "node_filesystem_avail_bytes":
 			mount := s.labels["mountpoint"]
@@ -434,7 +539,7 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 	for name := range nets {
 		netNames = append(netNames, name)
 	}
-	slices.Sort(netNames)
+	slices.SortFunc(netNames, naturalCompare)
 
 	extID := hostName
 	var ports []store.LivePort
@@ -475,10 +580,8 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 			totalRxBps += rxBps
 			totalTxBps += txBps
 		}
-		connector := "RJ45"
-		if speedMbps >= 10000 {
-			connector = "SFP+"
-		}
+		hint := strings.TrimSpace(name + " " + n.ifAlias + " " + n.mediaHint)
+		connector := connectorForSpeedAndHint(speedMbps, hint)
 		ports = append(ports, store.LivePort{
 			IntegrationID:    cfg.ID,
 			DeviceExternalID: extID,
@@ -486,13 +589,86 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 			Name:             name,
 			State:            state,
 			SpeedMbps:        speedMbps,
-			MaxSpeedMbps:     max(speedMbps, 1000),
+			MaxSpeedMbps:     speedMbps,
 			FullDuplex:       strings.EqualFold(n.duplex, "full"),
 			Connector:        connector,
 			RxBps:            rxBps,
 			TxBps:            txBps,
 		})
 	}
+
+	// Physical storage drives from node_disk_info / node_nvme_info (falling back to node_disk_read_bytes_total on older exporters).
+	if len(disks) == 0 && len(nvmes) == 0 {
+		for dev := range fallbackDiskNames {
+			getDisk(dev)
+		}
+	}
+	// Correlate NVMe controller metadata & temperatures to nvmeXnY namespaces (or synthesize entries if node_disk_info absent).
+	matchedNVMe := map[string]bool{}
+	for dev, d := range disks {
+		if strings.HasPrefix(dev, "nvme") {
+			if idx := strings.IndexByte(dev[4:], 'n'); idx > 0 {
+				ctrl := dev[:4+idx]
+				if nv, ok := nvmes[ctrl]; ok {
+					matchedNVMe[ctrl] = true
+					if d.model == "" {
+						d.model = nv.model
+					}
+					if d.serial == "" {
+						d.serial = nv.serial
+					}
+					d.health = normalizeDriveHealth(nv.state)
+				}
+				if t, ok := nvmeTemps[ctrl]; ok && t > 0 {
+					d.tempC = math.Round(t*10) / 10
+				}
+			}
+		}
+	}
+	for ctrl, nv := range nvmes {
+		if matchedNVMe[ctrl] {
+			continue
+		}
+		d := getDisk(ctrl + "n1")
+		d.model = nv.model
+		d.serial = nv.serial
+		d.rotational = 0
+		d.health = normalizeDriveHealth(nv.state)
+		if t, ok := nvmeTemps[ctrl]; ok && t > 0 {
+			d.tempC = math.Round(t*10) / 10
+		}
+	}
+
+	var drives []store.LiveDrive
+	for _, d := range disks {
+		sz := d.sizeBytes
+		if sz == 0 {
+			var sum float64
+			for _, ps := range diskPartSizes[d.name] {
+				sum += ps
+			}
+			if sum > 0 {
+				sz = int64(sum)
+			}
+		}
+		health := d.health
+		if health == "" {
+			health = "healthy"
+		}
+		drives = append(drives, store.LiveDrive{
+			IntegrationID:    cfg.ID,
+			DeviceExternalID: extID,
+			Name:             d.name,
+			DriveType:        classifyDriveType(d.name, "", d.path, d.model, 0, d.rotational),
+			Model:            d.model,
+			Serial:           d.serial,
+			Interface:        classifyDriveInterface(d.name, d.path, d.model),
+			SizeBytes:        sz,
+			TempC:            d.tempC,
+			Health:           health,
+		})
+	}
+	sortLiveDrives(drives)
 
 	// Real mounted filesystems -> LivePool entries for storage bars in Device Inspector.
 	mountKeys := make([]string, 0, len(fsByMount))
@@ -536,6 +712,9 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 	if len(ports) > 0 {
 		caps = append(caps, "interfaces")
 	}
+	if len(drives) > 0 {
+		caps = append(caps, "drives")
+	}
 	if len(pools) > 0 {
 		caps = append(caps, "storage")
 	}
@@ -566,8 +745,9 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 				UplinkTxBps:   totalTxBps,
 			},
 		},
-		Ports: ports,
-		Pools: pools,
+		Ports:  ports,
+		Drives: drives,
+		Pools:  pools,
 	}, nil
 }
 

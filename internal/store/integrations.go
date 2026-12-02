@@ -184,6 +184,7 @@ func (s *Store) SetIntegrationSyncStatus(ctx context.Context, id int64, syncErr 
 type SnapshotPayload struct {
 	Devices       []LiveDevice
 	Ports         []LivePort
+	Drives        []LiveDrive
 	Outlets       []LiveOutlet
 	Radios        []LiveRadio
 	WLANs         []LiveWLAN

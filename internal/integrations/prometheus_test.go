@@ -39,7 +39,12 @@ node_memory_MemTotal_bytes 68719476736
 node_memory_MemAvailable_bytes 34359738368
 node_hwmon_sensor_label{chip="platform_coretemp_0",sensor="temp1",label="Package id 0"} 1
 node_hwmon_temp_celsius{chip="platform_coretemp_0",sensor="temp1"} 61.5
-node_hwmon_temp_celsius{chip="nvme0",sensor="temp1"} 42.0
+node_hwmon_temp_celsius{chip="nvme_nvme0",sensor="temp1"} 42.0
+node_disk_info{device="nvme0n1",model="PC SN810 NVMe WDC 512GB",path="pci-0000:02:00.0-nvme-1",rotational="0",serial="SN1234"} 1
+node_disk_info{device="sda",model="ST8000VN004",path="pci-0000:00:17.0-ata-1",rotational="1",serial="HD9999"} 1
+node_disk_info{device="loop0",rotational="0"} 1
+node_nvme_info{device="nvme0",model="PC SN810 NVMe WDC 512GB",serial="SN1234",state="live"} 1
+node_disk_size_bytes{device="sda"} 8000000000000
 node_network_info{device="lo",address="00:00:00:00:00:00",operstate="unknown"} 1
 node_network_info{device="docker0",address="02:42:ac:11:00:01",operstate="up"} 1
 node_network_info{device="enp3s0",address="02:00:5e:aa:bb:cc",duplex="full",operstate="up"} 1
@@ -47,8 +52,8 @@ node_network_up{device="enp3s0"} 1
 node_network_speed_bytes{device="enp3s0"} 1250000000
 node_network_receive_bytes_total{device="enp3s0"} 1000000
 node_network_transmit_bytes_total{device="enp3s0"} 500000
-node_filesystem_size_bytes{mountpoint="/",fstype="ext4"} 500000000000
-node_filesystem_avail_bytes{mountpoint="/",fstype="ext4"} 250000000000
+node_filesystem_size_bytes{device="/dev/nvme0n1p2",mountpoint="/",fstype="ext4"} 500000000000
+node_filesystem_avail_bytes{device="/dev/nvme0n1p2",mountpoint="/",fstype="ext4"} 250000000000
 node_filesystem_size_bytes{mountpoint="/run",fstype="tmpfs"} 1000000
 node_filesystem_avail_bytes{mountpoint="/run",fstype="tmpfs"} 900000
 node_filesystem_size_bytes{mountpoint="/boot/efi",fstype="vfat"} 512000000
@@ -109,6 +114,15 @@ node_filesystem_avail_bytes{mountpoint="/",fstype="ext4"} 250000000000
 	}
 	if len(snap1.Pools) != 1 || snap1.Pools[0].PoolName != "/ (ext4)" || snap1.Pools[0].TotalBytes != 500000000000 {
 		t.Fatalf("expected only real root filesystem pool, got %+v", snap1.Pools)
+	}
+	if len(snap1.Drives) != 2 {
+		t.Fatalf("expected 2 physical drives (nvme0n1 + sda, excluding loop0), got %+v", snap1.Drives)
+	}
+	if snap1.Drives[0].Name != "nvme0n1" || snap1.Drives[0].DriveType != "nvme" || snap1.Drives[0].SizeBytes != 500000000000 || math.Abs(snap1.Drives[0].TempC-42.0) > 0.1 || snap1.Drives[0].Health != "healthy" {
+		t.Fatalf("unexpected NVMe drive: %+v", snap1.Drives[0])
+	}
+	if snap1.Drives[1].Name != "sda" || snap1.Drives[1].DriveType != "hdd" || snap1.Drives[1].SizeBytes != 8000000000000 || snap1.Drives[1].Interface != "SATA" {
+		t.Fatalf("unexpected HDD drive: %+v", snap1.Drives[1])
 	}
 
 	// Shift previous net sample back 2 seconds so dt > 0.5 for deterministic bps check.
