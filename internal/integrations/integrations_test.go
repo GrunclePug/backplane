@@ -250,6 +250,10 @@ func TestProxmoxClusterResourcesFlexVMIDGuestIPsAndUPIDPolling(t *testing.T) {
 		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/cluster/resources":
+			if r.URL.RawQuery != "" {
+				http.Error(w, "Proxmox /cluster/resources rejects comma-separated type params", http.StatusBadRequest)
+				return
+			}
 			// Real Proxmox VE 9 shape: includes template=1 (must skip) and string vmid "102" for LXC!
 			_, _ = w.Write([]byte(`{"data":[
 				{"type":"node","node":"proxima","status":"online","cpu":0.25,"mem":8000,"maxmem":16000,"uptime":5000},

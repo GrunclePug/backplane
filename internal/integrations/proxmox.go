@@ -153,7 +153,7 @@ func (p *ProxmoxProvider) Poll(ctx context.Context, client *http.Client, cfg sto
 	filterNode := strings.TrimSpace(cfg.SiteRef)
 
 	var resResp pveEnvelope[[]pveClusterResource]
-	code, err := p.doJSON(ctx, client, cfg, http.MethodGet, "/cluster/resources?type=node,vm", &resResp)
+	code, err := p.doJSON(ctx, client, cfg, http.MethodGet, "/cluster/resources", &resResp)
 	if err == nil {
 		for _, r := range resResp.Data {
 			if filterNode != "" && !strings.EqualFold(filterNode, r.Node) {
