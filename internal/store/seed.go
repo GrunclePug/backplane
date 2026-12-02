@@ -10,29 +10,146 @@ func makeSwitchPorts(rj45Count int, poeAll bool, sfpCount int, sfpKind string) [
 	ports := make([]TemplatePort, 0, rj45Count+sfpCount)
 	for i := 1; i <= rj45Count; i++ {
 		ports = append(ports, TemplatePort{
-			Idx:  i,
-			Name: fmt.Sprintf("Port %d", i),
-			Kind: "rj45",
-			PoE:  poeAll,
+			Idx:       i,
+			Name:      fmt.Sprintf("Port %d", i),
+			Kind:      "rj45",
+			SpeedMbps: 1000,
+			PoE:       poeAll,
 		})
+	}
+	sfpSpeed := 10000
+	sfpLabel := "SFP+"
+	switch sfpKind {
+	case "sfp":
+		sfpSpeed = 1000
+		sfpLabel = "SFP"
+	case "sfp28":
+		sfpSpeed = 25000
+		sfpLabel = "SFP28"
+	case "qsfp":
+		sfpSpeed = 40000
+		sfpLabel = "QSFP"
 	}
 	for i := 1; i <= sfpCount; i++ {
 		ports = append(ports, TemplatePort{
-			Idx:  rj45Count + i,
-			Name: fmt.Sprintf("SFP+ %d", i),
-			Kind: sfpKind,
+			Idx:       rj45Count + i,
+			Name:      fmt.Sprintf("%s %d", sfpLabel, rj45Count+i),
+			Kind:      sfpKind,
+			SpeedMbps: sfpSpeed,
 		})
 	}
 	return ports
 }
 
-func makeUDMPorts() []TemplatePort {
-	ports := makeSwitchPorts(8, true, 0, "")
+func makeUDMPorts(lanPoE bool) []TemplatePort {
+	ports := makeSwitchPorts(8, lanPoE, 0, "")
 	ports = append(ports,
-		TemplatePort{Idx: 9, Name: "WAN 1 (2.5G)", Kind: "rj45"},
-		TemplatePort{Idx: 10, Name: "WAN 2 (SFP+)", Kind: "sfp_plus"},
-		TemplatePort{Idx: 11, Name: "LAN (SFP+)", Kind: "sfp_plus"},
+		TemplatePort{Idx: 9, Name: "WAN 1 (2.5G)", Kind: "rj45", SpeedMbps: 2500},
+		TemplatePort{Idx: 10, Name: "WAN 2 (SFP+)", Kind: "sfp_plus", SpeedMbps: 10000},
+		TemplatePort{Idx: 11, Name: "LAN (SFP+)", Kind: "sfp_plus", SpeedMbps: 10000},
 	)
+	return ports
+}
+
+func makeUCGPorts() []TemplatePort {
+	return []TemplatePort{
+		{Idx: 1, Name: "LAN 1 (2.5G)", Kind: "rj45", Face: "rear", SpeedMbps: 2500},
+		{Idx: 2, Name: "LAN 2 (2.5G)", Kind: "rj45", Face: "rear", SpeedMbps: 2500},
+		{Idx: 3, Name: "LAN 3 (2.5G)", Kind: "rj45", Face: "rear", SpeedMbps: 2500},
+		{Idx: 4, Name: "LAN 4 (2.5G PoE+)", Kind: "rj45", Face: "rear", SpeedMbps: 2500, PoE: true},
+		{Idx: 5, Name: "WAN 1 (10G)", Kind: "rj45", Face: "rear", SpeedMbps: 10000},
+		{Idx: 6, Name: "SFP+ 6 (10G)", Kind: "sfp_plus", Face: "rear", SpeedMbps: 10000},
+		{Idx: 7, Name: "SFP+ 7 (10G WAN)", Kind: "sfp_plus", Face: "rear", SpeedMbps: 10000},
+	}
+}
+
+func makeEFGPorts() []TemplatePort {
+	return []TemplatePort{
+		{Idx: 1, Name: "WAN 1 (2.5G)", Kind: "rj45", SpeedMbps: 2500},
+		{Idx: 2, Name: "Port 2 (2.5G)", Kind: "rj45", SpeedMbps: 2500},
+		{Idx: 3, Name: "SFP+ 3 (10G)", Kind: "sfp_plus", SpeedMbps: 10000},
+		{Idx: 4, Name: "SFP+ 4 (10G)", Kind: "sfp_plus", SpeedMbps: 10000},
+		{Idx: 5, Name: "WAN 2 (25G SFP28)", Kind: "sfp28", SpeedMbps: 25000},
+		{Idx: 6, Name: "SFP28 6 (25G)", Kind: "sfp28", SpeedMbps: 25000},
+	}
+}
+
+func makeTieredSwitchPorts(gbE, twoPointFiveG, tenGRJ45, poeCount, sfpPlusCount int) []TemplatePort {
+	total := gbE + twoPointFiveG + tenGRJ45 + sfpPlusCount
+	ports := make([]TemplatePort, 0, total)
+	idx := 1
+	for range gbE {
+		ports = append(ports, TemplatePort{
+			Idx: idx, Name: fmt.Sprintf("Port %d", idx), Kind: "rj45", SpeedMbps: 1000, PoE: idx <= poeCount,
+		})
+		idx++
+	}
+	for range twoPointFiveG {
+		ports = append(ports, TemplatePort{
+			Idx: idx, Name: fmt.Sprintf("Port %d (2.5G)", idx), Kind: "rj45", SpeedMbps: 2500, PoE: idx <= poeCount,
+		})
+		idx++
+	}
+	for range tenGRJ45 {
+		ports = append(ports, TemplatePort{
+			Idx: idx, Name: fmt.Sprintf("Port %d (10G)", idx), Kind: "rj45", SpeedMbps: 10000, PoE: idx <= poeCount,
+		})
+		idx++
+	}
+	for range sfpPlusCount {
+		ports = append(ports, TemplatePort{
+			Idx: idx, Name: fmt.Sprintf("SFP+ %d", idx), Kind: "sfp_plus", SpeedMbps: 10000,
+		})
+		idx++
+	}
+	return ports
+}
+
+func makeFlex25G8Ports() []TemplatePort {
+	ports := make([]TemplatePort, 0, 10)
+	for i := 1; i <= 8; i++ {
+		ports = append(ports, TemplatePort{
+			Idx: i, Name: fmt.Sprintf("Port %d (2.5G)", i), Kind: "rj45", SpeedMbps: 2500, PoE: true,
+		})
+	}
+	ports = append(ports,
+		TemplatePort{Idx: 9, Name: "10G Combo (RJ45 PoE In)", Kind: "rj45", SpeedMbps: 10000},
+		TemplatePort{Idx: 10, Name: "10G Combo (SFP+)", Kind: "sfp_plus", SpeedMbps: 10000},
+	)
+	return ports
+}
+
+func makeUSPPDUProPorts() []TemplatePort {
+	ports := make([]TemplatePort, 0, 24)
+	for i := 1; i <= 4; i++ {
+		ports = append(ports, TemplatePort{
+			Idx: i, Name: fmt.Sprintf("USB-C %d", i), Kind: "power", Face: "front",
+		})
+	}
+	for i := 5; i <= 20; i++ {
+		ports = append(ports, TemplatePort{
+			Idx: i, Name: fmt.Sprintf("Outlet %d", i), Kind: "power", Face: "front",
+		})
+	}
+	ports = append(ports,
+		TemplatePort{Idx: 21, Name: "Mgmt (100M)", Kind: "rj45", Face: "front", SpeedMbps: 100},
+		TemplatePort{Idx: 22, Name: "WAN (GbE)", Kind: "rj45", Face: "front", SpeedMbps: 1000},
+		TemplatePort{Idx: 23, Name: "LAN Out (GbE)", Kind: "rj45", Face: "front", SpeedMbps: 1000},
+		TemplatePort{Idx: 24, Name: "ISP In (GbE)", Kind: "rj45", Face: "rear", SpeedMbps: 1000},
+	)
+	return ports
+}
+
+func makeUSPRPSPorts() []TemplatePort {
+	ports := make([]TemplatePort, 0, 7)
+	ports = append(ports, TemplatePort{
+		Idx: 1, Name: "Mgmt (GbE)", Kind: "rj45", Face: "front", SpeedMbps: 1000,
+	})
+	for i := 1; i <= 6; i++ {
+		ports = append(ports, TemplatePort{
+			Idx: i + 1, Name: fmt.Sprintf("USP DC %d", i), Kind: "power", Face: "rear",
+		})
+	}
 	return ports
 }
 
@@ -86,57 +203,62 @@ func (s *Store) SeedBuiltins(ctx context.Context) error {
 		{
 			Manufacturer: "Ubiquiti", Model: "UDM Pro / SE", Category: "gateway",
 			UHeight: 1, DepthMM: 286, WeightKG: 4.95, WattageW: 35, FaceStyle: "unifi_silver",
-			Ports: makeUDMPorts(), IsBuiltin: true,
+			Ports: makeUDMPorts(true), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "UDM Pro Max", Category: "gateway",
 			UHeight: 1, DepthMM: 286, WeightKG: 4.7, WattageW: 50, FaceStyle: "unifi_silver",
-			Ports: makeUDMPorts(), IsBuiltin: true,
+			Ports: makeUDMPorts(false), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "UCG Ultra / Max / Fiber", Category: "gateway",
 			UHeight: 1, DepthMM: 142, WeightKG: 0.7, WattageW: 16, FaceStyle: "unifi_silver",
-			Ports: makeSwitchPorts(5, false, 2, "sfp_plus"), IsBuiltin: true,
+			Ports: makeUCGPorts(), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "EFG (Enterprise Fortress Gateway)", Category: "gateway",
 			UHeight: 1, DepthMM: 400, WeightKG: 7.3, WattageW: 85, FaceStyle: "unifi_silver",
-			Ports: makeSwitchPorts(2, false, 4, "sfp28"), IsBuiltin: true,
+			Ports: makeEFGPorts(), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USW Pro Max 16 PoE", Category: "switch",
 			UHeight: 1, DepthMM: 160, WeightKG: 2.1, WattageW: 30, FaceStyle: "unifi_silver",
-			Ports: makeSwitchPorts(16, true, 2, "sfp_plus"), IsBuiltin: true,
+			Ports: makeTieredSwitchPorts(12, 4, 0, 16, 2), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USW Pro Max 24 PoE", Category: "switch",
 			UHeight: 1, DepthMM: 325, WeightKG: 5.1, WattageW: 50, FaceStyle: "unifi_silver",
-			Ports: makeSwitchPorts(24, true, 2, "sfp_plus"), IsBuiltin: true,
+			Ports: makeTieredSwitchPorts(16, 8, 0, 24, 2), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USW Pro Max 48 PoE", Category: "switch",
 			UHeight: 1, DepthMM: 400, WeightKG: 6.2, WattageW: 70, FaceStyle: "unifi_silver",
-			Ports: makeSwitchPorts(48, true, 4, "sfp_plus"), IsBuiltin: true,
+			Ports: makeTieredSwitchPorts(32, 16, 0, 48, 4), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USW Pro HD 24 PoE", Category: "switch",
 			UHeight: 1, DepthMM: 325, WeightKG: 5.4, WattageW: 60, FaceStyle: "unifi_silver",
-			Ports: makeSwitchPorts(24, true, 4, "sfp_plus"), IsBuiltin: true,
+			Ports: makeTieredSwitchPorts(0, 22, 2, 24, 4), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USW Enterprise 24 PoE", Category: "switch",
 			UHeight: 1, DepthMM: 325, WeightKG: 5.1, WattageW: 50, FaceStyle: "unifi_silver",
-			Ports: makeSwitchPorts(24, true, 2, "sfp_plus"), IsBuiltin: true,
+			Ports: makeTieredSwitchPorts(12, 12, 0, 24, 2), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USW Lite 16 PoE", Category: "switch",
 			UHeight: 1, DepthMM: 185, WeightKG: 1.2, WattageW: 15, FaceStyle: "unifi_silver",
-			Ports: makeSwitchPorts(16, true, 0, ""), IsBuiltin: true,
+			Ports: makeTieredSwitchPorts(16, 0, 0, 8, 0), IsBuiltin: true,
+		},
+		{
+			Manufacturer: "Ubiquiti", Model: "USW Lite 8 PoE", Category: "switch",
+			UHeight: 1, DepthMM: 100, WeightKG: 0.3, WattageW: 8, FaceStyle: "unifi_silver",
+			Ports: makeTieredSwitchPorts(8, 0, 0, 4, 0), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USW Flex 2.5G 8 PoE", Category: "switch",
 			UHeight: 1, DepthMM: 120, WeightKG: 0.6, WattageW: 14, FaceStyle: "unifi_silver",
-			Ports: makeSwitchPorts(8, true, 1, "sfp_plus"), IsBuiltin: true,
+			Ports: makeFlex25G8Ports(), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USW Aggregation (8-Port SFP+)", Category: "switch",
@@ -147,10 +269,10 @@ func (s *Store) SeedBuiltins(ctx context.Context) error {
 			Manufacturer: "Ubiquiti", Model: "USW Pro Aggregation", Category: "switch",
 			UHeight: 1, DepthMM: 325, WeightKG: 4.6, WattageW: 60, FaceStyle: "unifi_silver",
 			Ports: append(makeSwitchPorts(0, false, 28, "sfp_plus"),
-				TemplatePort{Idx: 29, Name: "SFP28 1", Kind: "sfp28"},
-				TemplatePort{Idx: 30, Name: "SFP28 2", Kind: "sfp28"},
-				TemplatePort{Idx: 31, Name: "SFP28 3", Kind: "sfp28"},
-				TemplatePort{Idx: 32, Name: "SFP28 4", Kind: "sfp28"},
+				TemplatePort{Idx: 29, Name: "SFP28 29", Kind: "sfp28", SpeedMbps: 25000},
+				TemplatePort{Idx: 30, Name: "SFP28 30", Kind: "sfp28", SpeedMbps: 25000},
+				TemplatePort{Idx: 31, Name: "SFP28 31", Kind: "sfp28", SpeedMbps: 25000},
+				TemplatePort{Idx: 32, Name: "SFP28 32", Kind: "sfp28", SpeedMbps: 25000},
 			), IsBuiltin: true,
 		},
 		{
@@ -161,27 +283,27 @@ func (s *Store) SeedBuiltins(ctx context.Context) error {
 		{
 			Manufacturer: "Ubiquiti", Model: "U7 Pro / U7 Pro Max (AP)", Category: "ap",
 			UHeight: 1, DepthMM: 206, WeightKG: 0.7, WattageW: 21, FaceStyle: "unifi_silver",
-			Ports: []TemplatePort{{Idx: 1, Name: "2.5GbE PoE In", Kind: "rj45"}}, IsBuiltin: true,
+			Ports: []TemplatePort{{Idx: 1, Name: "2.5GbE PoE In", Kind: "rj45", SpeedMbps: 2500}}, IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "U6 Pro / U6 Enterprise (AP)", Category: "ap",
 			UHeight: 1, DepthMM: 197, WeightKG: 0.6, WattageW: 15, FaceStyle: "unifi_silver",
-			Ports: []TemplatePort{{Idx: 1, Name: "GbE PoE In", Kind: "rj45"}}, IsBuiltin: true,
+			Ports: []TemplatePort{{Idx: 1, Name: "GbE PoE In", Kind: "rj45", SpeedMbps: 1000}}, IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USP PDU Pro", Category: "pdu",
-			UHeight: 2, DepthMM: 221, WeightKG: 3.4, WattageW: 15, FaceStyle: "pdu",
-			Ports: makePDUPorts(16), IsBuiltin: true,
+			UHeight: 2, DepthMM: 221, WeightKG: 3.4, WattageW: 15, FaceStyle: "unifi_silver",
+			Ports: makeUSPPDUProPorts(), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USP Plug (Smart Power Plug)", Category: "pdu",
-			UHeight: 1, DepthMM: 70, WeightKG: 0.2, WattageW: 2, FaceStyle: "pdu",
+			UHeight: 1, DepthMM: 70, WeightKG: 0.2, WattageW: 2, FaceStyle: "unifi_silver",
 			Ports: makePDUPorts(1), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "Ubiquiti", Model: "USP RPS (Redundant Power)", Category: "ups",
 			UHeight: 1, DepthMM: 325, WeightKG: 5.5, WattageW: 25, FaceStyle: "unifi_silver",
-			Ports: makePDUPorts(6), IsBuiltin: true,
+			Ports: makeUSPRPSPorts(), IsBuiltin: true,
 		},
 		{
 			Manufacturer: "MikroTik", Model: "CRS309-1G-8S+IN", Category: "switch",
@@ -276,9 +398,18 @@ func (s *Store) SeedBuiltins(ctx context.Context) error {
 	for _, t := range templates {
 		b, _ := json.Marshal(t.Ports)
 		_, err := s.db.ExecContext(ctx,
-			`INSERT OR IGNORE INTO device_templates
+			`INSERT INTO device_templates
 				(manufacturer, model, category, u_height, depth_mm, weight_kg, wattage_w, face_style, ports_json, is_builtin)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+			 ON CONFLICT(manufacturer, model) DO UPDATE SET
+				category   = excluded.category,
+				u_height   = excluded.u_height,
+				depth_mm   = excluded.depth_mm,
+				weight_kg  = excluded.weight_kg,
+				wattage_w  = excluded.wattage_w,
+				face_style = excluded.face_style,
+				ports_json = excluded.ports_json
+			 WHERE device_templates.is_builtin = 1`,
 			t.Manufacturer, t.Model, t.Category, t.UHeight, t.DepthMM, t.WeightKG, t.WattageW, t.FaceStyle, string(b),
 		)
 		if err != nil {

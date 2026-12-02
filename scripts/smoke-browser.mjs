@@ -616,9 +616,48 @@ async function main() {
     );
     console.log("PASS: Backups page created and listed a live SQLite hot snapshot");
 
-    // 8. Navigate back to /racks/1 so an SSE stream is actively open, then SIGTERM backplane and verify < 2s shutdown!
+    // 8. Navigate back to /racks/1, verify authentic Ubiquiti faceplate layouts (UDM Pro, Pro Max 24, Aggregation, PDU Pro),
+    // then SIGTERM backplane with an active SSE stream and verify < 2s shutdown!
     await navigate("/racks/1");
     await waitForCondition(cdp, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE active before shutdown");
+    const unifiCheck = await cdp.eval(`(() => {
+      const checkUnit = (preset) => {
+        const unit = document.querySelector('[data-unifi-preset="' + preset + '"]');
+        if (!unit) return { ok: false, reason: "missing preset " + preset };
+        const ur = unit.getBoundingClientRect();
+        const ports = [...unit.querySelectorAll('[data-port-id]')];
+        const rects = ports.map((p) => ({ txt: p.textContent.trim(), r: p.getBoundingClientRect() }));
+        const clipped = rects.filter(({ r }) => r.right > ur.right + 1 || r.left < ur.left - 1 || r.bottom > ur.bottom + 1 || r.top < ur.top - 1).length;
+        return { ok: clipped === 0, count: ports.length, clipped, rects, unit };
+      };
+      const udm = checkUnit("udm_pro");
+      if (!udm.ok || udm.count !== 11) return "udm_pro fail: " + JSON.stringify({ ok: udm.ok, count: udm.count, clipped: udm.clipped });
+      if (!udm.unit.querySelector('[data-unifi-hdd-bays="1"]')) return "udm_pro missing 1 HDD bay";
+      const p9 = udm.rects.find((x) => x.txt === "9");
+      const p10 = udm.rects.find((x) => x.txt === "10");
+      const p11 = udm.rects.find((x) => x.txt === "11");
+      if (!p9 || !p10 || !p11 || !(p9.r.top > p10.r.top + 4) || !(p11.r.top > p10.r.top + 4)) {
+        return "udm_pro ports 9/10/11 vertical alignment wrong";
+      }
+      const pm24 = checkUnit("usw_pro_max_24");
+      if (!pm24.ok || pm24.count !== 26) return "usw_pro_max_24 fail: " + JSON.stringify({ ok: pm24.ok, count: pm24.count, clipped: pm24.clipped });
+      const top0 = pm24.rects[0].r.top;
+      if (pm24.rects.some((x) => Math.abs(x.r.top - top0) > 2)) return "usw_pro_max_24 ports not in a single horizontal row";
+      const agg = checkUnit("usw_aggregation");
+      if (!agg.ok || agg.count !== 8) return "usw_aggregation fail";
+      const a1 = agg.rects.find((x) => x.txt === "1");
+      const a2 = agg.rects.find((x) => x.txt === "2");
+      if (!a1 || !a2 || !(a2.r.top > a1.r.top + 4) || Math.abs(a2.r.left - a1.r.left) > 2) {
+        return "usw_aggregation not 2x4 odd-top/even-bottom";
+      }
+      const pdu = checkUnit("usp_pdu_pro");
+      if (!pdu.ok || pdu.count !== 23) return "usp_pdu_pro fail: " + JSON.stringify({ ok: pdu.ok, count: pdu.count, clipped: pdu.clipped });
+      return "OK";
+    })()`);
+    if (unifiCheck !== "OK") {
+      throw new Error(`Ubiquiti faceplate layout verification failed: ${unifiCheck}`);
+    }
+    console.log("PASS: Ubiquiti faceplates (UDM Pro, USW Pro Max 24, USW Aggregation, USP PDU Pro) match physical layouts with zero clipping");
     const t0 = Date.now();
     const exitPromise = new Promise((resolve) => appProc.once("exit", (code) => resolve({ code, ms: Date.now() - t0 })));
     appProc.kill("SIGTERM");

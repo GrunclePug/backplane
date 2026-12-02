@@ -832,6 +832,8 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 				</div>
 			}
 		</div>
+	} else if unifiFP := BuildUniFiFaceplate(dev, data.PortsByDev[dev.ID], face); unifiFP != nil {
+		@UniFiDeviceUnit(data, dev, unifiFP, face, rearMirror, ld, hasLive, livePorts, probeSt)
 	} else {
 		<div
 			draggable={ strconv.FormatBool(!data.ReadOnly) }
@@ -1010,10 +1012,323 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 	}
 }
 
+templ UniFiLCMDisplay(hasLive bool, ld store.LiveDevice, mini bool) {
+	<div class={ unifiLCMClass(mini) } data-tele-lcm aria-hidden="true">
+		if hasLive && ld.PoEWattsKnown && ld.PoETotalW > 0 {
+			<span class="text-amber-300 font-medium">{ fmt.Sprintf("%.0fW", ld.PoETotalW) }</span>
+		} else if hasLive && ld.State == "online" {
+			<span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
+			<span>UP</span>
+		} else {
+			<span class="text-faint">--</span>
+		}
+	</div>
+}
+
+templ UniFiPortBankView(data RackViewData, dev store.Device, bank UniFiPortBank, livePorts map[int]store.LivePort, face string, showLabel bool) {
+	if bank.Spread {
+		<div
+			class="unifi-bank-spread-wrap flex-1 min-w-0 flex items-center justify-around gap-2 px-2"
+			data-unifi-bank={ bank.Label }
+		>
+			for _, slot := range bank.Slots {
+				if slot.Port != nil {
+					<div class="unifi-nema-well">
+						@RackPortButtonStyled(data, dev, *slot.Port, livePorts, face, UniFiPortExtraClass(slot, bank), UniFiPortDisplayText(*slot.Port, slot.Style))
+					</div>
+				}
+			}
+		</div>
+	} else if UniFiBankIsBottomAlignedSingle(bank) {
+		<div
+			class={ fmt.Sprintf("unifi-bank-group unifi-bank-bottom-single %s", UniFiBankAccentClass(bank.Label)) }
+			style={ UniFiBankStyle(bank) }
+			data-unifi-bank={ bank.Label }
+			title={ bank.Label }
+		>
+			<span class="unifi-top-air" aria-hidden="true"></span>
+			<div class="port-bank unifi-bank">
+				@RackPortButtonStyled(data, dev, *bank.Slots[1].Port, livePorts, face, UniFiPortExtraClass(bank.Slots[1], bank), UniFiPortDisplayText(*bank.Slots[1].Port, bank.Slots[1].Style))
+			</div>
+			if showLabel && bank.Label != "" {
+				<div class="unifi-bank-label">{ bank.Label }</div>
+			}
+		</div>
+	} else {
+		<div
+			class={ fmt.Sprintf("unifi-bank-group %s", UniFiBankAccentClass(bank.Label)) }
+			style={ UniFiBankStyle(bank) }
+			data-unifi-bank={ bank.Label }
+			title={ bank.Label }
+		>
+			<div class="port-bank unifi-bank w-full">
+				<div
+					class={ UniFiBankGridClass(bank) }
+					style={ UniFiBankGridStyle(bank) }
+				>
+					for _, slot := range bank.Slots {
+						if slot.Port != nil {
+							@RackPortButtonStyled(data, dev, *slot.Port, livePorts, face, UniFiPortExtraClass(slot, bank), UniFiPortDisplayText(*slot.Port, slot.Style))
+						} else {
+							<span class={ UniFiSpacerClass(slot, bank) } aria-hidden="true"></span>
+						}
+					}
+				</div>
+			</div>
+			if showLabel && bank.Label != "" {
+				<div class="unifi-bank-label">{ bank.Label }</div>
+			}
+		</div>
+	}
+}
+
+templ UniFiDeviceUnit(data RackViewData, dev store.Device, fp *UniFiFaceplate, face string, rearMirror bool, ld store.LiveDevice, hasLive bool, livePorts map[int]store.LivePort, probeSt string) {
+	<div
+		draggable={ strconv.FormatBool(!data.ReadOnly) }
+		data-device-id={ strconv.FormatInt(dev.ID, 10) }
+		data-drag-device-id={ strconv.FormatInt(dev.ID, 10) }
+		data-device-name={ dev.Name }
+		data-device-face={ dev.Face }
+		data-rear-mirror={ strconv.FormatBool(rearMirror) }
+		data-u-position={ strconv.Itoa(dev.UPosition) }
+		data-u-height={ strconv.Itoa(dev.UHeight) }
+		data-unifi-preset={ string(fp.Preset) }
+		if !data.ReadOnly {
+			hx-get={ fmt.Sprintf("/racks/%d/devices/%d/inspector?face=%s", data.Rack.ID, dev.ID, data.Face) }
+			hx-target="#inspector-panel"
+			hx-swap="innerHTML"
+			hx-trigger="click"
+		}
+		class={ unifiUnitClass(fp, data.Compact) }
+		style={ fmt.Sprintf("height:%dpx", rowHeightPx(dev.UHeight, data.Compact)) }
+	>
+		switch fp.LayoutMode {
+			case "pdu_2u_front":
+				<!-- USP PDU Pro 2U Front: Top row (2x2 USB-C + 12x tight AC outlets + breaker), Bottom row (LCM + 4x wide AC + 3x RJ45) -->
+				<div class="w-full h-full flex flex-col justify-between gap-1 py-0.5">
+					<div class="flex items-center gap-2 min-w-0">
+						if fp.ShowDecoUSBC {
+							<div class="unifi-deco-usbc" title="4x USB-C (5V 2A)" aria-hidden="true">
+								<span></span><span></span><span></span><span></span>
+							</div>
+						}
+						for _, bank := range fp.TopBanks {
+							@UniFiPortBankView(data, dev, bank, livePorts, face, false)
+						}
+						if fp.ShowBreaker {
+							<div class="unifi-pdu-breaker shrink-0" title="15A Circuit Breaker" aria-hidden="true"></div>
+						}
+					</div>
+					<div class="flex items-center gap-2 min-w-0">
+						<div class="flex items-center gap-1.5 shrink-0 max-w-[24%] min-w-0">
+							if fp.ShowLCM {
+								@UniFiLCMDisplay(hasLive, ld, false)
+							}
+							<div class="min-w-0">
+								<div class="flex items-center gap-1">
+									<span class="text-[11px] font-semibold truncate leading-tight">{ dev.Name }</span>
+									if probeSt != "" {
+										<span data-tele-probe class={ probeDotClass(probeSt, true) } title={ "Linked probe: " + probeSt }></span>
+									}
+								</div>
+								<div class={ UniFiDeviceSubtitleClass(fp.FaceClass) }>
+									if dev.MgmtIP != "" {
+										{ dev.MgmtIP }
+									} else {
+										{ dev.Model }
+									}
+								</div>
+							</div>
+						</div>
+						<div class="flex-1 min-w-0 flex items-end justify-between gap-1">
+							for _, bank := range fp.BottomBanks {
+								@UniFiPortBankView(data, dev, bank, livePorts, face, false)
+							}
+						</div>
+					</div>
+				</div>
+			case "pdu_2u_rear":
+				<!-- USP PDU Pro 2U Rear: Fixed AC cord + Port 24 ISP GbE on bottom-left -->
+				<div class="w-full h-full flex items-end justify-between gap-3 py-1">
+					<div class="flex items-center gap-2.5">
+						if fp.ShowPowerCord {
+							<div class="unifi-power-cord" title="AC Power Cord" aria-hidden="true"></div>
+						}
+						for _, bank := range fp.Banks {
+							@UniFiPortBankView(data, dev, bank, livePorts, face, !data.Compact)
+						}
+					</div>
+					<div class="text-right min-w-0">
+						<div class="flex items-center justify-end gap-1.5">
+							<span class="text-xs font-semibold truncate leading-tight">{ dev.Name }</span>
+							<span class="rounded border border-amber-500/45 bg-amber-500/15 px-1 text-[8px] font-mono text-amber-800 shrink-0">REAR</span>
+						</div>
+						<div class={ UniFiDeviceSubtitleClass(fp.FaceClass) }>{ dev.Model }</div>
+					</div>
+				</div>
+			case "rps_rear":
+				<!-- USP RPS 1U Rear: 6x USP SmartPower DC (2x3) on left + 3 cooling fans + AC inlet on right -->
+				<div class="w-full h-full flex items-center justify-between gap-2.5 min-w-0">
+					<div class="flex items-center gap-2 shrink-0">
+						for _, bank := range fp.Banks {
+							@UniFiPortBankView(data, dev, bank, livePorts, face, false)
+						}
+					</div>
+					<div class="flex-1 min-w-0 flex items-center justify-center gap-2 overflow-hidden">
+						<div class="min-w-0 text-center hidden sm:block">
+							<div class="flex items-center justify-center gap-1">
+								<span class="text-[11px] font-semibold truncate leading-tight">{ dev.Name }</span>
+								<span class="rounded border border-amber-500/45 bg-amber-500/15 px-1 text-[8px] font-mono text-amber-800 shrink-0">REAR</span>
+							</div>
+							<div class={ UniFiDeviceSubtitleClass(fp.FaceClass) }>{ dev.Model }</div>
+						</div>
+						if fp.RearFans > 0 && !data.Compact {
+							<div class="flex items-center gap-1.5 shrink-0" aria-hidden="true">
+								for range fp.RearFans {
+									<span class="unifi-fan-grille"></span>
+								}
+							</div>
+						}
+					</div>
+					if fp.ShowACInlet {
+						<div class="unifi-ac-inlet shrink-0" title="IEC C14 AC Input" aria-hidden="true">
+							<span></span><span></span><span></span>
+						</div>
+					}
+				</div>
+			case "ucg_front":
+				<!-- UCG Ultra / Max / Fiber Front: Clean white bezel + centered 0.96" pill LCM + rear port count badge -->
+				<div class="w-full h-full flex items-center justify-between gap-2 min-w-0">
+					<div class="min-w-0 shrink-0 max-w-[34%]">
+						<div class="flex items-center gap-1.5">
+							<span class="text-xs font-semibold truncate leading-tight">{ dev.Name }</span>
+							if probeSt != "" {
+								<span data-tele-probe class={ probeDotClass(probeSt, true) } title={ "Linked probe: " + probeSt }></span>
+							}
+						</div>
+						<div class={ UniFiDeviceSubtitleClass(fp.FaceClass) }>
+							{ dev.Model }
+							if dev.MgmtIP != "" {
+								<span class="ml-1.5 opacity-80">{ dev.MgmtIP }</span>
+							}
+						</div>
+					</div>
+					<div class="flex-1 flex items-center justify-center">
+						@UniFiLCMDisplay(hasLive, ld, true)
+					</div>
+					<div class="shrink-0">
+						if fp.OppositeCount > 0 {
+							<span class="rounded border border-slate-400/60 bg-slate-900/10 px-1.5 py-0.5 font-mono text-[9px] text-slate-700 tabular">
+								{ fmt.Sprintf("%d %s ports", fp.OppositeCount, fp.OppositeLabel) }
+							</span>
+						}
+					</div>
+				</div>
+			case "fullwidth", "fullwidth_right_sfp":
+				<!-- Full-width UniFi Switches (Pro Max 16/24/48, Enterprise 24, Pro HD 24): LCM left + micro header + full-width cages -->
+				<div class="w-full h-full flex items-center gap-2 min-w-0">
+					if fp.ShowLCM {
+						@UniFiLCMDisplay(hasLive, ld, false)
+					}
+					<div class="flex-1 min-w-0 flex flex-col justify-center gap-0.5 h-full">
+						<div class="flex items-center justify-between gap-2 leading-none min-w-0">
+							<div class="flex items-center gap-1.5 min-w-0">
+								<span class="text-[10px] font-semibold truncate leading-none">{ dev.Name }</span>
+								if face == "rear" {
+									<span class="rounded border border-amber-500/45 bg-amber-500/15 px-1 text-[8px] font-mono text-amber-800 shrink-0">REAR</span>
+								}
+								if probeSt != "" {
+									<span data-tele-probe class={ probeDotClass(probeSt, true) } title={ "Linked probe: " + probeSt }></span>
+								}
+							</div>
+							<div class="text-[9px] font-mono text-slate-600 truncate tabular shrink-0">
+								{ dev.Model }
+								if dev.MgmtIP != "" {
+									<span class="ml-1.5 opacity-85">{ dev.MgmtIP }</span>
+								}
+							</div>
+						</div>
+						<div class="flex items-end gap-1 w-full min-w-0">
+							for _, bank := range fp.Banks {
+								@UniFiPortBankView(data, dev, bank, livePorts, face, !data.Compact && !fp.Dense2Row)
+							}
+						</div>
+					</div>
+					if len(fp.RightBanks) > 0 {
+						<div class="shrink-0 flex items-center gap-1">
+							for _, bank := range fp.RightBanks {
+								@UniFiPortBankView(data, dev, bank, livePorts, face, false)
+							}
+						</div>
+					}
+				</div>
+			default:
+				<!-- Standard UniFi 1U Hardware (UDM Pro/SE/Max, EFG, Pro 24, Agg, Pro Agg, Lite 8/16, Flex 2.5G 8, APs, Plug, RPS front) -->
+				<div class="flex items-center gap-2 min-w-0 shrink-0 max-w-[33%]">
+					if fp.ShowLCM {
+						@UniFiLCMDisplay(hasLive, ld, false)
+					} else if fp.ShowMiniLCM {
+						@UniFiLCMDisplay(hasLive, ld, true)
+					} else if fp.ShowAPRing {
+						<span class={ unifiAPRingClass(hasLive, ld.State) } data-tele-dot title={ dev.Model } aria-hidden="true"></span>
+					} else if hasLive {
+						<span data-tele-dot class={ liveStateDotClass(ld.State) } title={ "State: " + ld.State }></span>
+					} else if fp.ShowLED {
+						<span data-tele-dot class="h-2 w-2 rounded-full bg-accent/80 shadow-[0_0_5px_rgba(47,124,246,0.6)] shrink-0"></span>
+					} else {
+						<span data-tele-dot class="h-2 w-2 rounded-full bg-faint/60 shrink-0"></span>
+					}
+					<div class="min-w-0">
+						<div class="flex items-center gap-1.5">
+							<span class="text-xs font-semibold truncate leading-tight">{ dev.Name }</span>
+							if face == "rear" {
+								<span class="rounded border border-amber-500/45 bg-amber-500/15 px-1 text-[8px] font-mono text-amber-800 shrink-0">REAR</span>
+							}
+							if probeSt != "" {
+								<span data-tele-probe class={ probeDotClass(probeSt, true) } title={ "Linked probe: " + probeSt }></span>
+							}
+						</div>
+						<div class={ UniFiDeviceSubtitleClass(fp.FaceClass) }>
+							{ dev.Model }
+							if dev.MgmtIP != "" {
+								<span class="ml-1.5 opacity-80">{ dev.MgmtIP }</span>
+							}
+						</div>
+					</div>
+				</div>
+				if fp.HDDBays > 0 && !data.Compact {
+					<div class="flex-1 min-w-0 flex items-center justify-center gap-1.5 px-1" data-unifi-hdd-bays={ strconv.Itoa(fp.HDDBays) }>
+						for bayIdx := 1; bayIdx <= fp.HDDBays; bayIdx++ {
+							<div class="unifi-hdd-bay" title={ fmt.Sprintf("3.5\" HDD Bay %d", bayIdx) } aria-hidden="true">
+								<span class="unifi-hdd-latch"></span>
+								<span class="unifi-hdd-led"></span>
+							</div>
+						}
+					</div>
+				}
+				<div class="flex-1 min-w-0 flex items-center justify-end gap-1.5 overflow-hidden">
+					if len(fp.Banks) > 0 {
+						<div class="flex items-end gap-1.5 overflow-x-auto py-0.5">
+							for _, bank := range fp.Banks {
+								@UniFiPortBankView(data, dev, bank, livePorts, face, !data.Compact)
+							}
+						</div>
+					}
+					if fp.OppositeCount > 0 && (len(fp.Banks) == 0 || fp.Preset == UniFiUSPRPS) {
+						<span class="rounded border border-slate-400/55 bg-slate-900/10 px-1.5 py-0.5 font-mono text-[9px] text-slate-700 tabular shrink-0">
+							{ fmt.Sprintf("%d %s", fp.OppositeCount, fp.OppositeLabel) }
+						</span>
+					}
+				</div>
+		}
+	</div>
+}
+
 templ HostedChildCard(data RackViewData, parent store.Device, child store.Device, onMonitor bool, face string) {
 	{{ ld, hasLive := data.Live.Devices[child.ID] }}
 	{{ livePorts := data.Live.Ports[child.ID] }}
 	{{ ports := PortsForFace(data.PortsByDev[child.ID], face) }}
+	{{ childUniFi := BuildUniFiFaceplate(child, data.PortsByDev[child.ID], face) }}
 	{{ probeSt := ProbeRollupStatus(data.Live.ProbesByDev[child.ID]) }}
 	<div
 		data-child-device-id={ strconv.FormatInt(child.ID, 10) }
@@ -1061,7 +1376,17 @@ templ HostedChildCard(data RackViewData, parent store.Device, child store.Device
 				}
 			</div>
 		}
-		if len(ports) > 0 {
+		if childUniFi != nil && len(childUniFi.Banks) > 0 {
+			<div class="shrink-0 flex items-center gap-1">
+				for _, bank := range childUniFi.Banks {
+					@UniFiPortBankView(data, child, bank, livePorts, face, false)
+				}
+			</div>
+		} else if childUniFi != nil && childUniFi.OppositeCount > 0 {
+			<span class="rounded border border-line-strong bg-panel/80 px-1 py-px font-mono text-[8px] text-mute shrink-0">
+				{ fmt.Sprintf("%d %s", childUniFi.OppositeCount, childUniFi.OppositeLabel) }
+			</span>
+		} else if len(ports) > 0 {
 			<div class="shrink-0 port-bank">
 				for _, p := range ports {
 					@RackPortButton(data, child, p, livePorts, face)
@@ -1072,6 +1397,10 @@ templ HostedChildCard(data RackViewData, parent store.Device, child store.Device
 }
 
 templ RackPortButton(data RackViewData, dev store.Device, p store.DevicePort, livePorts map[int]store.LivePort, face string) {
+	@RackPortButtonStyled(data, dev, p, livePorts, face, "", strconv.Itoa(p.PortIdx))
+}
+
+templ RackPortButtonStyled(data RackViewData, dev store.Device, p store.DevicePort, livePorts map[int]store.LivePort, face string, extraClass string, displayText string) {
 	{{ lp, ok := livePorts[p.PortIdx] }}
 	{{ var lpPtr *store.LivePort }}
 	if ok {
@@ -1082,11 +1411,11 @@ templ RackPortButton(data RackViewData, dev store.Device, p store.DevicePort, li
 			data-port-id={ strconv.FormatInt(p.ID, 10) }
 			data-port-side={ face }
 			data-port-meta={ PortMetaJSON(dev.Name, p, lpPtr) }
-			class={ fmt.Sprintf("port-jack %s %s %s", PortKindClass(p.Kind), PortRatedClass(p, lpPtr), PortLEDClass(lpPtr)) }
+			class={ fmt.Sprintf("port-jack %s %s %s %s", PortKindClass(p.Kind), PortRatedClass(p, lpPtr), PortLEDClass(lpPtr), extraClass) }
 		>
 			<span class="port-led"></span>
 			<span class="port-poe-dot" hidden?={ !(ok && lp.PoEActive) }></span>
-			{ strconv.Itoa(p.PortIdx) }
+			{ displayText }
 		</span>
 	} else {
 		<button
@@ -1098,11 +1427,11 @@ templ RackPortButton(data RackViewData, dev store.Device, p store.DevicePort, li
 			hx-get={ fmt.Sprintf("/racks/%d/devices/%d/ports/%d/inspector?face=%s", data.Rack.ID, dev.ID, p.ID, data.Face) }
 			hx-target="#inspector-panel"
 			hx-swap="innerHTML"
-			class={ fmt.Sprintf("port-jack %s %s %s", PortKindClass(p.Kind), PortRatedClass(p, lpPtr), PortLEDClass(lpPtr)) }
+			class={ fmt.Sprintf("port-jack %s %s %s %s", PortKindClass(p.Kind), PortRatedClass(p, lpPtr), PortLEDClass(lpPtr), extraClass) }
 		>
 			<span class="port-led"></span>
 			<span class="port-poe-dot" hidden?={ !(ok && lp.PoEActive) }></span>
-			{ strconv.Itoa(p.PortIdx) }
+			{ displayText }
 		</button>
 	}
 }
@@ -2901,4 +3230,32 @@ func deviceSubtitleClass(faceStyle string) string {
 		return "text-[10px] font-mono text-slate-700 truncate tabular"
 	}
 	return "text-[10px] font-mono text-mute truncate tabular"
+}
+
+func unifiLCMClass(mini bool) string {
+	if mini {
+		return "unifi-lcm unifi-lcm-mini"
+	}
+	return "unifi-lcm"
+}
+
+func unifiAPRingClass(hasLive bool, state string) string {
+	if hasLive && state != "online" {
+		return "unifi-ap-ring unifi-ap-ring-warn"
+	}
+	return "unifi-ap-ring"
+}
+
+func unifiUnitClass(fp *UniFiFaceplate, compact bool) string {
+	cls := fmt.Sprintf("rack-device-unit %s border-b border-x px-2 py-0.5 flex items-center justify-between gap-2 overflow-hidden", fp.FaceClass)
+	if fp.LayoutMode == "pdu_2u_front" || fp.LayoutMode == "pdu_2u_rear" {
+		cls = fmt.Sprintf("rack-device-unit %s border-b border-x px-2 py-1 flex overflow-hidden", fp.FaceClass)
+	}
+	if fp.Dense2Row {
+		cls += " unifi-dense-2row"
+	}
+	if compact {
+		cls += " unifi-compact"
+	}
+	return cls
 }

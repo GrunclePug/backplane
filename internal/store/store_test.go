@@ -971,3 +971,59 @@ func TestSyncDeviceHardwareFromLivePortsAndDrives(t *testing.T) {
 		t.Fatalf("expected new 3rd NIC inherited rear face + sfp28 25G, got %+v", portsFinal)
 	}
 }
+
+func TestSeedBuiltinsRefreshesBuiltinTemplatesWithoutTouchingCustom(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// Simulate an older DB where EFG had stale ports_json and USP PDU Pro had stale face_style="pdu".
+	if _, err := st.db.ExecContext(ctx,
+		`UPDATE device_templates SET ports_json = '[]' WHERE manufacturer = 'Ubiquiti' AND model = 'EFG (Enterprise Fortress Gateway)'`,
+	); err != nil {
+		t.Fatalf("stale EFG setup: %v", err)
+	}
+	if _, err := st.db.ExecContext(ctx,
+		`UPDATE device_templates SET face_style = 'pdu' WHERE manufacturer = 'Ubiquiti' AND model = 'USP PDU Pro'`,
+	); err != nil {
+		t.Fatalf("stale PDU setup: %v", err)
+	}
+	// Create a user custom template (is_builtin = 0) that must stay untouched.
+	customTmpl, err := st.CreateDeviceTemplate(ctx, DeviceTemplate{
+		Manufacturer: "CustomLab", Model: "Custom Switch 12", Category: "switch",
+		UHeight: 1, DepthMM: 200, WeightKG: 1.5, WattageW: 15, FaceStyle: "server_dark",
+		Ports: []TemplatePort{{Idx: 1, Name: "Port 1", Kind: "rj45"}},
+	})
+	if err != nil || customTmpl.ID <= 0 {
+		t.Fatalf("create custom template: id=%d err=%v", customTmpl.ID, err)
+	}
+
+	if err := st.SeedBuiltins(ctx); err != nil {
+		t.Fatalf("re-seed builtins: %v", err)
+	}
+
+	templates, err := st.ListDeviceTemplates(ctx)
+	if err != nil {
+		t.Fatalf("list templates: %v", err)
+	}
+	byModel := make(map[string]DeviceTemplate, len(templates))
+	for _, tmpl := range templates {
+		byModel[tmpl.Model] = tmpl
+	}
+
+	efg := byModel["EFG (Enterprise Fortress Gateway)"]
+	if len(efg.Ports) != 6 || efg.Ports[0].Kind != "rj45" || efg.Ports[2].Kind != "sfp_plus" || efg.Ports[4].Kind != "sfp28" {
+		t.Fatalf("expected EFG refreshed to 2x2.5G + 2x10G SFP+ + 2x25G SFP28, got %+v", efg.Ports)
+	}
+	pdu := byModel["USP PDU Pro"]
+	if pdu.FaceStyle != "unifi_silver" || len(pdu.Ports) != 24 || pdu.Ports[23].Face != "rear" {
+		t.Fatalf("expected USP PDU Pro refreshed to unifi_silver + 24 ports (port 24 rear), got face=%s len=%d", pdu.FaceStyle, len(pdu.Ports))
+	}
+	lite8 := byModel["USW Lite 8 PoE"]
+	if len(lite8.Ports) != 8 || !lite8.Ports[3].PoE || lite8.Ports[4].PoE {
+		t.Fatalf("expected USW Lite 8 PoE builtin with 4 PoE+ and 4 non-PoE, got %+v", lite8.Ports)
+	}
+	custom := byModel["Custom Switch 12"]
+	if custom.ID != customTmpl.ID || len(custom.Ports) != 1 {
+		t.Fatalf("expected custom template untouched, got %+v", custom)
+	}
+}

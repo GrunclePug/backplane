@@ -162,6 +162,16 @@ body {
     inset 0 -1px 0 rgba(15, 23, 42, 0.24);
 }
 
+.face-unifi_white {
+  background:
+    linear-gradient(180deg, #f5f7fa 0%, #e9edf2 55%, #dde3ec 100%);
+  color: #11161f;
+  border-color: #b7c1cf;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.16);
+}
+
 .face-server_dark {
   background:
     linear-gradient(180deg, #21262f 0%, #171b22 55%, #13161c 100%);
@@ -348,6 +358,188 @@ body {
   flex-shrink: 0;
 }
 
+/* Cloud Gateway (UCG Ultra/Max/Fiber) 0.96" pill status LCM */
+.unifi-lcm.unifi-lcm-mini {
+  width: 54px;
+  height: 20px;
+  border-radius: 10px;
+  flex-direction: row;
+  gap: 4px;
+  border-color: #3b475c;
+  box-shadow:
+    inset 0 0 7px rgba(47, 124, 246, 0.45),
+    0 1px 2px rgba(15, 23, 42, 0.22);
+}
+
+/* Iconic glowing blue UniFi AP status LED ring */
+.unifi-ap-ring {
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, #f8fafc 46%, #2f7cf6 56%, #60a5fa 68%, #cbd5e1 78%);
+  border: 1px solid #94a3b8;
+  box-shadow: 0 0 6px rgba(47, 124, 246, 0.55);
+  flex-shrink: 0;
+}
+
+.unifi-ap-ring.unifi-ap-ring-warn {
+  background: radial-gradient(circle, #f8fafc 46%, #f59e0b 56%, #fbbf24 68%, #cbd5e1 78%);
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.55);
+}
+
+/* UDM Pro / SE (1 bay) and UDM Pro Max (2 bays) 3.5" brushed-silver HDD sled */
+.unifi-hdd-bay {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 54px;
+  max-width: 118px;
+  height: 26px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #e1e6ec 0%, #cfd6df 52%, #c2cad4 100%);
+  border: 1px solid #758092;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.2),
+    0 1px 1px rgba(15, 23, 42, 0.14);
+}
+
+.unifi-hdd-latch {
+  position: absolute;
+  left: 3px;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 1px;
+  background: rgba(51, 65, 85, 0.42);
+}
+
+.unifi-hdd-led {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 3px;
+  border-radius: 9999px;
+  background: #334155;
+  box-shadow: 0 0 2px rgba(255, 255, 255, 0.65);
+}
+
+/* Authentic Ubiquiti port bank cages & micro silkscreen speed bars */
+.unifi-bank-group {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.unifi-bank {
+  padding: 2px;
+}
+
+.unifi-bank-label {
+  font-family: var(--font-mono);
+  font-size: 6.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.03em;
+  color: #334155;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.unifi-bank-2500 .unifi-bank {
+  border-bottom: 2px solid #2f7cf6;
+}
+.unifi-bank-10g .unifi-bank {
+  border-bottom: 2px solid #14b8a6;
+}
+.unifi-bank-25g .unifi-bank {
+  border-bottom: 2px solid #818cf8;
+}
+.unifi-bank-poe .unifi-bank {
+  border-bottom: 2px solid #f59e0b;
+}
+.unifi-bank-wan .unifi-bank {
+  border-bottom: 2px solid #38bdf8;
+}
+
+.unifi-pdu-breaker {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, #1e293b 45%, #0f172a 100%);
+  border: 1px solid #64748b;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+.unifi-deco-usbc {
+  display: grid;
+  grid-template-columns: repeat(2, 6px);
+  grid-template-rows: repeat(2, 11px);
+  gap: 2px 3px;
+  padding: 2px 3px;
+  border-radius: 2px;
+  background: rgba(15, 23, 42, 0.14);
+  border: 1px solid rgba(71, 85, 105, 0.35);
+  flex-shrink: 0;
+}
+
+.unifi-deco-usbc span {
+  border-radius: 2px;
+  background: #1e293b;
+  border: 1px solid #475569;
+}
+
+.unifi-power-cord {
+  width: 18px;
+  height: 22px;
+  border-radius: 6px;
+  background: radial-gradient(circle at 50% 45%, #334155 0%, #0f172a 75%);
+  border: 1px solid #475569;
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.7);
+  flex-shrink: 0;
+}
+
+.unifi-fan-grille {
+  display: inline-block;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background:
+    radial-gradient(circle, #475569 0 24%, transparent 26%),
+    repeating-conic-gradient(#0f172a 0 28deg, #334155 28deg 52deg);
+  border: 1.5px solid #64748b;
+  box-shadow: inset 0 0 4px rgba(0, 0, 0, 0.85);
+}
+
+.unifi-ac-inlet {
+  width: 26px;
+  height: 20px;
+  border-radius: 2px;
+  background: #0d1118;
+  border: 1.5px solid #475569;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 3px;
+}
+
+.unifi-ac-inlet span {
+  width: 2px;
+  height: 7px;
+  background: #94a3b8;
+  border-radius: 1px;
+}
+
+.unifi-ac-inlet span:nth-child(2) {
+  transform: translateY(-2px);
+}
+
 /* Server hot-swap drive bay sled */
 .drive-bay {
   height: 12px;
@@ -502,6 +694,159 @@ body {
   border-radius: 2px;
   border-color: #6b3b4e;
   background: #170e12;
+}
+
+/* Ubiquiti specialized connector geometries & fluid cage grids (after base .port-jack modifiers) */
+.port-grid-2row .port-jack.port-sfp {
+  height: 13px;
+}
+
+.port-jack.port-usbc {
+  width: 12px;
+  height: 13px;
+  border-radius: 3px;
+  border-color: #64748b;
+  background: #0d121a;
+  color: #cbd5e1;
+  font-size: 6.5px;
+}
+
+.port-jack.port-nema {
+  width: 24px;
+  height: 22px;
+  border-radius: 2px;
+  border-color: #475569;
+  background: linear-gradient(180deg, #1b2029 0%, #10141b 100%);
+  color: #e2e8f0;
+  font-size: 8px;
+}
+
+.unifi-nema-well {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 3px;
+  background: rgba(9, 12, 16, 0.88);
+  border: 1px solid rgba(15, 23, 42, 0.55);
+}
+
+.port-jack.port-rps-dc {
+  width: 44px;
+  height: 13px;
+  border-radius: 2px;
+  border-color: #4b5563;
+  background: linear-gradient(180deg, #131820 0%, #080b10 100%);
+  color: #cbd5e1;
+  font-size: 7px;
+  letter-spacing: 0.03em;
+}
+
+.unifi-grid-fluid-1row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(var(--bank-cols, 8), minmax(0, 1fr));
+  gap: 1.5px;
+}
+
+.unifi-grid-fluid-1row .port-jack,
+.unifi-grid-fluid-1row .port-jack.port-sfp,
+.unifi-grid-fluid-1row .port-jack.port-power {
+  width: 100%;
+  min-width: 0;
+  height: 15px;
+  font-size: 7.5px;
+}
+
+.unifi-grid-fluid-1row .port-jack.port-nema {
+  height: 22px;
+  font-size: 8px;
+}
+
+.unifi-grid-fluid-2row {
+  display: grid;
+  width: 100%;
+  grid-template-rows: repeat(2, 11px);
+  grid-template-columns: repeat(var(--bank-cols, 8), minmax(0, 1fr));
+  grid-auto-flow: column;
+  gap: 1.5px;
+}
+
+.unifi-grid-fluid-2row .port-jack,
+.unifi-grid-fluid-2row .port-jack.port-sfp,
+.unifi-grid-fluid-2row .port-jack.port-power {
+  width: 100%;
+  min-width: 0;
+  height: 11px;
+  font-size: 6.5px;
+}
+
+.unifi-grid-2row-compact {
+  display: grid;
+  grid-template-rows: repeat(2, 12px);
+  grid-auto-flow: column;
+  gap: 1.5px;
+}
+
+.unifi-grid-2row-compact .port-jack {
+  width: 15px;
+  height: 12px;
+  font-size: 6.5px;
+}
+
+.unifi-grid-2row-compact .port-jack.port-sfp {
+  width: 17px;
+  height: 12px;
+  font-size: 6.5px;
+}
+
+.unifi-flow-row {
+  grid-auto-flow: row !important;
+}
+
+.port-spacer {
+  display: inline-block;
+  width: 15px;
+  height: 13px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.port-spacer.port-compact {
+  height: 12px;
+}
+
+.unifi-bank-bottom-single {
+  justify-content: flex-end;
+}
+
+.unifi-top-air {
+  display: block;
+  height: 15px;
+  pointer-events: none;
+}
+
+/* Compact rack tile scaling (34px 1U / 68px 2U) */
+.unifi-compact .unifi-lcm {
+  width: 24px;
+  height: 20px;
+  font-size: 6px;
+}
+.unifi-compact .unifi-grid-fluid-1row .port-jack,
+.unifi-compact .unifi-grid-fluid-1row .port-jack.port-sfp {
+  height: 12px;
+  font-size: 6.5px;
+}
+.unifi-compact .unifi-grid-fluid-1row .port-jack.port-nema,
+.unifi-compact .port-jack.port-nema {
+  height: 17px;
+  font-size: 7px;
+}
+.unifi-compact .unifi-grid-fluid-2row {
+  grid-template-rows: repeat(2, 9px);
+}
+.unifi-compact .unifi-grid-fluid-2row .port-jack,
+.unifi-compact .unifi-grid-fluid-2row .port-jack.port-sfp {
+  height: 9px;
+  font-size: 5.5px;
 }
 
 .port-jack.port-selected {

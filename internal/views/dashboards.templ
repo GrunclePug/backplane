@@ -338,57 +338,100 @@ templ DashboardGridFragment(data DashboardViewData) {
 									}
 								case "device_ports":
 									if w.PortDevice != nil {
+										{{ unifiFP := UniFiDashboardFaceplate(*w.PortDevice, w.PortList) }}
 										{{ primary, optical := SplitPortBanks(w.PortList) }}
 										<div class="rounded border border-line bg-well p-3">
 											<div class="flex items-center justify-between text-xs mb-3">
 												<span class="font-semibold text-ink">{ w.PortDevice.Name }</span>
 												<span class="font-mono text-[11px] text-mute">{ w.PortDevice.Model }</span>
 											</div>
-											<div class="flex flex-wrap items-center gap-3 overflow-x-auto pb-1">
-												if len(primary) > 0 {
-													<div class="port-bank !p-1.5">
-														<div class="grid grid-rows-2 grid-flow-col gap-1.5">
-															for _, p := range primary {
-																{{ lp, ok := w.LivePorts[p.PortIdx] }}
-																{{ var lpPtr *store.LivePort }}
-																if ok {
-																	{{ lpPtr = &lp }}
-																}
-																<span
-																	data-port-meta={ PortMetaJSON(w.PortDevice.Name, p, lpPtr) }
-																	class={ fmt.Sprintf("port-jack %s %s !w-7 !h-6 !text-[10px]", PortKindClass(p.Kind), PortLEDClass(lpPtr)) }
-																>
-																	<span class="port-led"></span>
-																	if ok && lp.PoEActive {
-																		<span class="port-poe-dot"></span>
+											if unifiFP != nil {
+												{{ allBanks := append([]UniFiPortBank{}, unifiFP.TopBanks...) }}
+												{{ allBanks = append(allBanks, unifiFP.Banks...) }}
+												{{ allBanks = append(allBanks, unifiFP.BottomBanks...) }}
+												{{ allBanks = append(allBanks, unifiFP.RightBanks...) }}
+												<div class="flex flex-wrap items-end gap-2.5 overflow-x-auto pb-1">
+													for _, bank := range allBanks {
+														<div class="flex flex-col items-center gap-1">
+															<div class="port-bank !p-1.5">
+																<div class={ dashboardUniFiBankClass(bank) }>
+																	for _, slot := range bank.Slots {
+																		if slot.Port != nil {
+																			{{ p := *slot.Port }}
+																			{{ lp, ok := w.LivePorts[p.PortIdx] }}
+																			{{ var lpPtr *store.LivePort }}
+																			if ok {
+																				{{ lpPtr = &lp }}
+																			}
+																			<span
+																				data-port-meta={ PortMetaJSON(w.PortDevice.Name, p, lpPtr) }
+																				class={ fmt.Sprintf("port-jack %s %s %s %s", PortKindClass(p.Kind), PortRatedClass(p, lpPtr), PortLEDClass(lpPtr), dashboardUniFiPortSizeClass(p, slot.Style)) }
+																			>
+																				<span class="port-led"></span>
+																				if ok && lp.PoEActive {
+																					<span class="port-poe-dot"></span>
+																				}
+																				{ UniFiPortDisplayText(p, slot.Style) }
+																			</span>
+																		} else {
+																			<span class="w-7 h-6 inline-block" aria-hidden="true"></span>
+																		}
 																	}
-																	{ strconv.Itoa(p.PortIdx) }
-																</span>
+																</div>
+															</div>
+															if bank.Label != "" {
+																<span class="font-mono text-[9px] text-mute uppercase tracking-wider">{ bank.Label }</span>
 															}
 														</div>
-													</div>
-												}
-												if len(optical) > 0 {
-													<div class="port-bank !p-1.5">
-														<div class="grid grid-rows-2 grid-flow-col gap-1.5">
-															for _, p := range optical {
-																{{ lp, ok := w.LivePorts[p.PortIdx] }}
-																{{ var lpPtr *store.LivePort }}
-																if ok {
-																	{{ lpPtr = &lp }}
+													}
+												</div>
+											} else {
+												<div class="flex flex-wrap items-center gap-3 overflow-x-auto pb-1">
+													if len(primary) > 0 {
+														<div class="port-bank !p-1.5">
+															<div class="grid grid-rows-2 grid-flow-col gap-1.5">
+																for _, p := range primary {
+																	{{ lp, ok := w.LivePorts[p.PortIdx] }}
+																	{{ var lpPtr *store.LivePort }}
+																	if ok {
+																		{{ lpPtr = &lp }}
+																	}
+																	<span
+																		data-port-meta={ PortMetaJSON(w.PortDevice.Name, p, lpPtr) }
+																		class={ fmt.Sprintf("port-jack %s %s !w-7 !h-6 !text-[10px]", PortKindClass(p.Kind), PortLEDClass(lpPtr)) }
+																	>
+																		<span class="port-led"></span>
+																		if ok && lp.PoEActive {
+																			<span class="port-poe-dot"></span>
+																		}
+																		{ strconv.Itoa(p.PortIdx) }
+																	</span>
 																}
-																<span
-																	data-port-meta={ PortMetaJSON(w.PortDevice.Name, p, lpPtr) }
-																	class={ fmt.Sprintf("port-jack %s %s !w-9 !h-6 !text-[10px]", PortKindClass(p.Kind), PortLEDClass(lpPtr)) }
-																>
-																	<span class="port-led"></span>
-																	{ strconv.Itoa(p.PortIdx) }
-																</span>
-															}
+															</div>
 														</div>
-													</div>
-												}
-											</div>
+													}
+													if len(optical) > 0 {
+														<div class="port-bank !p-1.5">
+															<div class="grid grid-rows-2 grid-flow-col gap-1.5">
+																for _, p := range optical {
+																	{{ lp, ok := w.LivePorts[p.PortIdx] }}
+																	{{ var lpPtr *store.LivePort }}
+																	if ok {
+																		{{ lpPtr = &lp }}
+																	}
+																	<span
+																		data-port-meta={ PortMetaJSON(w.PortDevice.Name, p, lpPtr) }
+																		class={ fmt.Sprintf("port-jack %s %s !w-9 !h-6 !text-[10px]", PortKindClass(p.Kind), PortLEDClass(lpPtr)) }
+																	>
+																		<span class="port-led"></span>
+																		{ strconv.Itoa(p.PortIdx) }
+																	</span>
+																}
+															</div>
+														</div>
+													}
+												</div>
+											}
 										</div>
 									}
 								case "metric_tile":
@@ -604,5 +647,25 @@ func metricBoxClass(status string) string {
 		return "rounded border border-good/35 bg-good/10 px-4 py-4 text-emerald-100"
 	default:
 		return "rounded border border-line bg-well px-4 py-4 text-ink"
+	}
+}
+
+func dashboardUniFiBankClass(bank UniFiPortBank) string {
+	if bank.Rows == 2 {
+		return "grid grid-rows-2 grid-flow-col gap-1.5"
+	}
+	return "flex items-center gap-1.5"
+}
+
+func dashboardUniFiPortSizeClass(p store.DevicePort, style string) string {
+	switch {
+	case style == "rps_dc":
+		return "!w-11 !h-6 !text-[9px]"
+	case style == "usbc":
+		return "!w-5 !h-6 !text-[9px]"
+	case PortKindClass(p.Kind) == "port-sfp":
+		return "!w-9 !h-6 !text-[10px]"
+	default:
+		return "!w-7 !h-6 !text-[10px]"
 	}
 }

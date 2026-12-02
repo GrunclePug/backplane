@@ -403,6 +403,7 @@ func matchTemplateForLiveDevice(ld store.LiveDevice, templates []store.DeviceTem
 		{"USWENTERPRISE24", "USW Enterprise 24 PoE"},
 		{"USWENT24", "USW Enterprise 24 PoE"},
 		{"USWLITE16", "USW Lite 16 PoE"},
+		{"USWLITE8", "USW Lite 8 PoE"},
 		{"USWFLEX25G8", "USW Flex 2.5G 8 PoE"},
 		{"USWAGGREGATIONPRO", "USW Pro Aggregation"},
 		{"USWPROAGGREGATION", "USW Pro Aggregation"},
@@ -463,9 +464,9 @@ func inferMountedDeviceDefaults(ld store.LiveDevice) (uHeight int, category, fac
 		modelUpper := strings.ToUpper(ld.Model)
 		switch {
 		case ld.ProductLine == "plug" || strings.Contains(modelUpper, "PLUG"):
-			return 1, "pdu", "pdu", "Ubiquiti"
+			return 1, "pdu", "unifi_silver", "Ubiquiti"
 		case ld.ProductLine == "pdu" || strings.Contains(modelUpper, "PDU"):
-			return 2, "pdu", "pdu", "Ubiquiti"
+			return 2, "pdu", "unifi_silver", "Ubiquiti"
 		case ld.ProductLine == "gateway" || strings.Contains(modelUpper, "UDM") || strings.Contains(modelUpper, "UXG") || strings.Contains(modelUpper, "USG") || strings.Contains(modelUpper, "UCG") || strings.Contains(modelUpper, "EFG") || strings.Contains(modelUpper, "GATEWAY"):
 			return 1, "gateway", "unifi_silver", "Ubiquiti"
 		case ld.ProductLine == "ap" || strings.Contains(modelUpper, "U6") || strings.Contains(modelUpper, "U7") || strings.Contains(modelUpper, "UAP") || strings.Contains(modelUpper, "ACCESS POINT"):
