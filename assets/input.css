@@ -298,9 +298,20 @@ body {
     0 0 0 1px rgba(47, 124, 246, 0.45);
 }
 
+.hosted-device-card.device-trace-highlight {
+  border-color: var(--trace-color, var(--color-accent)) !important;
+  box-shadow:
+    inset 0 0 0 1.5px var(--trace-color, var(--color-accent)),
+    inset 0 0 12px color-mix(in srgb, var(--trace-color, #2f7cf6) 28%, transparent),
+    0 0 10px color-mix(in srgb, var(--trace-color, #2f7cf6) 45%, transparent);
+  position: relative;
+  z-index: 6;
+}
+
 .rack-device-unit {
   position: relative;
   cursor: pointer;
+  transition: box-shadow 120ms ease;
 }
 
 .rack-device-unit.device-selected {
@@ -308,6 +319,14 @@ body {
     inset 0 0 0 2px var(--color-accent),
     0 0 0 1px rgba(47, 124, 246, 0.4);
   z-index: 5;
+}
+
+.rack-device-unit.device-trace-highlight {
+  box-shadow:
+    inset 0 0 0 2px var(--trace-color, var(--color-accent)),
+    inset 0 0 18px color-mix(in srgb, var(--trace-color, #2f7cf6) 22%, transparent),
+    0 0 12px color-mix(in srgb, var(--trace-color, #2f7cf6) 38%, transparent);
+  z-index: 6;
 }
 
 /* Ubiquiti-style 1.3" recessed LCM OLED screen */
@@ -499,6 +518,26 @@ body {
   box-shadow: inset 0 -2px 0 var(--cable-color, #2f7cf6);
 }
 
+.port-cabled-opposite {
+  box-shadow: inset 0 2px 0 color-mix(in srgb, var(--cable-opposite-color, #f59e0b) 82%, transparent);
+}
+
+.port-cabled.port-cabled-opposite {
+  box-shadow:
+    inset 0 -2px 0 var(--cable-color, #2f7cf6),
+    inset 0 2px 0 color-mix(in srgb, var(--cable-opposite-color, #f59e0b) 82%, transparent);
+}
+
+.port-jack.port-trace-highlight {
+  border-color: var(--trace-color, var(--color-accent)) !important;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--trace-color, #2f7cf6) 75%, transparent),
+    0 0 10px color-mix(in srgb, var(--trace-color, #2f7cf6) 65%, transparent);
+  color: #ffffff;
+  transform: scale(1.18);
+  z-index: 24;
+}
+
 .patch-mode-active .port-jack.port-cabled {
   cursor: grab;
   box-shadow:
@@ -524,10 +563,22 @@ body {
 }
 
 /* SVG Cable Overlay */
+.cable-casing {
+  fill: none;
+  stroke-linecap: round;
+  transition: opacity 120ms ease, stroke-width 120ms ease;
+  pointer-events: none;
+}
+
 .cable-path {
   fill: none;
   stroke-linecap: round;
   transition: opacity 120ms ease, stroke-width 120ms ease;
+  pointer-events: none;
+}
+
+.cable-dot {
+  transition: opacity 120ms ease;
   pointer-events: none;
 }
 
@@ -541,6 +592,16 @@ body {
 }
 
 .cable-overlay.dragging-cable .cable-hit {
+  pointer-events: none !important;
+}
+
+.cable-overlay.cables-hidden .cable-casing:not(.highlighted),
+.cable-overlay.cables-hidden .cable-path:not(.highlighted),
+.cable-overlay.cables-hidden .cable-dot:not(.highlighted) {
+  opacity: 0 !important;
+}
+
+.cable-overlay.cables-hidden .cable-hit {
   pointer-events: none !important;
 }
 
@@ -562,14 +623,44 @@ body {
   pointer-events: none;
 }
 
-.cable-overlay.dimmed .cable-path {
+.cable-overlay.dimmed .cable-casing,
+.cable-overlay.dimmed .cable-path,
+.cable-overlay.dimmed .cable-dot {
   opacity: 0.14;
 }
 
+.cable-overlay.dimmed .cable-casing.highlighted {
+  opacity: 0.92 !important;
+  stroke-width: 5.8 !important;
+}
+
 .cable-overlay.dimmed .cable-path.highlighted {
-  opacity: 1;
+  opacity: 1 !important;
   stroke-width: 3.8 !important;
   filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.35));
+}
+
+.cable-overlay.dimmed .cable-dot.highlighted {
+  opacity: 1 !important;
+}
+
+/* Opposite-face x-ray dashed trace rendered temporarily while hovering a port in single-face view */
+.cable-ghost-casing {
+  fill: none;
+  stroke: rgba(7, 9, 12, 0.85);
+  stroke-width: 5.2;
+  stroke-linecap: round;
+  stroke-dasharray: 6 4;
+  pointer-events: none;
+}
+
+.cable-ghost-path {
+  fill: none;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-dasharray: 6 4;
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.32));
+  pointer-events: none;
 }
 
 /* Subtle live SSE heartbeat pulse */
@@ -588,6 +679,10 @@ body {
   }
   .port-jack,
   .cable-path,
+  .cable-casing,
+  .cable-dot,
+  .rack-device-unit,
+  .hosted-device-card,
   .rack-slot-empty {
     transition: none;
   }

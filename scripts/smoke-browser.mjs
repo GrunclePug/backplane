@@ -392,8 +392,138 @@ async function main() {
       `document.querySelectorAll('[data-rack-canvas][data-face="front"] .patch-panel-row').length === 1 && document.querySelectorAll('[data-rack-canvas][data-face="rear"] .patch-panel-row').length === 1`,
       "1x24 patch panel rendered on both front and rear canvases in split view"
     );
-    await navigate("/racks/1");
     console.log("PASS: Split view rendered 1x24 patch panel on both Front and Rear elevations");
+
+    // 4d. Test port-hover cable & device trace highlighting across Front/Rear passthroughs (Split + Front-only x-ray)!
+    const traceSetup = await cdp.eval(`(async () => {
+      const frontCanvas = document.querySelector('[data-rack-canvas][data-face="front"]');
+      const cables = JSON.parse(frontCanvas.dataset.cables || "[]");
+      const ppUnit = [...frontCanvas.querySelectorAll("[data-device-id]")].find((el) => el.dataset.deviceName === "patch-01");
+      if (!ppUnit) throw new Error("missing patch-01 device");
+      const ppDevId = ppUnit.dataset.deviceId;
+      // Pick a patch-01 port that already has a front cable (e.g., to sw-core-24).
+      const frontCable = cables.find((c) => (String(c.device_a_id) === ppDevId || String(c.device_b_id) === ppDevId) && (c.port_a_side || "front") === "front" && (c.port_b_side || "front") === "front");
+      if (!frontCable) throw new Error("missing front cable on patch-01");
+      const ppPortId = String(frontCable.device_a_id) === ppDevId ? String(frontCable.port_a_id) : String(frontCable.port_b_id);
+      const frontPeerDevId = String(frontCable.device_a_id) === ppDevId ? String(frontCable.device_b_id) : String(frontCable.device_a_id);
+      const frontPeerPortId = String(frontCable.device_a_id) === ppDevId ? String(frontCable.port_b_id) : String(frontCable.port_a_id);
+
+      // Pick a free port on compute-01, move it to rear, and patch a Cat5e rear cable into the back of that same patch-01 keystone!
+      const srvUnit = [...frontCanvas.querySelectorAll("[data-device-id]")].find((el) => el.dataset.deviceName === "compute-01");
+      if (!srvUnit) throw new Error("missing compute-01 device");
+      const srvDevId = srvUnit.dataset.deviceId;
+      const freeSrvPort = [...srvUnit.querySelectorAll("[data-port-id]")].find((el) => !el.classList.contains("port-cabled"));
+      if (!freeSrvPort) throw new Error("no free port on compute-01");
+      const srvPortId = freeSrvPort.dataset.portId;
+
+      const r1 = await fetch("/racks/1/devices/" + srvDevId + "/ports/" + srvPortId + "/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ port_face: "rear", speed_mbps: "2500" }),
+      });
+      if (!r1.ok) throw new Error("failed to move compute-01 port to rear: " + r1.status);
+
+      const r2 = await fetch("/racks/1/cables", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          port_a_id: ppPortId,
+          port_a_side: "rear",
+          port_b_id: srvPortId,
+          port_b_side: "rear",
+          cable_type: "cat5e",
+          color: "#f59e0b",
+          label: "Rear Server Feed",
+        }),
+      });
+      if (!r2.ok) throw new Error("failed to create rear cable: " + (await r2.text()));
+      return { ppDevId, ppPortId, frontCableId: String(frontCable.id), frontPeerDevId, frontPeerPortId, srvDevId, srvPortId };
+    })()`);
+
+    // Reload Split view and hover patch-01 keystone on Front: both Front and Rear cables & devices must highlight!
+    await navigate("/racks/1?face=split");
+    await waitForCondition(
+      cdp,
+      `document.querySelectorAll('[data-rack-canvas][data-face="rear"] .cable-path').length >= 1`,
+      "rear cable rendered in split view"
+    );
+    const splitHover = await cdp.eval(`(() => {
+      const ppFrontPort = document.querySelector('[data-rack-canvas][data-face="front"] [data-port-id="${traceSetup.ppPortId}"]');
+      if (!ppFrontPort) throw new Error("missing pp front port");
+      ppFrontPort.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, clientX: 220, clientY: 220 }));
+      const frontHL = [...document.querySelectorAll('[data-rack-canvas][data-face="front"] .cable-path.highlighted')].map((el) => el.dataset.cableId);
+      const rearHL = [...document.querySelectorAll('[data-rack-canvas][data-face="rear"] .cable-path.highlighted')].map((el) => el.dataset.cableId);
+      const ghostCount = document.querySelectorAll("[data-hover-trace]").length;
+      const peerDevHL = !!document.querySelector('[data-device-id="${traceSetup.frontPeerDevId}"].device-trace-highlight');
+      const rearDevHL = !!document.querySelector('[data-device-id="${traceSetup.srvDevId}"].device-trace-highlight');
+      const rearKeystoneHL = !!document.querySelector('[data-rack-canvas][data-face="rear"] [data-port-id="${traceSetup.ppPortId}"].port-trace-highlight');
+      const tooltipText = document.getElementById("bp-port-tooltip")?.textContent || "";
+      ppFrontPort.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+      const clearedAfterOut = document.querySelectorAll(".device-trace-highlight, .port-trace-highlight, .cable-path.highlighted, [data-hover-trace]").length;
+      return { frontHL, rearHL, ghostCount, peerDevHL, rearDevHL, rearKeystoneHL, tooltipText, clearedAfterOut };
+    })()`);
+    if (
+      !splitHover.frontHL.includes(traceSetup.frontCableId) ||
+      splitHover.rearHL.length !== 1 ||
+      splitHover.ghostCount !== 0 ||
+      !splitHover.peerDevHL ||
+      !splitHover.rearDevHL ||
+      !splitHover.rearKeystoneHL ||
+      !splitHover.tooltipText.includes("FRONT") ||
+      !splitHover.tooltipText.includes("REAR") ||
+      !splitHover.tooltipText.includes("Cat5e") ||
+      splitHover.clearedAfterOut !== 0
+    ) {
+      throw new Error(`Split view passthrough hover highlight mismatch: ${JSON.stringify(splitHover)}`);
+    }
+
+    // Now test Front-only view: hovering patch-01 Port OR the front peer switch port must highlight the solid Front cable,
+    // render a dashed REAR x-ray trace to compute-01, and highlight BOTH connected devices!
+    await navigate("/racks/1");
+    await waitForCondition(cdp, `document.querySelectorAll(".cable-path").length >= 1`, "front cables rendered");
+    const frontHover = await cdp.eval(`(() => {
+      const ppPort = document.querySelector('[data-port-id="${traceSetup.ppPortId}"]');
+      ppPort.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, clientX: 220, clientY: 220 }));
+      const ppRes = {
+        frontHL: document.querySelectorAll(".cable-path.highlighted").length,
+        ghostTrace: document.querySelectorAll("[data-hover-trace]").length,
+        ghostText: document.querySelector("[data-hover-trace]")?.textContent || "",
+        frontPeerDevHL: !!document.querySelector('[data-device-id="${traceSetup.frontPeerDevId}"].device-trace-highlight'),
+        rearDevHL: !!document.querySelector('[data-device-id="${traceSetup.srvDevId}"].device-trace-highlight'),
+        tooltipText: document.getElementById("bp-port-tooltip")?.textContent || "",
+      };
+      ppPort.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+
+      // Also hover the front switch port and ensure passthrough traces through patch-01 to compute-01!
+      const swPort = document.querySelector('[data-port-id="${traceSetup.frontPeerPortId}"]');
+      swPort.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, clientX: 260, clientY: 260 }));
+      const swRes = {
+        frontHL: document.querySelectorAll(".cable-path.highlighted").length,
+        ghostTrace: document.querySelectorAll("[data-hover-trace]").length,
+        ppDevHL: !!document.querySelector('[data-device-id="${traceSetup.ppDevId}"].device-trace-highlight'),
+        rearDevHL: !!document.querySelector('[data-device-id="${traceSetup.srvDevId}"].device-trace-highlight'),
+      };
+      swPort.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+      const leftovers = document.querySelectorAll(".device-trace-highlight, .port-trace-highlight, .cable-path.highlighted, [data-hover-trace]").length;
+      return { ppRes, swRes, leftovers };
+    })()`);
+    if (
+      frontHover.ppRes.frontHL !== 1 ||
+      frontHover.ppRes.ghostTrace !== 1 ||
+      frontHover.ppRes.ghostText !== "REAR" ||
+      !frontHover.ppRes.frontPeerDevHL ||
+      !frontHover.ppRes.rearDevHL ||
+      !frontHover.ppRes.tooltipText.includes("FRONT") ||
+      !frontHover.ppRes.tooltipText.includes("REAR") ||
+      frontHover.swRes.frontHL !== 1 ||
+      frontHover.swRes.ghostTrace !== 1 ||
+      !frontHover.swRes.ppDevHL ||
+      !frontHover.swRes.rearDevHL ||
+      frontHover.leftovers !== 0
+    ) {
+      throw new Error(`Front view passthrough hover highlight mismatch: ${JSON.stringify(frontHover)}`);
+    }
+    console.log("PASS: Hovering cabled ports highlighted front & rear cables, passthrough x-ray trace, and connected devices");
 
     // 5. Test single Confirm Modal on HTMX PoE power-cycle form (verifying P01 double-modal fix!)
     await waitForCondition(cdp, `!document.querySelector(".htmx-settling")`, "HTMX swap settled");

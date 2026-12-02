@@ -191,7 +191,38 @@
     return "text-warn";
   }
 
-  function renderPortCardHTML(info) {
+  function formatCableType(ct) {
+    switch (String(ct || "").trim().toLowerCase()) {
+      case "cat5e":
+        return "Cat5e";
+      case "cat6":
+        return "Cat6";
+      case "cat6a":
+        return "Cat6a";
+      case "dac":
+        return "10G DAC";
+      case "fiber_om4":
+        return "Fiber OM4";
+      case "fiber_os2":
+        return "Fiber OS2";
+      case "coax":
+        return "Coax";
+      case "power":
+        return "Power";
+      case "console":
+        return "Console";
+      case "other":
+        return "Other";
+      default:
+        return String(ct || "").replaceAll("_", " ").toUpperCase();
+    }
+  }
+
+  function safeCableColor(col) {
+    return /^#[0-9a-fA-F]{3,8}$/.test(String(col || "").trim()) ? String(col).trim() : "#2f7cf6";
+  }
+
+  function renderPortCardHTML(info, trace) {
     const hasLive = Boolean(info.live || info.up || info.admin_disabled || info.speed > 0);
     let stateColor = "text-mute";
     let stateText = "Static";
@@ -262,6 +293,42 @@
     }
     lines.push(`</div>`);
 
+    if (trace && Array.isArray(trace.branches) && trace.branches.length > 0) {
+      const heading = trace.branches.length > 1 || trace.cables.length > 1 ? "Connections" : "Connection";
+      const rows = [];
+      for (const br of trace.branches) {
+        br.hops.forEach((hop, idx) => {
+          const sideLabel = hop.side === "rear" ? "REAR" : "FRONT";
+          const sideBadgeCls =
+            hop.side === "rear"
+              ? "border-amber-400/40 bg-amber-400/10 text-amber-200"
+              : "border-sky-400/35 bg-sky-400/10 text-sky-200";
+          const dotColor = safeCableColor(hop.color);
+          const typeText = formatCableType(hop.cableType);
+          const prefix =
+            idx === 0
+              ? `<span class="rounded border px-1 py-px text-[9px] font-mono leading-none shrink-0 ${sideBadgeCls}">${sideLabel}</span>`
+              : `<span class="text-mute font-mono text-[10px] pl-1 shrink-0">↳</span><span class="rounded border px-1 py-px text-[9px] font-mono leading-none shrink-0 ${sideBadgeCls}">${sideLabel}</span>`;
+          rows.push(
+            `<div class="flex items-center justify-between gap-2 text-[11px]">
+               <div class="flex items-center gap-1.5 min-w-0">
+                 ${prefix}
+                 <span class="inline-block h-2 w-2 rounded-full shrink-0" style="background:${dotColor}"></span>
+                 <span class="text-ink truncate">${escapeHTML(hop.device)} · ${escapeHTML(hop.port)}</span>
+               </div>
+               <span class="font-mono text-[10px] text-mute shrink-0">${escapeHTML(typeText)}</span>
+             </div>`
+          );
+        });
+      }
+      lines.push(
+        `<div class="mt-2 border-t border-line pt-1.5 space-y-1">
+           <div class="text-[10px] uppercase tracking-wider text-mute font-mono">${heading}</div>
+           ${rows.join("")}
+         </div>`
+      );
+    }
+
     if (Array.isArray(info.clients) && info.clients.length > 1) {
       const items = info.clients.slice(0, 4).map((c) => `<div class="truncate text-ink">${escapeHTML(c)}</div>`).join("");
       const extra = info.clients.length > 4 ? `<div class="text-mute">+${info.clients.length - 4} more</div>` : "";
@@ -282,7 +349,7 @@
     return lines.join("");
   }
 
-  function showPortCard(portEl, evt) {
+  function showPortCard(portEl, evt, traceOverride) {
     const card = document.getElementById("bp-port-tooltip");
     if (!card || !portEl.dataset.portMeta) return;
     let info;
@@ -291,7 +358,8 @@
     } catch {
       return;
     }
-    card.innerHTML = renderPortCardHTML(info);
+    const trace = traceOverride !== undefined ? traceOverride : computePortTraceForEl(portEl);
+    card.innerHTML = renderPortCardHTML(info, trace);
     card.hidden = false;
     if (evt) positionPortCard(card, evt);
   }
@@ -313,6 +381,7 @@
     const card = document.getElementById("bp-port-tooltip");
     if (card) card.hidden = true;
     activeHoverPort = null;
+    clearTraceHighlights();
   }
 
   function escapeHTML(str) {
@@ -326,16 +395,23 @@
   document.addEventListener("mouseover", (e) => {
     const portEl = e.target.closest("[data-port-meta]");
     if (portEl) {
-      activeHoverPort = portEl;
       lastPointerEvt = e;
-      showPortCard(portEl, e);
+      if (portEl === activeHoverPort) return;
+      activeHoverPort = portEl;
+      const trace = computePortTraceForEl(portEl);
+      showPortCard(portEl, e, trace);
+      const draggingCable = Boolean(patchState.active && (patchState.portA || patchState.movingCable));
+      if (!draggingCable) {
+        applyPortTraceHighlight(portEl, trace);
+      }
       return;
     }
     const cableRow = e.target.closest("[data-highlight-cable]");
     if (cableRow) {
-      document.querySelectorAll("[data-rack-canvas]").forEach((canvas) => {
-        highlightCable(canvas, cableRow.dataset.highlightCable, true);
-      });
+      if (e.relatedTarget && cableRow.contains(e.relatedTarget)) return;
+      const cid = cableRow.dataset.highlightCable;
+      const firstCanvas = document.querySelector("[data-rack-canvas]");
+      if (firstCanvas) highlightCable(firstCanvas, cid, true);
     }
   });
 
@@ -355,14 +431,18 @@
   });
 
   document.addEventListener("mouseout", (e) => {
-    if (e.target.closest("[data-port-meta]")) {
-      hidePortCard();
+    const portEl = e.target.closest("[data-port-meta]");
+    if (portEl) {
+      if (e.relatedTarget && portEl.contains(e.relatedTarget)) return;
+      if (activeHoverPort === portEl) {
+        hidePortCard();
+      }
+      return;
     }
     const cableRow = e.target.closest("[data-highlight-cable]");
     if (cableRow) {
-      document.querySelectorAll("[data-rack-canvas]").forEach((canvas) => {
-        highlightCable(canvas, cableRow.dataset.highlightCable, false);
-      });
+      if (e.relatedTarget && cableRow.contains(e.relatedTarget)) return;
+      clearTraceHighlights();
     }
   });
 
@@ -453,6 +533,336 @@
     }
   }
 
+  function oppositeSide(side) {
+    return side === "rear" ? "front" : "rear";
+  }
+
+  function cableOtherEnd(c, portId, side) {
+    const pid = String(portId);
+    const s = side === "rear" ? "rear" : "front";
+    const sideA = c.port_a_side || "front";
+    const sideB = c.port_b_side || "front";
+    if (String(c.port_a_id) === pid && sideA === s) {
+      return {
+        portId: String(c.port_b_id),
+        side: sideB,
+        deviceId: String(c.device_b_id || ""),
+        device: c.device_b,
+        port: c.port_b,
+      };
+    }
+    if (String(c.port_b_id) === pid && sideB === s) {
+      return {
+        portId: String(c.port_a_id),
+        side: sideA,
+        deviceId: String(c.device_a_id || ""),
+        device: c.device_a,
+        port: c.port_a,
+      };
+    }
+    return null;
+  }
+
+  // Traces all cables connected to a port (both front & rear sides for passthrough keystones,
+  // and continuing across any downstream passthrough ports such as UDM -> Patch Panel -> Modem).
+  function tracePortConnections(allCables, startPortId, startSide, originDeviceId) {
+    const pid = String(startPortId || "");
+    const originDev = String(originDeviceId || "");
+    const hoveredSide = startSide === "rear" ? "rear" : "front";
+    const visitedCables = new Set();
+    const tracedCables = [];
+    const connectedDevices = new Map();
+    const portHighlights = [];
+    const branches = [];
+
+    if (!pid || !Array.isArray(allCables) || allCables.length === 0) {
+      return { cableIds: visitedCables, cables: tracedCables, connectedDevices, portHighlights, branches };
+    }
+
+    for (const side of ["front", "rear"]) {
+      const startCable = allCables.find((c) => !visitedCables.has(String(c.id)) && cableOtherEnd(c, pid, side));
+      if (!startCable) continue;
+
+      const branch = { localSide: side, hops: [] };
+      if (side !== hoveredSide) {
+        portHighlights.push({ portId: pid, side, color: safeCableColor(startCable.color) });
+      }
+
+      let curCable = startCable;
+      let curFromPort = pid;
+      let curFromSide = side;
+      let guard = 0;
+      while (curCable && guard < 16) {
+        guard++;
+        const cid = String(curCable.id);
+        if (visitedCables.has(cid)) break;
+        visitedCables.add(cid);
+
+        const color = safeCableColor(curCable.color);
+        const peer = cableOtherEnd(curCable, curFromPort, curFromSide);
+        if (!peer) break;
+
+        tracedCables.push(curCable);
+        branch.hops.push({
+          cable: curCable,
+          side: curFromSide,
+          peerSide: peer.side,
+          device: peer.device,
+          port: peer.port,
+          color,
+          cableType: curCable.cable_type,
+        });
+        portHighlights.push({ portId: peer.portId, side: peer.side, color });
+        if (peer.deviceId && peer.deviceId !== originDev && !connectedDevices.has(peer.deviceId)) {
+          connectedDevices.set(peer.deviceId, color);
+        }
+
+        const nextSide = oppositeSide(peer.side);
+        const nextCable = allCables.find(
+          (cand) => !visitedCables.has(String(cand.id)) && cableOtherEnd(cand, peer.portId, nextSide)
+        );
+        if (!nextCable) break;
+        portHighlights.push({ portId: peer.portId, side: nextSide, color: safeCableColor(nextCable.color) });
+        curCable = nextCable;
+        curFromPort = peer.portId;
+        curFromSide = nextSide;
+      }
+
+      if (branch.hops.length > 0) {
+        branches.push(branch);
+      }
+    }
+
+    return { cableIds: visitedCables, cables: tracedCables, connectedDevices, portHighlights, branches };
+  }
+
+  function computePortTraceForEl(portEl) {
+    if (!portEl) return null;
+    const canvas = portEl.closest("[data-rack-canvas]");
+    if (!canvas) return null;
+    const pid = portEl.dataset.portId;
+    if (!pid) return null;
+    const portSide = portEl.dataset.portSide || canvas.dataset.face || "front";
+    const originDevId = portEl.closest("[data-device-id]")?.dataset.deviceId || "";
+    return tracePortConnections(getCanvasCables(canvas), pid, portSide, originDevId);
+  }
+
+  function getRackCanvases(rackId, fallbackCanvas) {
+    if (rackId) {
+      const matched = [...document.querySelectorAll(`[data-rack-canvas][data-rack-id="${rackId}"]`)];
+      if (matched.length > 0) return matched;
+    }
+    return fallbackCanvas ? [fallbackCanvas] : [];
+  }
+
+  function clearTraceHighlights() {
+    document.querySelectorAll("[data-cable-svg]").forEach((svg) => {
+      svg.classList.remove("dimmed");
+      svg.querySelectorAll(".highlighted").forEach((el) => el.classList.remove("highlighted"));
+      svg.querySelectorAll("[data-hover-trace]").forEach((el) => el.remove());
+    });
+    document.querySelectorAll(".device-trace-highlight").forEach((el) => {
+      el.classList.remove("device-trace-highlight");
+      el.style.removeProperty("--trace-color");
+    });
+    document.querySelectorAll(".port-trace-highlight").forEach((el) => {
+      el.classList.remove("port-trace-highlight");
+      el.style.removeProperty("--trace-color");
+    });
+  }
+
+  function resolveTraceAnchor(canvas, sRect, scaleX, scaleY, portId, deviceId) {
+    const portEl = portId ? canvas.querySelector(`[data-port-id="${portId}"]`) : null;
+    if (portEl) {
+      const r = portEl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        return {
+          x: (r.left - sRect.left + r.width / 2) / scaleX,
+          y: (r.top - sRect.top + r.height / 2) / scaleY,
+          isPort: true,
+        };
+      }
+    }
+    const devEl = deviceId ? canvas.querySelector(`[data-device-id="${deviceId}"]`) : null;
+    if (devEl) {
+      const r = devEl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        const isChild = devEl.classList.contains("hosted-device-card");
+        const rawX = isChild ? r.left + r.width / 2 : r.right - Math.min(28, r.width * 0.15);
+        return {
+          x: (rawX - sRect.left) / scaleX,
+          y: (r.top - sRect.top + r.height / 2) / scaleY,
+          isPort: false,
+        };
+      }
+    }
+    return null;
+  }
+
+  function drawGhostTraceCable(canvas, cable, ghostIdx) {
+    const svg = canvas?.querySelector("[data-cable-svg]");
+    if (!svg || !cable) return;
+    const sRect = svg.getBoundingClientRect();
+    if (sRect.width === 0 || sRect.height === 0) return;
+
+    const localW = svg.clientWidth || sRect.width;
+    const localH = svg.clientHeight || sRect.height;
+    const scaleX = sRect.width / localW || 1;
+    const scaleY = sRect.height / localH || 1;
+
+    const pA = resolveTraceAnchor(canvas, sRect, scaleX, scaleY, cable.port_a_id, cable.device_a_id);
+    const pB = resolveTraceAnchor(canvas, sRect, scaleX, scaleY, cable.port_b_id, cable.device_b_id);
+    if (!pA || !pB) return;
+
+    const ns = "http://www.w3.org/2000/svg";
+    const color = safeCableColor(cable.color);
+    const dy = Math.abs(pB.y - pA.y);
+    const midXRaw = (pA.x + pB.x) / 2;
+    const side = midXRaw > localW * 0.55 ? -1 : 1;
+    const bow = Math.min(92, 28 + dy * 0.18 + ghostIdx * 18);
+    const cx1 = Math.max(16, Math.min(localW - 16, pA.x + side * bow));
+    const cy1 = pA.y + (pB.y - pA.y) * 0.28;
+    const cx2 = Math.max(16, Math.min(localW - 16, pB.x + side * bow));
+    const cy2 = pB.y - (pB.y - pA.y) * 0.28;
+    const d = `M ${pA.x} ${pA.y} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${pB.x} ${pB.y}`;
+
+    const g = document.createElementNS(ns, "g");
+    g.dataset.hoverTrace = String(cable.id);
+    g.setAttribute("pointer-events", "none");
+
+    const casing = document.createElementNS(ns, "path");
+    casing.setAttribute("d", d);
+    casing.setAttribute("class", "cable-ghost-casing");
+    g.appendChild(casing);
+
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("stroke", color);
+    path.setAttribute("class", "cable-ghost-path");
+    g.appendChild(path);
+
+    for (const pt of [pA, pB]) {
+      const dot = document.createElementNS(ns, "circle");
+      dot.setAttribute("cx", String(pt.x));
+      dot.setAttribute("cy", String(pt.y));
+      if (pt.isPort) {
+        dot.setAttribute("r", "3.2");
+        dot.setAttribute("fill", color);
+        dot.setAttribute("stroke", "#0b0d10");
+        dot.setAttribute("stroke-width", "1.2");
+      } else {
+        dot.setAttribute("r", "4.2");
+        dot.setAttribute("fill", "#0b0e14");
+        dot.setAttribute("stroke", color);
+        dot.setAttribute("stroke-width", "2");
+      }
+      g.appendChild(dot);
+    }
+
+    const mx = Math.max(22, Math.min(localW - 22, 0.125 * pA.x + 0.375 * cx1 + 0.375 * cx2 + 0.125 * pB.x));
+    const my = Math.max(10, Math.min(localH - 10, 0.125 * pA.y + 0.375 * cy1 + 0.375 * cy2 + 0.125 * pB.y));
+    const faceLabel = (cable.port_a_side || "front") === "rear" && (cable.port_b_side || "front") === "rear"
+      ? "REAR"
+      : (cable.port_a_side || "front") === "front" && (cable.port_b_side || "front") === "front"
+        ? "FRONT"
+        : "PASS";
+
+    const pill = document.createElementNS(ns, "rect");
+    pill.setAttribute("x", String(mx - 19));
+    pill.setAttribute("y", String(my - 7.5));
+    pill.setAttribute("width", "38");
+    pill.setAttribute("height", "15");
+    pill.setAttribute("rx", "3");
+    pill.setAttribute("fill", "#0b0e14");
+    pill.setAttribute("stroke", color);
+    pill.setAttribute("stroke-width", "1.2");
+    g.appendChild(pill);
+
+    const lbl = document.createElementNS(ns, "text");
+    lbl.setAttribute("x", String(mx));
+    lbl.setAttribute("y", String(my));
+    lbl.setAttribute("text-anchor", "middle");
+    lbl.setAttribute("dominant-baseline", "central");
+    lbl.setAttribute("fill", "#eef1f5");
+    lbl.setAttribute("font-size", "8");
+    lbl.setAttribute("font-weight", "600");
+    lbl.setAttribute("font-family", "var(--font-mono)");
+    lbl.textContent = faceLabel;
+    g.appendChild(lbl);
+
+    svg.appendChild(g);
+  }
+
+  function highlightSvgCables(svg, cableIds) {
+    if (!svg) return new Set();
+    svg.classList.add("dimmed");
+    const matched = new Set();
+    const linesGroup = svg.querySelector("[data-cable-lines]");
+    const toRaise = [];
+
+    svg.querySelectorAll(".cable-casing, .cable-path, .cable-dot").forEach((el) => {
+      const cid = el.dataset.cableId;
+      const hit = Boolean(cid && cableIds.has(cid));
+      el.classList.toggle("highlighted", hit);
+      if (hit) {
+        matched.add(cid);
+        if (linesGroup && el.parentNode === linesGroup) {
+          toRaise.push(el);
+        }
+      }
+    });
+    toRaise.forEach((el) => linesGroup.appendChild(el));
+    return matched;
+  }
+
+  function applyPortTraceHighlight(portEl, trace) {
+    clearTraceHighlights();
+    if (!portEl || !trace || trace.cables.length === 0) return;
+
+    const hoveredCanvas = portEl.closest("[data-rack-canvas]");
+    if (!hoveredCanvas) return;
+    const rackId = hoveredCanvas.dataset.rackId;
+    const canvases = getRackCanvases(rackId, hoveredCanvas);
+
+    // 1. Highlight solid cables on every visible elevation canvas of this rack.
+    const renderedSolid = new Set();
+    canvases.forEach((canvas) => {
+      const svg = canvas.querySelector("[data-cable-svg]");
+      const matched = highlightSvgCables(svg, trace.cableIds);
+      matched.forEach((cid) => renderedSolid.add(cid));
+    });
+
+    // 2. In single-face view (e.g. Front only), draw a dashed x-ray trace for any traced cable
+    //    on the opposite face (e.g. Patch Panel Port 1 Rear -> Modem on shelf) so both connections show.
+    let ghostIdx = 0;
+    trace.cables.forEach((c) => {
+      if (!renderedSolid.has(String(c.id))) {
+        drawGhostTraceCable(hoveredCanvas, c, ghostIdx++);
+      }
+    });
+
+    // 3. Highlight connected devices across the rack's visible canvas(es).
+    trace.connectedDevices.forEach((color, devId) => {
+      canvases.forEach((canvas) => {
+        canvas.querySelectorAll(`[data-device-id="${devId}"]`).forEach((devEl) => {
+          devEl.classList.add("device-trace-highlight");
+          devEl.style.setProperty("--trace-color", color);
+        });
+      });
+    });
+
+    // 4. Highlight remote (and opposite-face passthrough) ports across visible canvas(es).
+    trace.portHighlights.forEach(({ portId, side, color }) => {
+      canvases.forEach((canvas) => {
+        canvas.querySelectorAll(`[data-port-id="${portId}"][data-port-side="${side}"]`).forEach((pEl) => {
+          if (pEl === portEl) return;
+          pEl.classList.add("port-trace-highlight");
+          pEl.style.setProperty("--trace-color", color);
+        });
+      });
+    });
+  }
+
   function drawRackCables(root) {
     const scope = root || document;
     const canvases = scope.querySelectorAll ? scope.querySelectorAll("[data-rack-canvas]") : [];
@@ -461,7 +871,7 @@
       const svg = canvas.querySelector("[data-cable-svg]");
       if (!svg) return;
 
-      svg.style.display = cablesVisible ? "block" : "none";
+      svg.classList.toggle("cables-hidden", !cablesVisible);
 
       const cables = getCanvasCables(canvas);
       const sRect = svg.getBoundingClientRect();
@@ -477,8 +887,9 @@
 
       const portEls = new Map();
       canvas.querySelectorAll("[data-port-id]").forEach((el) => {
-        el.classList.remove("port-cabled");
+        el.classList.remove("port-cabled", "port-cabled-opposite");
         el.style.removeProperty("--cable-color");
+        el.style.removeProperty("--cable-opposite-color");
         delete el.dataset.cabledBy;
         portEls.set(el.dataset.portId, el);
       });
@@ -489,25 +900,44 @@
       const readOnly = !document.getElementById("rack-studio");
 
       // Mark port occupancy strictly for the matching elevation side (front vs rear),
-      // so passthrough patch panel keystones stay independently cabled on front & back.
+      // so passthrough patch panel keystones stay independently cabled on front & back,
+      // while also flagging opposite-side connections subtly via .port-cabled-opposite.
       cables.forEach((c) => {
         const sideA = c.port_a_side || "front";
         const sideB = c.port_b_side || "front";
-        const elA = sideA === canvasFace ? portEls.get(String(c.port_a_id)) : null;
-        const elB = sideB === canvasFace ? portEls.get(String(c.port_b_id)) : null;
-        if (elA) {
-          elA.classList.add("port-cabled");
-          elA.style.setProperty("--cable-color", c.color || "#2f7cf6");
-          elA.dataset.cabledBy = String(c.id);
+        const color = safeCableColor(c.color);
+        const pElA = portEls.get(String(c.port_a_id));
+        const pElB = portEls.get(String(c.port_b_id));
+        if (pElA) {
+          if (sideA === canvasFace) {
+            pElA.classList.add("port-cabled");
+            pElA.style.setProperty("--cable-color", color);
+            pElA.dataset.cabledBy = String(c.id);
+          } else {
+            pElA.classList.add("port-cabled-opposite");
+            pElA.style.setProperty("--cable-opposite-color", color);
+          }
         }
-        if (elB) {
-          elB.classList.add("port-cabled");
-          elB.style.setProperty("--cable-color", c.color || "#2f7cf6");
-          elB.dataset.cabledBy = String(c.id);
+        if (pElB) {
+          if (sideB === canvasFace) {
+            pElB.classList.add("port-cabled");
+            pElB.style.setProperty("--cable-color", color);
+            pElB.dataset.cabledBy = String(c.id);
+          } else {
+            pElB.classList.add("port-cabled-opposite");
+            pElB.style.setProperty("--cable-opposite-color", color);
+          }
         }
       });
 
       const ns = "http://www.w3.org/2000/svg";
+      const linesGroup = document.createElementNS(ns, "g");
+      linesGroup.dataset.cableLines = "1";
+      const hitsGroup = document.createElementNS(ns, "g");
+      hitsGroup.dataset.cableHits = "1";
+      svg.appendChild(linesGroup);
+      svg.appendChild(hitsGroup);
+
       cables.forEach((c, idx) => {
         const sideA = c.port_a_side || "front";
         const sideB = c.port_b_side || "front";
@@ -531,20 +961,20 @@
         const cx2 = x2 + side * bow;
         const cy2 = y2 - (y2 - y1) * 0.28;
         const fullD = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
+        const color = safeCableColor(c.color);
 
         const casing = document.createElementNS(ns, "path");
         casing.setAttribute("d", fullD);
         casing.setAttribute("stroke", "rgba(7, 9, 12, 0.72)");
         casing.setAttribute("stroke-width", "4");
-        casing.setAttribute("fill", "none");
-        casing.setAttribute("stroke-linecap", "round");
-        casing.setAttribute("pointer-events", "none");
+        casing.setAttribute("class", "cable-casing");
+        casing.dataset.cableId = String(c.id);
         casing.dataset.cableCasingId = String(c.id);
-        svg.appendChild(casing);
+        linesGroup.appendChild(casing);
 
         const path = document.createElementNS(ns, "path");
         path.setAttribute("d", fullD);
-        path.setAttribute("stroke", c.color || "#2f7cf6");
+        path.setAttribute("stroke", color);
         path.setAttribute("stroke-width", "2.1");
         path.setAttribute("opacity", "0.88");
         path.setAttribute("class", "cable-path");
@@ -552,18 +982,19 @@
         if (selectedCableId && String(c.id) === String(selectedCableId)) {
           path.classList.add("cable-selected");
         }
-        svg.appendChild(path);
+        linesGroup.appendChild(path);
 
         for (const [cx, cy] of [[x1, y1], [x2, y2]]) {
           const dot = document.createElementNS(ns, "circle");
           dot.setAttribute("cx", String(cx));
           dot.setAttribute("cy", String(cy));
           dot.setAttribute("r", "2.6");
-          dot.setAttribute("fill", c.color || "#2f7cf6");
+          dot.setAttribute("fill", color);
           dot.setAttribute("stroke", "#0b0d10");
           dot.setAttribute("stroke-width", "1");
-          dot.setAttribute("pointer-events", "none");
-          svg.appendChild(dot);
+          dot.setAttribute("class", "cable-dot");
+          dot.dataset.cableId = String(c.id);
+          linesGroup.appendChild(dot);
         }
 
         // Wide invisible hit-target trimmed ~11px away from both port jacks so clicking ports is never blocked
@@ -579,7 +1010,7 @@
           hit.dataset.cableHitId = String(c.id);
 
           const title = document.createElementNS(ns, "title");
-          title.textContent = `${c.label || c.cable_type}: ${c.device_a}:${c.port_a} — ${c.device_b}:${c.port_b} (click to edit or remove)`;
+          title.textContent = `${c.label || formatCableType(c.cable_type)}: ${c.device_a}:${c.port_a} — ${c.device_b}:${c.port_b} (click to edit or remove)`;
           hit.appendChild(title);
 
           hit.addEventListener("mouseenter", () => highlightCable(canvas, String(c.id), true));
@@ -590,7 +1021,7 @@
             if (patchState.active && (patchState.portA || patchState.movingCable)) return;
             openCableInspector(rackId, c.id, viewFace);
           });
-          svg.appendChild(hit);
+          hitsGroup.appendChild(hit);
         }
       });
     });
@@ -601,7 +1032,6 @@
   function drawRubberBandCable(canvas, anchorEl, evt, overrideColor) {
     const svg = canvas.querySelector("[data-cable-svg]");
     if (!svg || !anchorEl) return;
-    svg.style.display = "block";
     const sRect = svg.getBoundingClientRect();
     const localW = svg.clientWidth || sRect.width;
     const localH = svg.clientHeight || sRect.height;
@@ -632,17 +1062,52 @@
   }
 
   function highlightCable(canvas, cableId, active) {
-    const svg = canvas.querySelector("[data-cable-svg]");
-    if (!svg) return;
-    if (active) {
-      svg.classList.add("dimmed");
-      svg.querySelectorAll(".cable-path").forEach((p) => {
-        p.classList.toggle("highlighted", p.dataset.cableId === cableId);
-      });
-    } else {
-      svg.classList.remove("dimmed");
-      svg.querySelectorAll(".cable-path").forEach((p) => p.classList.remove("highlighted"));
+    if (!active) {
+      clearTraceHighlights();
+      return;
     }
+    clearTraceHighlights();
+    if (!canvas || !cableId) return;
+    const cid = String(cableId);
+    const idSet = new Set([cid]);
+    const rackId = canvas.dataset.rackId;
+    const canvases = getRackCanvases(rackId, canvas);
+
+    const renderedSolid = new Set();
+    canvases.forEach((cv) => {
+      const matched = highlightSvgCables(cv.querySelector("[data-cable-svg]"), idSet);
+      matched.forEach((m) => renderedSolid.add(m));
+    });
+
+    const cable = getCanvasCables(canvas).find((c) => String(c.id) === cid);
+    if (!cable) return;
+
+    if (!renderedSolid.has(cid)) {
+      drawGhostTraceCable(canvas, cable, 0);
+    }
+
+    const color = safeCableColor(cable.color);
+    const sideA = cable.port_a_side || "front";
+    const sideB = cable.port_b_side || "front";
+    canvases.forEach((cv) => {
+      [
+        [cable.port_a_id, sideA],
+        [cable.port_b_id, sideB],
+      ].forEach(([pid, side]) => {
+        if (!pid) return;
+        cv.querySelectorAll(`[data-port-id="${pid}"][data-port-side="${side}"]`).forEach((pEl) => {
+          pEl.classList.add("port-trace-highlight");
+          pEl.style.setProperty("--trace-color", color);
+        });
+      });
+      [cable.device_a_id, cable.device_b_id].forEach((devId) => {
+        if (!devId) return;
+        cv.querySelectorAll(`[data-device-id="${devId}"]`).forEach((devEl) => {
+          devEl.classList.add("device-trace-highlight");
+          devEl.style.setProperty("--trace-color", color);
+        });
+      });
+    });
   }
 
   const patchState = {
@@ -704,6 +1169,7 @@
     patchState.anchorLabel = "";
     patchState.canvas = null;
     clearRubberBand();
+    clearTraceHighlights();
     document.querySelectorAll(".port-selected, .port-grabbed").forEach((el) => {
       el.classList.remove("port-selected", "port-grabbed");
     });
@@ -793,6 +1259,7 @@
             if (status) {
               status.textContent = `Moving cable end from ${label} (anchored at ${existingOnPort.otherLabel}) — click a free port, or click ${label} to cancel`;
             }
+            clearTraceHighlights();
             syncPatchPortStates();
             if (lastPointerEvt && patchState.anchorEl) {
               drawRubberBandCable(patchState.canvas, patchState.anchorEl, lastPointerEvt, c.color);
@@ -808,6 +1275,7 @@
           patchState.canvas = canvas;
           portBtn.classList.add("port-selected");
           if (status) status.textContent = `${label} selected — click destination port`;
+          clearTraceHighlights();
           syncPatchPortStates();
           return;
         }
@@ -1158,6 +1626,7 @@
   }
 
   document.addEventListener("dragstart", (e) => {
+    hidePortCard();
     const devEl = e.target.closest("[data-drag-device-id]");
     if (devEl) {
       dragPayload = {
@@ -1613,6 +2082,11 @@
   });
 
   document.addEventListener("htmx:afterSwap", () => {
+    if (activeHoverPort && !document.contains(activeHoverPort)) {
+      hidePortCard();
+    } else {
+      clearTraceHighlights();
+    }
     restoreSavedZoom();
     drawRackCables(document);
     requestAnimationFrame(() => drawRackCables(document));

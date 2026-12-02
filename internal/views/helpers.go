@@ -406,8 +406,10 @@ type CableOverlayItem struct {
 	PortASide string `json:"port_a_side"`
 	PortBID   int64  `json:"port_b_id"`
 	PortBSide string `json:"port_b_side"`
+	DeviceAID int64  `json:"device_a_id"`
 	DeviceA   string `json:"device_a"`
 	PortA     string `json:"port_a"`
+	DeviceBID int64  `json:"device_b_id"`
 	DeviceB   string `json:"device_b"`
 	PortB     string `json:"port_b"`
 	CableType string `json:"cable_type"`
@@ -433,8 +435,10 @@ func CablesJSON(cables []store.Cable) string {
 			PortASide: sideA,
 			PortBID:   c.PortBID,
 			PortBSide: sideB,
+			DeviceAID: c.DeviceAID,
 			DeviceA:   c.DeviceAName,
 			PortA:     c.PortAName,
+			DeviceBID: c.DeviceBID,
 			DeviceB:   c.DeviceBName,
 			PortB:     c.PortBName,
 			CableType: c.CableType,
