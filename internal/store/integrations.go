@@ -84,7 +84,7 @@ func (s *Store) CreateIntegration(ctx context.Context, it Integration) (Integrat
 		return Integration{}, errors.New("integration name is required")
 	}
 	switch it.Kind {
-	case "unifi", "proxmox", "truenas", "demo":
+	case "unifi", "proxmox", "truenas", "prometheus", "snmp", "demo":
 	default:
 		return Integration{}, fmt.Errorf("unsupported integration kind %q", it.Kind)
 	}
@@ -128,7 +128,12 @@ func (s *Store) UpdateIntegration(ctx context.Context, it Integration) error {
 	}
 	localUser := strings.TrimSpace(it.LocalUsername)
 	localPass := strings.TrimSpace(it.LocalPassword)
-	if localUser == "" {
+	if existing.Kind == "snmp" {
+		// SNMPv3 stores the privacy passphrase in LocalPassword without LocalUsername.
+		if localPass == "" {
+			localPass = existing.LocalPassword
+		}
+	} else if localUser == "" {
 		localPass = ""
 	} else if localPass == "" {
 		localPass = existing.LocalPassword

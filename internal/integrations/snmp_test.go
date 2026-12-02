@@ -1,0 +1,399 @@
+package integrations
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"encoding/binary"
+	"math"
+	"net"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/grunclepug/backplane/internal/store"
+)
+
+func TestSNMPv3CryptoAndKeyLocalization(t *testing.T) {
+	engineID := []byte{0x80, 0x00, 0x1f, 0x88, 0x80, 0xaa, 0xbb, 0xcc, 0xdd}
+
+	for _, auth := range []snmpAuthProto{snmpAuthMD5, snmpAuthSHA1, snmpAuthSHA224, snmpAuthSHA256, snmpAuthSHA384, snmpAuthSHA512} {
+		kul, err := localizeSNMPKey(auth, "maplesyrup123", engineID)
+		if err != nil || len(kul) == 0 {
+			t.Fatalf("localize %s failed: %v", auth, err)
+		}
+		mac, err := computeSNMPHMAC(auth, kul, []byte("snmpv3 test payload"))
+		if err != nil || len(mac) != authMACLen(auth) {
+			t.Fatalf("hmac %s failed: len=%d want=%d err=%v", auth, len(mac), authMACLen(auth), err)
+		}
+	}
+
+	plaintext := []byte("ScopedPDU BER bytes that exceed one AES block cleanly for CFB-128 round-trip testing!")
+	for _, priv := range []snmpPrivProto{snmpPrivAES128, snmpPrivAES192, snmpPrivAES256, snmpPrivDES} {
+		kul, err := localizeSNMPKey(snmpAuthSHA256, "priv-passphrase-99", engineID)
+		if err != nil {
+			t.Fatalf("localize priv: %v", err)
+		}
+		key := extendSNMPPrivKey(snmpAuthSHA256, kul, privKeyLen(priv))
+		ct, params, err := encryptSNMPPriv(priv, key, 7, 12345, 0x0102030405060708, plaintext)
+		if err != nil {
+			t.Fatalf("encrypt %s: %v", priv, err)
+		}
+		if bytes.Equal(ct, plaintext) {
+			t.Fatalf("%s ciphertext matched plaintext", priv)
+		}
+		pt, err := decryptSNMPPriv(priv, key, 7, 12345, params, ct)
+		if err != nil {
+			t.Fatalf("decrypt %s: %v", priv, err)
+		}
+		if !bytes.HasPrefix(pt, plaintext) {
+			t.Fatalf("%s decrypted mismatch: got %q", priv, string(pt))
+		}
+	}
+}
+
+type mockSNMPEntry struct {
+	oid string
+	tlv []byte
+}
+
+func startMockSNMPAgent(t *testing.T, community, v3User string, authProto snmpAuthProto, authPass string, privProto snmpPrivProto, privPass string, entries []mockSNMPEntry) (string, func()) {
+	t.Helper()
+	slices.SortFunc(entries, func(a, b mockSNMPEntry) int { return compareOID(a.oid, b.oid) })
+
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock snmp udp: %v", err)
+	}
+
+	engineID := []byte{0x80, 0x00, 0x1f, 0x88, 0x04, 0x62, 0x70, 0x31}
+	const boots int64 = 3
+	const engTime int64 = 420
+
+	authKul, _ := localizeSNMPKey(authProto, authPass, engineID)
+	privRaw, _ := localizeSNMPKey(authProto, privPass, engineID)
+	privKul := extendSNMPPrivKey(authProto, privRaw, privKeyLen(privProto))
+
+	lookupGet := func(oid string) []byte {
+		for _, e := range entries {
+			if e.oid == oid {
+				return e.tlv
+			}
+		}
+		return wrapBERTLV(berTagNoSuchObject, nil)
+	}
+	lookupNext := func(oid string, maxRep int) []struct {
+		oid string
+		tlv []byte
+	} {
+		var out []struct {
+			oid string
+			tlv []byte
+		}
+		for _, e := range entries {
+			if compareOID(e.oid, oid) > 0 {
+				out = append(out, struct {
+					oid string
+					tlv []byte
+				}{e.oid, e.tlv})
+				if len(out) >= maxRep {
+					break
+				}
+			}
+		}
+		if len(out) == 0 {
+			out = append(out, struct {
+				oid string
+				tlv []byte
+			}{oid, wrapBERTLV(berTagEndOfMibView, nil)})
+		}
+		return out
+	}
+
+	encodeRespPDU := func(tag byte, reqID int32, items []struct {
+		oid string
+		tlv []byte
+	}) []byte {
+		var vbBuf bytes.Buffer
+		for _, it := range items {
+			var row bytes.Buffer
+			row.Write(encodeBEROID(it.oid))
+			row.Write(it.tlv)
+			vbBuf.Write(wrapBERTLV(berTagSequence, row.Bytes()))
+		}
+		var body bytes.Buffer
+		body.Write(encodeBERInt(int64(reqID)))
+		body.Write(encodeBERInt(0))
+		body.Write(encodeBERInt(0))
+		body.Write(wrapBERTLV(berTagSequence, vbBuf.Bytes()))
+		return wrapBERTLV(tag, body.Bytes())
+	}
+
+	handlePDU := func(pdu decodedPDU) []byte {
+		var out []struct {
+			oid string
+			tlv []byte
+		}
+		switch pdu.tag {
+		case berTagGetRequest:
+			for _, vb := range pdu.varbinds {
+				out = append(out, struct {
+					oid string
+					tlv []byte
+				}{vb.OID, lookupGet(vb.OID)})
+			}
+		case berTagGetNextRequest:
+			for _, vb := range pdu.varbinds {
+				out = append(out, lookupNext(vb.OID, 1)...)
+			}
+		case berTagGetBulkRequest:
+			maxRep := max(1, int(pdu.errIndex))
+			for _, vb := range pdu.varbinds {
+				out = append(out, lookupNext(vb.OID, maxRep)...)
+			}
+		}
+		return encodeRespPDU(berTagGetResponse, pdu.requestID, out)
+	}
+
+	var salt uint64 = 100
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 65535)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			pkt := append([]byte(nil), buf[:n]...)
+			outer, err := readBERTLV(pkt, 0)
+			if err != nil || outer.tag != berTagSequence {
+				continue
+			}
+			verTLV, err := readBERTLV(outer.val, 0)
+			if err != nil {
+				continue
+			}
+			ver := decodeBERInt(verTLV.val)
+			if ver == snmpVer2c {
+				comm, pdu, err := decodeSNMPv2cMessage(pkt)
+				if err != nil || comm != community {
+					continue
+				}
+				respPDU := handlePDU(pdu)
+				var b bytes.Buffer
+				b.Write(encodeBERInt(snmpVer2c))
+				b.Write(encodeBEROctetString([]byte(community)))
+				b.Write(respPDU)
+				_, _ = pc.WriteTo(wrapBERTLV(berTagSequence, b.Bytes()), addr)
+				continue
+			}
+			if ver == snmpVer3 {
+				// Parse msgID + flags + USM to check discovery vs authenticated request.
+				hdrTLV, _ := readBERTLV(outer.val, verTLV.nextOff)
+				msgIDTLV, _ := readBERTLV(hdrTLV.val, 0)
+				msgID := int32(decodeBERInt(msgIDTLV.val))
+				f2, _ := readBERTLV(hdrTLV.val, msgIDTLV.nextOff)
+				flagsTLV, _ := readBERTLV(hdrTLV.val, f2.nextOff)
+				flags := flagsTLV.val[0]
+				secOct, _ := readBERTLV(outer.val, hdrTLV.nextOff)
+				usmSeq, _ := readBERTLV(secOct.val, 0)
+				engTLV, _ := readBERTLV(usmSeq.val, 0)
+				bTLV, _ := readBERTLV(usmSeq.val, engTLV.nextOff)
+				tTLV, _ := readBERTLV(usmSeq.val, bTLV.nextOff)
+				uTLV, _ := readBERTLV(usmSeq.val, tTLV.nextOff)
+				aTLV, _ := readBERTLV(usmSeq.val, uTLV.nextOff)
+
+				// Discovery probe (empty engineID) -> reply with Report PDU containing engineID/boots/time.
+				if len(engTLV.val) == 0 {
+					repPDU := encodeRespPDU(berTagReport, 0, []struct {
+						oid string
+						tlv []byte
+					}{{snmpUSMUnknownEngineIDOID, wrapBERTLV(berTagCounter32, []byte{1})}})
+					scoped := encodeScopedPDU(engineID, "", repPDU)
+					usm := encodeUSMParams(engineID, boots, engTime, "", nil, nil)
+					resp := encodeSNMPv3Message(msgID, 0x00, usm, scoped, false)
+					_, _ = pc.WriteTo(resp, addr)
+					continue
+				}
+
+				// Verify username + HMAC on authPriv request.
+				if string(uTLV.val) != v3User || flags&0x03 != 0x03 {
+					continue
+				}
+				absAuth := outer.valStart + secOct.valStart + usmSeq.valStart + aTLV.valStart
+				pktCopy := append([]byte(nil), pkt[:outer.nextOff]...)
+				clear(pktCopy[absAuth : absAuth+len(aTLV.val)])
+				wantMAC, _ := computeSNMPHMAC(authProto, authKul, pktCopy)
+				if !hmac.Equal(aTLV.val, wantMAC) {
+					continue
+				}
+
+				parsed, err := decodeSNMPv3Message(pkt, authKul, authProto, privKul, privProto)
+				if err != nil {
+					continue
+				}
+				respPDU := handlePDU(parsed.pdu)
+				scoped := encodeScopedPDU(engineID, "", respPDU)
+				salt++
+				encData, privParams, err := encryptSNMPPriv(privProto, privKul, uint32(boots), uint32(engTime), salt, scoped)
+				if err != nil {
+					continue
+				}
+				macLen := authMACLen(authProto)
+				usm := encodeUSMParams(engineID, boots, engTime, v3User, make([]byte, macLen), privParams)
+				resp := encodeSNMPv3Message(msgID, 0x03, usm, encData, true)
+				respMAC, _ := computeSNMPHMAC(authProto, authKul, resp)
+				usmIdx := bytes.Index(resp, usm)
+				authOff, _ := findUSMAuthParamOffset(usm)
+				copy(resp[usmIdx+authOff:usmIdx+authOff+macLen], respMAC)
+				_, _ = pc.WriteTo(resp, addr)
+			}
+		}
+	}()
+
+	return pc.LocalAddr().String(), func() {
+		_ = pc.Close()
+		<-done
+	}
+}
+
+func berUintTLV(tag byte, v uint64) []byte {
+	var tmp [8]byte
+	binary.BigEndian.PutUint64(tmp[:], v)
+	i := 0
+	for i < 7 && tmp[i] == 0 {
+		i++
+	}
+	raw := tmp[i:]
+	if raw[0]&0x80 != 0 {
+		raw = append([]byte{0x00}, raw...)
+	}
+	return wrapBERTLV(tag, raw)
+}
+
+func TestSNMPv2cAndSNMPv3AuthPrivPoll(t *testing.T) {
+	entries := []mockSNMPEntry{
+		{oidSysDescr, encodeBEROctetString([]byte("MikroTik RouterOS 7.18 CRS309-1G-8S+IN Switch"))},
+		{oidSysObjectID, encodeBEROID("1.3.6.1.4.1.14988.1")},
+		{oidSysUpTime, berUintTLV(berTagTimeTicks, 360000)}, // 3600s
+		{oidSysName, encodeBEROctetString([]byte("core-agg-sw"))},
+		{oidEntPhysModelName + ".1", encodeBEROctetString([]byte("CRS309-1G-8S+IN"))},
+		{oidEntPhysSoftwareRev + ".1", encodeBEROctetString([]byte("7.18"))},
+		{oidHRProcessorLoad + ".1", encodeBERInt(22)},
+		{oidHRProcessorLoad + ".2", encodeBERInt(18)},
+		{oidHRStorageType + ".1", encodeBEROID(oidHRStorageRAMType)},
+		{oidHRStorageDescr + ".1", encodeBEROctetString([]byte("Main Memory"))},
+		{oidHRStorageAllocUnits + ".1", encodeBERInt(1024)},
+		{oidHRStorageSize + ".1", encodeBERInt(1000)},
+		{oidHRStorageUsed + ".1", encodeBERInt(400)},
+		{oidHRStorageType + ".2", encodeBEROID(oidHRStorageFixedDisk)},
+		{oidHRStorageDescr + ".2", encodeBEROctetString([]byte("/"))},
+		{oidHRStorageAllocUnits + ".2", encodeBERInt(4096)},
+		{oidHRStorageSize + ".2", encodeBERInt(10000)},
+		{oidHRStorageUsed + ".2", encodeBERInt(3000)},
+		{oidMikroTikCPUTemp, encodeBERInt(465)}, // 46.5 C
+		// Interface 1: loopback (filtered out)
+		{oidIFDescr + ".1", encodeBEROctetString([]byte("lo"))},
+		{oidIFType + ".1", encodeBERInt(24)},
+		// Interface 2: SFP+ 10G port (UP, PoE active, LLDP neighbor)
+		{oidIFDescr + ".2", encodeBEROctetString([]byte("sfp-sfpplus1"))},
+		{oidIFName + ".2", encodeBEROctetString([]byte("sfp-sfpplus1"))},
+		{oidIFAlias + ".2", encodeBEROctetString([]byte("Uplink to UDM"))},
+		{oidIFType + ".2", encodeBERInt(6)},
+		{oidIFHighSpeed + ".2", berUintTLV(berTagGauge32, 10000)},
+		{oidIFPhysAddress + ".2", encodeBEROctetString([]byte{0x02, 0x00, 0x5e, 0x11, 0x22, 0x33})},
+		{oidIFAdminStatus + ".2", encodeBERInt(1)},
+		{oidIFOperStatus + ".2", encodeBERInt(1)},
+		{oidIFHCInOctets + ".2", berUintTLV(berTagCounter64, 5000000)},
+		{oidIFHCOutOctets + ".2", berUintTLV(berTagCounter64, 2500000)},
+		// PoE + LLDP on port 1
+		{oidPethPsePortAdminEnable + ".1.1", encodeBERInt(1)},
+		{oidPethPsePortDetectStatus + ".1.1", encodeBERInt(3)},
+		{oidPethMainPseConsumption + ".1", berUintTLV(berTagGauge32, 42)},
+		{oidLLDPRemSysName + ".0.1.1", encodeBEROctetString([]byte("gw-core-01"))},
+		{oidLLDPRemPortID + ".0.1.1", encodeBEROctetString([]byte("Port 10"))},
+		{oidLLDPRemChassisID + ".0.1.1", encodeBEROctetString([]byte{0x02, 0x00, 0x5e, 0x00, 0x00, 0x01})},
+	}
+
+	addr, stop := startMockSNMPAgent(t, "lab-comm", "snmpadmin", snmpAuthSHA256, "AuthSecret!123", snmpPrivAES128, "PrivSecret!456", entries)
+	defer stop()
+
+	p := newSNMPProvider()
+	verifySnap := func(label string, snap store.SnapshotPayload) {
+		t.Helper()
+		if len(snap.Devices) != 1 {
+			t.Fatalf("%s: expected 1 device, got %d", label, len(snap.Devices))
+		}
+		d := snap.Devices[0]
+		if d.Name != "core-agg-sw" || d.Model != "CRS309-1G-8S+IN" || d.Firmware != "7.18" || d.Kind != "snmp_switch" {
+			t.Fatalf("%s: unexpected device: %+v", label, d)
+		}
+		if d.UptimeSec != 3600 || math.Abs(d.CPUPct-20.0) > 0.2 || math.Abs(d.MemPct-40.0) > 0.2 || math.Abs(d.TempC-46.5) > 0.1 {
+			t.Fatalf("%s: unexpected metrics: uptime=%d cpu=%.1f mem=%.1f temp=%.1f", label, d.UptimeSec, d.CPUPct, d.MemPct, d.TempC)
+		}
+		if !d.PoEWattsKnown || d.PoETotalW != 42 || d.MAC != "02:00:5e:11:22:33" {
+			t.Fatalf("%s: unexpected PoE/MAC: poe=%.1f (%v) mac=%q", label, d.PoETotalW, d.PoEWattsKnown, d.MAC)
+		}
+		if len(snap.Ports) != 1 || snap.Ports[0].Connector != "SFP+" || snap.Ports[0].SpeedMbps != 10000 || !snap.Ports[0].PoEActive || snap.Ports[0].LLDPNeighborName != "gw-core-01" {
+			t.Fatalf("%s: unexpected ports: %+v", label, snap.Ports)
+		}
+		if len(snap.Links) != 1 || snap.Links[0].DeviceBExtID != "gw-core-01" || snap.Links[0].PortBIdx != 10 {
+			t.Fatalf("%s: unexpected LLDP links: %+v", label, snap.Links)
+		}
+		if len(snap.Pools) != 1 || snap.Pools[0].PoolName != "/" {
+			t.Fatalf("%s: unexpected disk pools: %+v", label, snap.Pools)
+		}
+	}
+
+	// 1. SNMPv2c poll.
+	snapV2, err := p.Poll(context.Background(), nil, store.Integration{
+		ID:      51,
+		SiteID:  1,
+		Kind:    "snmp",
+		BaseURL: addr,
+		SiteRef: "v2c",
+		APIKey:  "lab-comm",
+	}, nil)
+	if err != nil {
+		t.Fatalf("SNMPv2c poll failed: %v", err)
+	}
+	verifySnap("v2c", snapV2)
+
+	// 2. SNMPv3 authPriv (SHA-256 + AES-128) poll.
+	snapV3, err := p.Poll(context.Background(), nil, store.Integration{
+		ID:            52,
+		SiteID:        1,
+		Kind:          "snmp",
+		BaseURL:       addr,
+		SiteRef:       FormatSNMPProfile("v3", "sha256", "aes128"),
+		Username:      "snmpadmin",
+		APIKey:        "AuthSecret!123",
+		LocalPassword: "PrivSecret!456",
+	}, nil)
+	if err != nil {
+		t.Fatalf("SNMPv3 authPriv poll failed: %v", err)
+	}
+	verifySnap("v3-authPriv", snapV3)
+
+	// 3. Wrong SNMPv3 auth passphrase must fail cleanly (never succeed silently).
+	badCtx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	_, err = p.Poll(badCtx, nil, store.Integration{
+		ID:            53,
+		SiteID:        1,
+		Kind:          "snmp",
+		BaseURL:       addr,
+		SiteRef:       "v3:sha256:aes128",
+		Username:      "snmpadmin",
+		APIKey:        "WrongPassword",
+		LocalPassword: "PrivSecret!456",
+	}, nil)
+	if err == nil {
+		t.Fatal("expected SNMPv3 poll with wrong auth passphrase to fail")
+	}
+	if !strings.Contains(err.Error(), "snmp") && !strings.Contains(err.Error(), "deadline") && !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("unexpected error for wrong SNMPv3 password: %v", err)
+	}
+}

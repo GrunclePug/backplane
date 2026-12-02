@@ -59,10 +59,12 @@ func NewManager(st *store.Store, live *LiveStore, broker *events.Broker, logger 
 		logger:   logger,
 		interval: defaultInterval,
 		providers: map[string]Provider{
-			"unifi":   &UniFiProvider{},
-			"proxmox": &ProxmoxProvider{},
-			"truenas": &TrueNASProvider{},
-			"demo":    NewDemoProvider(),
+			"unifi":      &UniFiProvider{},
+			"proxmox":    &ProxmoxProvider{},
+			"truenas":    &TrueNASProvider{},
+			"prometheus": newPrometheusProvider(),
+			"snmp":       newSNMPProvider(),
+			"demo":       NewDemoProvider(),
 		},
 		workers: make(map[int64]*integrationWorker),
 	}

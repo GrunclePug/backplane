@@ -702,4 +702,33 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	if swAfter.UPosition != gwDev.UPosition || gwAfter.UPosition != swDev.UPosition {
 		t.Fatalf("expected sw/gw positions swapped, before=(%d,%d) after=(%d,%d)", swDev.UPosition, gwDev.UPosition, swAfter.UPosition, gwAfter.UPosition)
 	}
+
+	// 9. Prometheus /metrics integration connects, scrapes, discovers host, and mounts cleanly via HTTP.
+	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("node_uname_info{nodename=\"linux-node\",sysname=\"Linux\",release=\"6.12\",machine=\"x86_64\"} 1\nnode_memory_MemTotal_bytes 1000\nnode_memory_MemAvailable_bytes 400\n"))
+	}))
+	defer promSrv.Close()
+	sites, _ := st.ListSites(ctx)
+	promForm := url.Values{
+		"site_id":           {strconv.FormatInt(sites[0].ID, 10)},
+		"kind":              {"prometheus"},
+		"name":              {"Linux Exporter"},
+		"base_url":          {promSrv.URL},
+		"poll_interval_sec": {"15"},
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/integrations", strings.NewReader(promForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Connected+and+synced") {
+		t.Fatalf("expected prometheus integration connected & synced, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/integrations", nil)
+	req.AddCookie(sessionCookie)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "linux-node") {
+		t.Fatalf("expected discovered prometheus host linux-node on /integrations")
+	}
 }

@@ -192,6 +192,30 @@ func MountedBindingKey(integrationID int64, externalID string) string {
 	return fmt.Sprintf("%d|%s", integrationID, externalID)
 }
 
+// SNMPProfileFields extracts version, auth protocol, and privacy protocol from an integration SiteRef for UI forms.
+func SNMPProfileFields(siteRef, username string) (version, authProto, privProto string) {
+	raw := strings.TrimSpace(siteRef)
+	if raw == "" {
+		if strings.TrimSpace(username) != "" {
+			return "v3", "sha256", "aes128"
+		}
+		return "v2c", "none", "none"
+	}
+	parts := strings.Split(strings.ToLower(raw), ":")
+	if parts[0] != "v3" && parts[0] != "3" {
+		return "v2c", "none", "none"
+	}
+	auth := "sha256"
+	priv := "aes128"
+	if len(parts) >= 2 && parts[1] != "" {
+		auth = parts[1]
+	}
+	if len(parts) >= 3 && parts[2] != "" {
+		priv = parts[2]
+	}
+	return "v3", auth, priv
+}
+
 // ClientRowView pairs a live network client with optional mounted rack-port deep-link info.
 type ClientRowView struct {
 	Client          store.LiveClient

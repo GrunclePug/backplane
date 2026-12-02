@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/grunclepug/backplane/internal/integrations"
 	"github.com/grunclepug/backplane/internal/store"
 	"github.com/grunclepug/backplane/internal/views"
 )
@@ -74,16 +75,28 @@ func (s *Server) handleCreateIntegration(w http.ResponseWriter, r *http.Request)
 	siteID, _ := strconv.ParseInt(r.FormValue("site_id"), 10, 64)
 	pollSec, _ := strconv.Atoi(r.FormValue("poll_interval_sec"))
 
+	kind := r.FormValue("kind")
+	siteRef := strings.TrimSpace(r.FormValue("site_ref"))
+	localPass := r.FormValue("local_password")
+	if kind == "snmp" {
+		if snmpVer := strings.TrimSpace(r.FormValue("snmp_version")); snmpVer != "" && siteRef == "" {
+			siteRef = integrations.FormatSNMPProfile(snmpVer, r.FormValue("snmp_auth_proto"), r.FormValue("snmp_priv_proto"))
+		}
+		if privPass := strings.TrimSpace(r.FormValue("snmp_priv_password")); privPass != "" {
+			localPass = privPass
+		}
+	}
+
 	it, err := s.store.CreateIntegration(r.Context(), store.Integration{
 		SiteID:          siteID,
 		Name:            r.FormValue("name"),
-		Kind:            r.FormValue("kind"),
+		Kind:            kind,
 		BaseURL:         r.FormValue("base_url"),
-		SiteRef:         r.FormValue("site_ref"),
+		SiteRef:         siteRef,
 		Username:        r.FormValue("username"),
 		APIKey:          r.FormValue("api_key"),
 		LocalUsername:   r.FormValue("local_username"),
-		LocalPassword:   r.FormValue("local_password"),
+		LocalPassword:   localPass,
 		InsecureTLS:     r.FormValue("insecure_tls") == "1",
 		Enabled:         true,
 		PollIntervalSec: pollSec,
@@ -127,17 +140,28 @@ func (s *Server) handleUpdateIntegration(w http.ResponseWriter, r *http.Request)
 		pollSec = existing.PollIntervalSec
 	}
 
+	siteRef := strings.TrimSpace(r.FormValue("site_ref"))
+	localPass := r.FormValue("local_password")
+	if existing.Kind == "snmp" {
+		if snmpVer := strings.TrimSpace(r.FormValue("snmp_version")); snmpVer != "" {
+			siteRef = integrations.FormatSNMPProfile(snmpVer, r.FormValue("snmp_auth_proto"), r.FormValue("snmp_priv_proto"))
+		}
+		if privPass := strings.TrimSpace(r.FormValue("snmp_priv_password")); privPass != "" {
+			localPass = privPass
+		}
+	}
+
 	err = s.store.UpdateIntegration(r.Context(), store.Integration{
 		ID:              id,
 		SiteID:          siteID,
 		Name:            r.FormValue("name"),
 		Kind:            existing.Kind,
 		BaseURL:         r.FormValue("base_url"),
-		SiteRef:         r.FormValue("site_ref"),
+		SiteRef:         siteRef,
 		Username:        r.FormValue("username"),
 		APIKey:          r.FormValue("api_key"),
 		LocalUsername:   r.FormValue("local_username"),
-		LocalPassword:   r.FormValue("local_password"),
+		LocalPassword:   localPass,
 		InsecureTLS:     r.FormValue("insecure_tls") == "1",
 		Enabled:         r.FormValue("enabled") == "1",
 		PollIntervalSec: pollSec,
@@ -416,6 +440,14 @@ func inferMountedDeviceDefaults(ld store.LiveDevice) (uHeight int, category, fac
 		return 2, "server", "server_dark", "Proxmox"
 	case "truenas_host":
 		return 4, "nas", "server_dark", "TrueNAS"
+	case "prometheus_host", "snmp_host":
+		return 1, "server", "server_dark", "Linux"
+	case "snmp_switch":
+		return 1, "switch", "server_dark", "SNMP"
+	case "snmp_router":
+		return 1, "gateway", "server_dark", "SNMP"
+	case "snmp_ups":
+		return 2, "ups", "pdu", "SNMP"
 	default:
 		modelUpper := strings.ToUpper(ld.Model)
 		switch {

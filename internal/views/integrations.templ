@@ -12,7 +12,7 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
 			<div>
 				<h1 class="text-xl font-semibold tracking-tight text-ink">Integrations</h1>
-				<p class="text-sm text-mute mt-1">Connect UniFi Network, Proxmox VE, and TrueNAS (25.10+ WebSocket JSON-RPC) to drive live rack LEDs, inventory discovery, and actions.</p>
+				<p class="text-sm text-mute mt-1">Connect UniFi Network, Proxmox VE, TrueNAS, Prometheus (/metrics), and SNMP (v2c/v3) to drive live rack LEDs, inventory discovery, and actions.</p>
 			</div>
 			<form method="POST" action="/integrations/sync-all">
 				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
@@ -143,6 +143,44 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 												</div>
 											</div>
 										}
+										if it.Kind == "snmp" {
+											{{ snmpVer, snmpAuth, snmpPriv := SNMPProfileFields(it.SiteRef, it.Username) }}
+											<div class="grid grid-cols-3 gap-2 border-t border-line pt-2">
+												<div>
+													<label class="block text-[10px] text-mute mb-0.5">SNMP version</label>
+													<select name="snmp_version" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
+														<option value="v2c" selected?={ snmpVer == "v2c" }>SNMPv2c</option>
+														<option value="v3" selected?={ snmpVer == "v3" }>SNMPv3 (USM)</option>
+													</select>
+												</div>
+												<div>
+													<label class="block text-[10px] text-mute mb-0.5">v3 Auth protocol</label>
+													<select name="snmp_auth_proto" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
+														<option value="none" selected?={ snmpAuth == "none" }>None</option>
+														<option value="sha256" selected?={ snmpAuth == "sha256" }>SHA-256</option>
+														<option value="sha512" selected?={ snmpAuth == "sha512" }>SHA-512</option>
+														<option value="sha384" selected?={ snmpAuth == "sha384" }>SHA-384</option>
+														<option value="sha224" selected?={ snmpAuth == "sha224" }>SHA-224</option>
+														<option value="sha1" selected?={ snmpAuth == "sha1" }>SHA-1</option>
+														<option value="md5" selected?={ snmpAuth == "md5" }>MD5</option>
+													</select>
+												</div>
+												<div>
+													<label class="block text-[10px] text-mute mb-0.5">v3 Priv protocol</label>
+													<select name="snmp_priv_proto" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
+														<option value="none" selected?={ snmpPriv == "none" }>None</option>
+														<option value="aes128" selected?={ snmpPriv == "aes128" }>AES-128</option>
+														<option value="aes256" selected?={ snmpPriv == "aes256" }>AES-256</option>
+														<option value="aes192" selected?={ snmpPriv == "aes192" }>AES-192</option>
+														<option value="des" selected?={ snmpPriv == "des" }>DES</option>
+													</select>
+												</div>
+											</div>
+											<div>
+												<label class="block text-[10px] text-mute mb-0.5">SNMPv3 Privacy passphrase (blank keeps stored)</label>
+												<input type="password" name="snmp_priv_password" placeholder="Leave blank to keep stored" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+											</div>
+										}
 										<div class="flex flex-wrap items-center justify-between gap-3 pt-1">
 											<div class="flex items-center gap-4">
 												<label class="flex items-center gap-1.5 text-mute cursor-pointer">
@@ -181,21 +219,23 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 								<option value="unifi">UniFi Network (v1 API)</option>
 								<option value="proxmox">Proxmox VE (Cluster API)</option>
 								<option value="truenas">TrueNAS (25.10+ WSS JSON-RPC)</option>
+								<option value="prometheus">Prometheus / node_exporter (/metrics)</option>
+								<option value="snmp">SNMP (v2c / v3)</option>
 								<option value="demo">Built-in simulator</option>
 							</select>
 						</div>
 					</div>
 					<div>
 						<label class="block text-[11px] text-mute mb-1">Display name</label>
-						<input type="text" name="name" required placeholder="Homelab UniFi gateway" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
+						<input type="text" name="name" required placeholder="Homelab switch / Linux host" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
 					</div>
 					<div>
-						<label class="block text-[11px] text-mute mb-1">Base URL (TrueNAS requires https:// or wss://)</label>
+						<label class="block text-[11px] text-mute mb-1">Base URL or SNMP host (e.g. https://... or host:9100 or host:161)</label>
 						<input type="text" name="base_url" placeholder="https://gateway.example.local" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 					</div>
 					<div class="grid grid-cols-2 gap-2">
 						<div>
-							<label class="block text-[11px] text-mute mb-1">Site or node filter</label>
+							<label class="block text-[11px] text-mute mb-1">Site, node, or host override</label>
 							<input type="text" name="site_ref" placeholder="Auto-discover" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 						</div>
 						<div>
@@ -204,13 +244,51 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 						</div>
 					</div>
 					<div>
-						<label class="block text-[11px] text-mute mb-1">Username / Token ID (Proxmox or TrueNAS)</label>
-						<input type="text" name="username" placeholder="root@pam!backplane (or TrueNAS username)" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+						<label class="block text-[11px] text-mute mb-1">Username / Token ID / SNMPv3 user (optional)</label>
+						<input type="text" name="username" placeholder="root@pam!backplane, TrueNAS user, or SNMPv3 user" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 					</div>
 					<div>
-						<label class="block text-[11px] text-mute mb-1">API key or secret</label>
-						<input type="password" name="api_key" placeholder="X-API-Key / token secret" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
+						<label class="block text-[11px] text-mute mb-1">API key, SNMPv2c community, or SNMPv3 auth passphrase</label>
+						<input type="password" name="api_key" placeholder="X-API-Key, token secret, community, or auth pass" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
 					</div>
+					<details class="rounded border border-line bg-well/40 px-2.5 py-2">
+						<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">SNMP v2c / v3 options (version, auth &amp; privacy)</summary>
+						<div class="space-y-2 mt-2">
+							<div class="grid grid-cols-3 gap-2">
+								<div>
+									<label class="block text-[10px] text-mute mb-0.5">Version</label>
+									<select name="snmp_version" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
+										<option value="v2c">SNMPv2c</option>
+										<option value="v3">SNMPv3 (USM)</option>
+									</select>
+								</div>
+								<div>
+									<label class="block text-[10px] text-mute mb-0.5">v3 Auth</label>
+									<select name="snmp_auth_proto" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
+										<option value="sha256">SHA-256</option>
+										<option value="sha512">SHA-512</option>
+										<option value="sha384">SHA-384</option>
+										<option value="sha224">SHA-224</option>
+										<option value="sha1">SHA-1</option>
+										<option value="md5">MD5</option>
+										<option value="none">None</option>
+									</select>
+								</div>
+								<div>
+									<label class="block text-[10px] text-mute mb-0.5">v3 Priv</label>
+									<select name="snmp_priv_proto" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
+										<option value="aes128">AES-128</option>
+										<option value="aes256">AES-256</option>
+										<option value="aes192">AES-192</option>
+										<option value="des">DES</option>
+										<option value="none">None</option>
+									</select>
+								</div>
+							</div>
+							<input type="password" name="snmp_priv_password" placeholder="SNMPv3 privacy passphrase (authPriv only)" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
+							<p class="text-[10px] text-faint">v2c uses API key above as community (default &ldquo;public&rdquo;). v3 uses Username + API key (auth pass) + Privacy pass here.</p>
+						</div>
+					</details>
 					<details class="rounded border border-line bg-well/40 px-2.5 py-2">
 						<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Optional UniFi local enrichment (PoE W, SFP DOM, LLDP, smart outlets, port/PoE toggles &amp; live WS push)</summary>
 						<div class="grid grid-cols-2 gap-2 mt-2">
