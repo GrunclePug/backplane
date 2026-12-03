@@ -79,6 +79,12 @@ templ AppShell(meta PageMeta) {
 							<line x1="8" y1="18" x2="8.01" y2="18"></line>
 						</svg>
 					</a>
+					<a href="/fleet" class={ railItemClass(meta.Active, "fleet") } aria-current={ ariaCurrentPage(meta.Active, "fleet") } data-tooltip="Fleet (arcus)" aria-label="Fleet">
+						<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<polyline points="4 17 10 11 4 5"></polyline>
+							<line x1="12" y1="19" x2="20" y2="19"></line>
+						</svg>
+					</a>
 					<a href="/dashboards" class={ railItemClass(meta.Active, "dashboards") } aria-current={ ariaCurrentPage(meta.Active, "dashboards") } data-tooltip="Dashboards" aria-label="Dashboards">
 						<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 							<rect x="3" y="3" width="8" height="8" rx="1.5"></rect>
@@ -163,6 +169,7 @@ templ AppShell(meta PageMeta) {
 				</a>
 				<nav class="flex items-center gap-0.5 overflow-x-auto" aria-label="Mobile navigation">
 					<a href="/racks" class={ mobileNavClass(meta.Active, "racks") }>Racks</a>
+					<a href="/fleet" class={ mobileNavClass(meta.Active, "fleet") }>Fleet</a>
 					<a href="/dashboards" class={ mobileNavClass(meta.Active, "dashboards") }>Dashboards</a>
 					<a href="/clients" class={ mobileNavClass(meta.Active, "clients") }>Clients</a>
 					<a href="/ipam" class={ mobileNavClass(meta.Active, "ipam") }>Networks</a>
@@ -193,6 +200,13 @@ templ AppShell(meta PageMeta) {
 									<span id="sse-status-dot" class="h-2 w-2 rounded-full bg-warn"></span>
 									<span id="sse-status-label" class="font-mono text-[11px]">Connecting</span>
 								</div>
+								<span class="h-3.5 w-px bg-line"></span>
+							}
+							if meta.IsElevated() {
+								<a href="/account#elevate" class="inline-flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] text-amber-200 hover:border-amber-400">
+									<span class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+									Unlocked · { meta.ElevatedRemaining() }
+								</a>
 								<span class="h-3.5 w-px bg-line"></span>
 							}
 							<a href="/account" class="font-mono text-xs text-mute hover:text-ink transition-colors">{ meta.Username }</a>
@@ -241,7 +255,7 @@ templ AppShell(meta PageMeta) {
 						<button type="button" data-confirm-cancel class="text-mute hover:text-ink text-sm px-1 cursor-pointer" aria-label="Close">×</button>
 					</div>
 					<div class="px-4 py-4">
-						<p id="bp-confirm-message" class="text-sm text-ink/90 leading-relaxed"></p>
+						<p id="bp-confirm-message" class="text-sm text-ink/90 leading-relaxed whitespace-pre-line"></p>
 					</div>
 					<div class="border-t border-line bg-well/60 px-4 py-2.5 flex items-center justify-end gap-2">
 						<button type="button" id="bp-confirm-cancel-btn" data-confirm-cancel class="rounded-md border border-line bg-raised px-3 py-1.5 text-xs font-medium text-mute hover:text-ink cursor-pointer">

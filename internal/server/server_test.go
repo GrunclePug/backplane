@@ -430,6 +430,38 @@ func TestBackupEndpointsAndJSONImportFlow(t *testing.T) {
 		t.Fatalf("unexpected exported bundle: v=%d racks=%d", bundle.FormatVersion, len(bundle.Racks))
 	}
 
+	// 2b. Sensitive backup endpoints must return 403 Forbidden until the session is elevated!
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/backups/sqlite"},
+		{http.MethodPost, "/backups/snapshots"},
+		{http.MethodGet, "/backups/snapshots/backplane-snapshot-1.db"},
+		{http.MethodPost, "/backups/snapshots/backplane-snapshot-1.db/delete"},
+		{http.MethodPost, "/backups/config/import"},
+	} {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(tc.method, tc.path, nil)
+		req.AddCookie(sessionCookie)
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden on un-elevated %s %s, got %d", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Unlock elevated mode (rotates session cookie).
+	elevForm := url.Values{"password": {"password123"}, "next": {"/backups"}}
+	elevReq := httptest.NewRequest(http.MethodPost, "/account/elevate", strings.NewReader(elevForm.Encode()))
+	elevReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	elevReq.AddCookie(sessionCookie)
+	elevRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(elevRec, elevReq)
+	if elevRec.Code != http.StatusSeeOther || len(elevRec.Result().Cookies()) == 0 {
+		t.Fatalf("elevate failed: %d", elevRec.Code)
+	}
+	sessionCookie = elevRec.Result().Cookies()[0]
+
 	// 3. GET /backups/sqlite streams a valid SQLite 3 database header.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/backups/sqlite", nil)

@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,6 +48,7 @@ type ConfigSummaryCount struct {
 	Probes       int
 	Dashboards   int
 	Widgets      int
+	ManagedHosts int
 }
 
 // ConfigBundle is a portable, secret-free JSON representation of Backplane configuration.
@@ -65,6 +64,19 @@ type ConfigBundle struct {
 	Networks        []BackupNetwork     `json:"networks,omitempty"`
 	Probes          []BackupProbe       `json:"probes,omitempty"`
 	Dashboards      []BackupDashboard   `json:"dashboards,omitempty"`
+	ManagedHosts    []BackupManagedHost `json:"managed_hosts,omitempty"`
+}
+
+// BackupManagedHost represents an exported arcus managed host (allow_remote_apply is never imported enabled).
+type BackupManagedHost struct {
+	Name      string `json:"name"`
+	Address   string `json:"address"`
+	SSHPort   int    `json:"ssh_port"`
+	SSHUser   string `json:"ssh_user"`
+	Enabled   bool   `json:"enabled"`
+	Tags      string `json:"tags,omitempty"`
+	Notes     string `json:"notes,omitempty"`
+	DeviceRef string `json:"device_ref,omitempty"`
 }
 
 // BackupSite represents a site in a portable JSON bundle.
@@ -268,6 +280,7 @@ type ImportSummary struct {
 	Probes               int
 	Dashboards           int
 	Widgets              int
+	ManagedHosts         int
 }
 
 // VacuumInto writes a consistent, standalone SQLite hot backup of the live database
@@ -284,19 +297,20 @@ func (s *Store) VacuumInto(ctx context.Context, destPath string) error {
 		}
 	}
 
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return fmt.Errorf("generate temp suffix: %w", err)
+	stageDir, err := os.MkdirTemp(dir, ".bp-vacuum-*")
+	if err != nil {
+		return fmt.Errorf("create private staging dir: %w", err)
 	}
-	tmpPath := filepath.Join(dir, fmt.Sprintf(".bp-vacuum-%s.tmp", hex.EncodeToString(rnd[:])))
-	_ = os.Remove(tmpPath)
+	defer func() { _ = os.RemoveAll(stageDir) }()
+	if err := os.Chmod(stageDir, 0o700); err != nil {
+		return fmt.Errorf("chmod staging dir: %w", err)
+	}
+	tmpPath := filepath.Join(stageDir, "snapshot.db")
 
 	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, tmpPath); err != nil {
-		_ = os.Remove(tmpPath)
 		return fmt.Errorf("sqlite vacuum into: %w", err)
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		_ = os.Remove(tmpPath)
 		return fmt.Errorf("chmod snapshot: %w", err)
 	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
@@ -513,6 +527,7 @@ func (s *Store) ConfigCounts(ctx context.Context) (ConfigSummaryCount, error) {
 		{`SELECT COUNT(*) FROM probes`, &c.Probes},
 		{`SELECT COUNT(*) FROM dashboards`, &c.Dashboards},
 		{`SELECT COUNT(*) FROM dashboard_widgets`, &c.Widgets},
+		{`SELECT COUNT(*) FROM managed_hosts`, &c.ManagedHosts},
 	}
 	for _, q := range queries {
 		if err := s.db.QueryRowContext(ctx, q.sql).Scan(q.dest); err != nil {
@@ -985,6 +1000,34 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 		_ = wRows.Close()
 	}
 
+	// 8. Managed Hosts (allow_remote_apply, snapshots, and fleet_jobs are never exported)
+	mhRows, err := tx.QueryContext(ctx,
+		`SELECT name, address, ssh_port, ssh_user, enabled, tags, notes, device_id
+		 FROM managed_hosts ORDER BY id`,
+	)
+	if err != nil {
+		return ConfigBundle{}, fmt.Errorf("export managed hosts: %w", err)
+	}
+	for mhRows.Next() {
+		var mh BackupManagedHost
+		var enabled int
+		var devID sql.NullInt64
+		if err := mhRows.Scan(&mh.Name, &mh.Address, &mh.SSHPort, &mh.SSHUser, &enabled, &mh.Tags, &mh.Notes, &devID); err != nil {
+			_ = mhRows.Close()
+			return ConfigBundle{}, err
+		}
+		mh.Enabled = enabled != 0
+		if devID.Valid {
+			mh.DeviceRef = devRefByID[devID.Int64]
+		}
+		bundle.ManagedHosts = append(bundle.ManagedHosts, mh)
+	}
+	if err := mhRows.Err(); err != nil {
+		_ = mhRows.Close()
+		return ConfigBundle{}, err
+	}
+	_ = mhRows.Close()
+
 	return bundle, nil
 }
 
@@ -1043,6 +1086,7 @@ func ValidateConfigBundle(b ConfigBundle) error {
 
 	rackRefs := make(map[string]bool, len(b.Racks))
 	devRefs := make(map[string]bool)
+	devRackMode := make(map[string]string)
 	for ri, rk := range b.Racks {
 		if strings.TrimSpace(rk.Name) == "" {
 			return fmt.Errorf("racks[%d]: name is required", ri)
@@ -1092,6 +1136,7 @@ func ValidateConfigBundle(b ConfigBundle) error {
 				return fmt.Errorf("racks[%d].devices[%d]: duplicate device ref %q", ri, di, ref)
 			}
 			devRefs[ref] = true
+			devRackMode[ref] = NormalizeRackMode(rk.Mode)
 
 			pSet := make(map[int]bool, len(d.Ports))
 			for pi, p := range d.Ports {
@@ -1191,6 +1236,43 @@ func ValidateConfigBundle(b ConfigBundle) error {
 		dashSlugs[slug] = true
 	}
 
+	seenHostName := make(map[string]bool, len(b.ManagedHosts))
+	seenHostTarget := make(map[string]bool, len(b.ManagedHosts))
+	seenHostDev := make(map[string]bool, len(b.ManagedHosts))
+	for hi, mh := range b.ManagedHosts {
+		name := strings.TrimSpace(mh.Name)
+		addr := strings.TrimSpace(mh.Address)
+		user := strings.TrimSpace(mh.SSHUser)
+		port := mh.SSHPort
+		if port == 0 {
+			port = 22
+		}
+		if err := ValidateManagedHostFields(name, addr, user, port); err != nil {
+			return fmt.Errorf("managed_hosts[%d] (%s): %w", hi, name, err)
+		}
+		if seenHostName[name] {
+			return fmt.Errorf("managed_hosts[%d]: duplicate host name %q", hi, name)
+		}
+		seenHostName[name] = true
+		targetKey := fmt.Sprintf("%s\x00%d\x00%s", addr, port, user)
+		if seenHostTarget[targetKey] {
+			return fmt.Errorf("managed_hosts[%d] (%s): duplicate SSH target %s@%s:%d", hi, name, user, addr, port)
+		}
+		seenHostTarget[targetKey] = true
+		if mh.DeviceRef != "" {
+			if !devRefs[mh.DeviceRef] {
+				return fmt.Errorf("managed_hosts[%d] (%s): unknown device_ref %q", hi, name, mh.DeviceRef)
+			}
+			if devRackMode[mh.DeviceRef] == "blueprint" {
+				return fmt.Errorf("managed_hosts[%d] (%s): cannot link to Blueprint rack device %q", hi, name, mh.DeviceRef)
+			}
+			if seenHostDev[mh.DeviceRef] {
+				return fmt.Errorf("managed_hosts[%d] (%s): duplicate device_ref %q", hi, name, mh.DeviceRef)
+			}
+			seenHostDev[mh.DeviceRef] = true
+		}
+	}
+
 	return nil
 }
 
@@ -1215,7 +1297,17 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 	defer func() { _ = tx.Rollback() }()
 
 	if mode == ImportModeReplace {
+		var runningFleet int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM fleet_jobs WHERE status = 'running'`).Scan(&runningFleet); err != nil {
+			return ImportSummary{}, fmt.Errorf("check running fleet jobs: %w", err)
+		}
+		if runningFleet > 0 {
+			return ImportSummary{}, fmt.Errorf("%w: cannot replace configuration while fleet jobs are running", ErrConflict)
+		}
 		deletes := []string{
+			`DELETE FROM fleet_jobs`,
+			`DELETE FROM managed_host_snapshots`,
+			`DELETE FROM managed_hosts`,
 			`DELETE FROM dashboard_widgets`,
 			`DELETE FROM dashboards`,
 			`DELETE FROM probes`,
@@ -1806,6 +1898,48 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 			}
 			summary.Widgets++
 		}
+	}
+
+	// 8. Managed Hosts (always imported with allow_remote_apply = 0)
+	for _, mh := range bundle.ManagedHosts {
+		name := strings.TrimSpace(mh.Name)
+		addr := strings.TrimSpace(mh.Address)
+		user := strings.TrimSpace(mh.SSHUser)
+		port := mh.SSHPort
+		if port == 0 {
+			port = 22
+		}
+		if mode == ImportModeMerge {
+			var existing int
+			if err := tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM managed_hosts
+				 WHERE name = ? OR (address = ? AND ssh_port = ? AND ssh_user = ?)`,
+				name, addr, port, user,
+			).Scan(&existing); err != nil {
+				return ImportSummary{}, fmt.Errorf("check existing managed host %q: %w", name, err)
+			}
+			if existing > 0 {
+				continue
+			}
+		}
+		var devID sql.NullInt64
+		if mh.DeviceRef != "" {
+			if did, ok := devIDByRef[mh.DeviceRef]; ok {
+				var inUse int
+				_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM managed_hosts WHERE device_id = ?`, did).Scan(&inUse)
+				if inUse == 0 {
+					devID = sql.NullInt64{Int64: did, Valid: true}
+				}
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, enabled, allow_remote_apply, tags, notes, device_id)
+			 VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+			name, addr, port, user, boolToInt(mh.Enabled), normalizeTags(mh.Tags), mh.Notes, devID,
+		); err != nil {
+			return ImportSummary{}, fmt.Errorf("insert managed host %q: %w", name, err)
+		}
+		summary.ManagedHosts++
 	}
 
 	if err := tx.Commit(); err != nil {

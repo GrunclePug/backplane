@@ -1,6 +1,7 @@
 bin/
 tools/
 data/
+/ssh/
 .env
 *.db
 *.db-wal

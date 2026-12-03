@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,21 +18,28 @@ import (
 
 // Config holds all validated application settings.
 type Config struct {
-	Addr             string
-	DBPath           string
-	LogLevel         slog.Level
-	SecureCookies    bool
-	SessionTTL       time.Duration
-	AdminUser        string
-	AdminPassword    string
-	PollInterval     time.Duration
-	ProbeInterval    time.Duration
-	ProbeTimeout     time.Duration
-	HistoryRetention time.Duration
-	DemoSeed         bool
-	BackupDir        string
-	BackupInterval   time.Duration
-	BackupKeep       int
+	Addr                 string
+	DBPath               string
+	LogLevel             slog.Level
+	SecureCookies        bool
+	InsecureLocalFleet   bool
+	SessionTTL           time.Duration
+	AdminUser            string
+	AdminPassword        string
+	PollInterval         time.Duration
+	ProbeInterval        time.Duration
+	ProbeTimeout         time.Duration
+	HistoryRetention     time.Duration
+	DemoSeed             bool
+	BackupDir            string
+	BackupInterval       time.Duration
+	BackupKeep           int
+	SSHKeyPath           string
+	SSHKnownHosts        string
+	SSHDialTimeout       time.Duration
+	FleetPollInterval    time.Duration
+	FleetReadConcurrency int
+	TrustedProxies       []netip.Prefix
 }
 
 // Load reads envFile (if present; missing is ignored) and environment variables,
@@ -49,10 +57,15 @@ func Load(envFile string) (Config, error) {
 		AdminUser:     strings.TrimSpace(os.Getenv("BACKPLANE_ADMIN_USER")),
 		AdminPassword: os.Getenv("BACKPLANE_ADMIN_PASSWORD"),
 		BackupDir:     strings.TrimSpace(os.Getenv("BACKPLANE_BACKUP_DIR")),
+		SSHKeyPath:    strings.TrimSpace(os.Getenv("BACKPLANE_SSH_KEY_PATH")),
+		SSHKnownHosts: strings.TrimSpace(os.Getenv("BACKPLANE_SSH_KNOWN_HOSTS")),
 	}
 
 	var err error
 	if cfg.SecureCookies, err = envBool("BACKPLANE_SECURE_COOKIES", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.InsecureLocalFleet, err = envBool("BACKPLANE_INSECURE_LOCAL_FLEET", false); err != nil {
 		return Config{}, err
 	}
 	if cfg.DemoSeed, err = envBool("BACKPLANE_DEMO_SEED", false); err != nil {
@@ -82,11 +95,34 @@ func Load(envFile string) (Config, error) {
 	if cfg.BackupKeep, err = envInt("BACKPLANE_BACKUP_KEEP", 7); err != nil {
 		return Config{}, err
 	}
+	if cfg.SSHDialTimeout, err = envDuration("BACKPLANE_SSH_DIAL_TIMEOUT", 10*time.Second); err != nil {
+		return Config{}, err
+	}
+	if cfg.FleetPollInterval, err = envDuration("BACKPLANE_FLEET_POLL_INTERVAL", 0); err != nil {
+		return Config{}, err
+	}
+	if cfg.FleetReadConcurrency, err = envInt("BACKPLANE_FLEET_READ_CONCURRENCY", 4); err != nil {
+		return Config{}, err
+	}
+	if cfg.TrustedProxies, err = parseTrustedProxies(os.Getenv("BACKPLANE_TRUSTED_PROXIES")); err != nil {
+		return Config{}, err
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// FleetConfigured reports whether SSH credentials are configured for remote arcus operations.
+func (c Config) FleetConfigured() bool {
+	return strings.TrimSpace(c.SSHKeyPath) != "" && strings.TrimSpace(c.SSHKnownHosts) != ""
+}
+
+// FleetMutationTransportAllowed reports whether session cookies are protected by HTTPS
+// (BACKPLANE_SECURE_COOKIES=true) or the explicit dev override BACKPLANE_INSECURE_LOCAL_FLEET=true is set.
+func (c Config) FleetMutationTransportAllowed() bool {
+	return c.SecureCookies || c.InsecureLocalFleet
 }
 
 // HealthURL converts a configured listen address (e.g. ":8080", "0.0.0.0:10003",
@@ -160,6 +196,18 @@ func (c Config) Validate() error {
 	if c.AdminPassword != "" && len(c.AdminPassword) < 8 {
 		return errors.New("BACKPLANE_ADMIN_PASSWORD must be at least 8 characters")
 	}
+	if strings.TrimSpace(c.SSHKeyPath) != "" && strings.TrimSpace(c.SSHKnownHosts) == "" {
+		return errors.New("BACKPLANE_SSH_KNOWN_HOSTS is required when BACKPLANE_SSH_KEY_PATH is set")
+	}
+	if c.SSHDialTimeout < time.Second {
+		return errors.New("BACKPLANE_SSH_DIAL_TIMEOUT must be at least 1s")
+	}
+	if c.FleetPollInterval < 0 || (c.FleetPollInterval > 0 && c.FleetPollInterval < time.Minute) {
+		return errors.New("BACKPLANE_FLEET_POLL_INTERVAL must be 0 (disabled) or at least 1m")
+	}
+	if c.FleetReadConcurrency < 1 || c.FleetReadConcurrency > 32 {
+		return errors.New("BACKPLANE_FLEET_READ_CONCURRENCY must be between 1 and 32")
+	}
 	return nil
 }
 
@@ -219,4 +267,33 @@ func parseLogLevel(raw string) (slog.Level, error) {
 	default:
 		return slog.LevelInfo, fmt.Errorf("invalid BACKPLANE_LOG_LEVEL=%q (expected debug, info, warn, or error)", raw)
 	}
+}
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if strings.Contains(p, "/") {
+			pref, err := netip.ParsePrefix(p)
+			if err != nil {
+				return nil, fmt.Errorf("invalid BACKPLANE_TRUSTED_PROXIES CIDR %q: %w", p, err)
+			}
+			out = append(out, pref)
+			continue
+		}
+		addr, err := netip.ParseAddr(p)
+		if err != nil {
+			return nil, fmt.Errorf("invalid BACKPLANE_TRUSTED_PROXIES IP %q: %w", p, err)
+		}
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
 }

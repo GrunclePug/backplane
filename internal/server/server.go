@@ -18,13 +18,17 @@ import (
 	"github.com/grunclepug/backplane/assets"
 	"github.com/grunclepug/backplane/internal/config"
 	"github.com/grunclepug/backplane/internal/events"
+	"github.com/grunclepug/backplane/internal/fleet"
 	"github.com/grunclepug/backplane/internal/integrations"
 	"github.com/grunclepug/backplane/internal/monitor"
 	"github.com/grunclepug/backplane/internal/store"
 	"github.com/grunclepug/backplane/internal/views"
 )
 
-const sessionCookieName = "backplane_session"
+const (
+	sessionCookieName      = "backplane_session"
+	challenge2FACookieName = "backplane_2fa_challenge"
+)
 
 type ctxKey string
 
@@ -32,16 +36,19 @@ const ctxSessionKey ctxKey = "session"
 
 // Server holds shared dependencies for HTTP handlers.
 type Server struct {
-	cfg          config.Config
-	store        *store.Store
-	ints         *integrations.Manager
-	mon          *monitor.Runner
-	broker       *events.Broker
-	logger       *slog.Logger
-	version      string
-	loginLimiter *loginRateLimiter
-	mux          *http.ServeMux
-	handler      http.Handler
+	cfg             config.Config
+	store           *store.Store
+	ints            *integrations.Manager
+	mon             *monitor.Runner
+	fleet           *fleet.Coordinator
+	broker          *events.Broker
+	logger          *slog.Logger
+	version         string
+	loginLimiter    *loginRateLimiter
+	passwordLimiter *loginRateLimiter
+	totpLimiter     *loginRateLimiter
+	mux             *http.ServeMux
+	handler         http.Handler
 }
 
 // New wires routes and middleware into a ready-to-serve Server.
@@ -55,21 +62,31 @@ func New(
 	version string,
 ) *Server {
 	s := &Server{
-		cfg:          cfg,
-		store:        st,
-		ints:         ints,
-		mon:          mon,
-		broker:       broker,
-		logger:       logger,
-		version:      version,
-		loginLimiter: newLoginRateLimiter(10, 5*time.Minute),
-		mux:          http.NewServeMux(),
+		cfg:             cfg,
+		store:           st,
+		ints:            ints,
+		mon:             mon,
+		fleet:           fleet.NewCoordinator(cfg, st, nil, broker, logger),
+		broker:          broker,
+		logger:          logger,
+		version:         version,
+		loginLimiter:    newLoginRateLimiter(10, 5*time.Minute),
+		passwordLimiter: newLoginRateLimiter(5, 5*time.Minute),
+		totpLimiter:     newLoginRateLimiter(5, 5*time.Minute),
+		mux:             http.NewServeMux(),
 	}
 	s.routes()
 
 	csrf := http.NewCrossOriginProtection()
 	s.handler = s.requestLogger(s.securityHeaders(csrf.Handler(s.mux)))
 	return s
+}
+
+// SetFleet attaches an active fleet coordinator (with SSH transport) to the server.
+func (s *Server) SetFleet(coord *fleet.Coordinator) {
+	if coord != nil {
+		s.fleet = coord
+	}
 }
 
 // Handler returns the root http.Handler.
@@ -87,6 +104,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /setup", s.handleSetupSubmit)
 	s.mux.HandleFunc("GET /login", s.handleLoginForm)
 	s.mux.HandleFunc("POST /login", s.handleLoginSubmit)
+	s.mux.HandleFunc("GET /login/2fa", s.handleLogin2FAForm)
+	s.mux.HandleFunc("POST /login/2fa", s.handleLogin2FASubmit)
 	s.mux.Handle("POST /logout", s.requireAuth(http.HandlerFunc(s.handleLogout)))
 
 	// Credential-free Public Kiosk Dashboards (strictly read-only GET).
@@ -99,6 +118,9 @@ func (s *Server) routes() {
 	auth := func(pattern string, fn http.HandlerFunc) {
 		s.mux.Handle(pattern, s.requireAuth(fn))
 	}
+	elevated := func(pattern string, fn http.HandlerFunc) {
+		s.mux.Handle(pattern, s.requireAuth(s.requireElevated(fn)))
+	}
 
 	auth("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/racks", http.StatusSeeOther)
@@ -106,6 +128,38 @@ func (s *Server) routes() {
 	auth("GET /events", s.handleEvents)
 	auth("GET /account", s.handleAccountPage)
 	auth("POST /account/password", s.handleChangePassword)
+	auth("POST /account/elevate", s.handleElevateSession)
+	auth("POST /account/lock", s.handleLockSession)
+	auth("POST /account/2fa/start", s.handleTOTPStart)
+	auth("POST /account/2fa/cancel", s.handleTOTPCancel)
+	auth("POST /account/2fa/confirm", s.handleTOTPConfirm)
+	auth("POST /account/2fa/disable", s.handleTOTPDisable)
+	auth("POST /account/2fa/recovery", s.handleRecoveryRegenerate)
+	auth("POST /account/sessions/revoke", s.handleRevokeSession)
+	auth("POST /account/sessions/revoke-others", s.handleRevokeOtherSessions)
+
+	// Fleet (arcus) management.
+	auth("GET /fleet", s.handleFleetPage)
+	auth("GET /fleet/summary-fragment", s.handleFleetSummaryFragment)
+	auth("GET /fleet/jobs/active-fragment", s.handleFleetActiveJobsFragment)
+	auth("GET /fleet/table-fragment", s.handleFleetTableFragment)
+	auth("GET /fleet/approvals-fragment", s.handleFleetApprovalsFragment)
+	auth("GET /fleet/hosts/{id}/inspector", s.handleFleetHostInspector)
+	auth("POST /fleet/hosts/{id}/check", s.handleFleetCheckHost)
+	auth("POST /fleet/hosts/{id}/fetch", s.handleFleetFetchHost)
+	auth("POST /fleet/hosts/{id}/preview", s.handleFleetPreviewHost)
+	auth("POST /fleet/jobs/{id}/cancel", s.handleFleetCancelJob)
+	auth("POST /fleet/batch/check", s.handleFleetBatchCheck)
+	auth("POST /fleet/batch/fetch", s.handleFleetBatchFetch)
+	elevated("POST /fleet/hosts", s.handleFleetCreateHost)
+	elevated("POST /fleet/hosts/{id}/update", s.handleFleetUpdateHost)
+	elevated("POST /fleet/hosts/{id}/delete", s.handleFleetDeleteHost)
+	elevated("POST /fleet/hosts/{id}/reconcile", s.handleFleetReconcileHost)
+	elevated("POST /fleet/hosts/{id}/merge-plan", s.handleFleetMergePlanHost)
+	elevated("POST /fleet/jobs/{id}/apply", s.handleFleetApplyJob)
+	elevated("POST /fleet/jobs/{id}/detach", s.handleFleetDetachJob)
+	elevated("POST /fleet/batch/merge-plan", s.handleFleetBatchMergePlan)
+	elevated("POST /fleet/batch/apply", s.handleFleetBatchApply)
 
 	// Sites, Racks & Custom Templates.
 	auth("POST /sites", s.handleCreateSite)
@@ -221,11 +275,11 @@ func (s *Server) routes() {
 	// Backups & Config Export/Import.
 	auth("GET /backups", s.handleBackupsPage)
 	auth("GET /backups/config.json", s.handleExportConfigJSON)
-	auth("POST /backups/config/import", s.handleImportConfigJSON)
-	auth("GET /backups/sqlite", s.handleDownloadSQLiteBackup)
-	auth("POST /backups/snapshots", s.handleCreateSnapshot)
-	auth("GET /backups/snapshots/{name}", s.handleDownloadSnapshot)
-	auth("POST /backups/snapshots/{name}/delete", s.handleDeleteSnapshot)
+	elevated("POST /backups/config/import", s.handleImportConfigJSON)
+	elevated("GET /backups/sqlite", s.handleDownloadSQLiteBackup)
+	elevated("POST /backups/snapshots", s.handleCreateSnapshot)
+	elevated("GET /backups/snapshots/{name}", s.handleDownloadSnapshot)
+	elevated("POST /backups/snapshots/{name}/delete", s.handleDeleteSnapshot)
 }
 
 func (s *Server) requestLogger(next http.Handler) http.Handler {
@@ -268,6 +322,17 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) requireElevated(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess := currentSession(r)
+		if !sess.IsElevated(time.Now().UTC()) {
+			http.Error(w, "elevated session required: unlock elevated mode on /account#elevate", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) redirectUnauthorized(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("HX-Request") == "true" {
 		w.Header().Set("HX-Redirect", "/login")
@@ -278,7 +343,11 @@ func (s *Server) redirectUnauthorized(w http.ResponseWriter, r *http.Request) {
 }
 
 func currentSession(r *http.Request) store.Session {
-	if v, ok := r.Context().Value(ctxSessionKey).(store.Session); ok {
+	return sessionFromContext(r.Context())
+}
+
+func sessionFromContext(ctx context.Context) store.Session {
+	if v, ok := ctx.Value(ctxSessionKey).(store.Session); ok {
 		return v
 	}
 	return store.Session{}
@@ -287,13 +356,16 @@ func currentSession(r *http.Request) store.Session {
 func (s *Server) pageMeta(r *http.Request, title, active string) views.PageMeta {
 	sess := currentSession(r)
 	return views.PageMeta{
-		Title:    title,
-		Active:   active,
-		Username: sess.Username,
-		Version:  s.version,
-		SSEURL:   "/events",
-		Flash:    r.URL.Query().Get("ok"),
-		FlashErr: r.URL.Query().Get("err"),
+		Title:              title,
+		Active:             active,
+		Username:           sess.Username,
+		Version:            s.version,
+		SSEURL:             "/events",
+		Flash:              r.URL.Query().Get("ok"),
+		FlashErr:           r.URL.Query().Get("err"),
+		TOTPEnabled:        sess.TOTPEnabled,
+		ElevatedUntil:      sess.ElevatedUntil,
+		InsecureLocalFleet: s.cfg.InsecureLocalFleet,
 	}
 }
 
@@ -315,7 +387,12 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	s.streamSSE(w, r, nil, nil)
+	tokenHash := currentSession(r).TokenHash
+	authCheck := func() bool {
+		ok, err := s.store.IsSessionValid(r.Context(), tokenHash)
+		return err == nil && ok
+	}
+	s.streamSSE(w, r, nil, authCheck)
 }
 
 func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, topics []string, authCheck func() bool) {
@@ -366,7 +443,7 @@ func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, topics []stri
 			if !open {
 				return
 			}
-			if strings.HasPrefix(ev.Topic, "dashboard-auth:") {
+			if strings.HasPrefix(ev.Topic, "dashboard-auth:") || strings.HasPrefix(ev.Topic, "session-revoked:") {
 				if authCheck != nil && !authCheck() {
 					return
 				}
@@ -394,11 +471,16 @@ func parseID(raw string) (int64, error) {
 }
 
 func redirectWithMsg(w http.ResponseWriter, r *http.Request, base, key, msg string) {
+	pathPart, frag, hasFrag := strings.Cut(base, "#")
 	sep := "?"
-	if strings.Contains(base, "?") {
+	if strings.Contains(pathPart, "?") {
 		sep = "&"
 	}
-	http.Redirect(w, r, base+sep+key+"="+url.QueryEscape(msg), http.StatusSeeOther)
+	target := pathPart + sep + key + "=" + url.QueryEscape(msg)
+	if hasFrag {
+		target += "#" + frag
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 func checkPublicDashboardAccess(d store.Dashboard, r *http.Request) bool {

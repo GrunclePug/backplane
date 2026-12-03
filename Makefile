@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all build run test fmt lint clean install uninstall generate smoke-browser
+.PHONY: all build run test fmt fmt-check lint vuln release ci clean install uninstall generate smoke-browser
 
 all: build
 
@@ -12,10 +12,16 @@ $(TAILWIND):
 		aarch64|arm64) bin="tailwindcss-linux-arm64"; expected="$(TAILWIND_SHA256_ARM64)" ;; \
 		*) echo "Unsupported architecture: $$arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL -o "$(TAILWIND).tmp" "https://github.com/tailwindlabs/tailwindcss/releases/download/$(TAILWIND_VERSION)/$$bin"; \
-	echo "$$expected  $(TAILWIND).tmp" | sha256sum -c -; \
-	mv "$(TAILWIND).tmp" "$(TAILWIND)"; \
-	chmod +x "$(TAILWIND)"
+	rm -f "$(TAILWIND).tmp"; \
+	if curl -fsSL -o "$(TAILWIND).tmp" "https://github.com/tailwindlabs/tailwindcss/releases/download/$(TAILWIND_VERSION)/$$bin" && \
+	   echo "$$expected  $(TAILWIND).tmp" | sha256sum -c - && \
+	   mv "$(TAILWIND).tmp" "$(TAILWIND)" && \
+	   chmod +x "$(TAILWIND)"; then \
+		true; \
+	else \
+		rm -f "$(TAILWIND).tmp"; \
+		exit 1; \
+	fi
 
 generate: $(TAILWIND)
 	$(TEMPL) generate
@@ -34,9 +40,21 @@ fmt:
 	$(GO) fmt ./...
 	$(TEMPL) fmt internal/views
 
+fmt-check:
+	@unformatted=$$(gofmt -l .); if [ -n "$$unformatted" ]; then echo "Unformatted Go files:"; echo "$$unformatted"; exit 1; fi
+	$(TEMPL) fmt -fail internal/views
+
 lint: generate
 	$(GO) vet ./...
 	$(GO) tool staticcheck ./...
+
+vuln: generate
+	$(GO) tool govulncheck ./...
+
+release: build
+	cd bin && sha256sum $(APP) > sha256sums.txt
+
+ci: fmt-check lint test build vuln
 
 smoke-browser: build
 	node scripts/smoke-browser.mjs

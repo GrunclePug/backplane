@@ -2,7 +2,7 @@ services:
   backplane:
     build: .
     restart: unless-stopped
-    stop_grace_period: 15s
+    stop_grace_period: 120s
     # Host networking lets Wake-on-LAN UDP broadcasts reach the LAN directly.
     # For bridge networking (e.g. non-Linux Docker Desktop), replace network_mode with:
     #   ports:
@@ -16,6 +16,11 @@ services:
       BACKPLANE_DB_PATH: "${BACKPLANE_DB_PATH:-/data/backplane.db}"
     volumes:
       - ./data:/data
+      # Optional read-only SSH credentials for Fleet (arcus) management.
+      # Ensure ./ssh/id_ed25519 is owned by PUID:PGID with mode 0600, and set
+      # BACKPLANE_SSH_KEY_PATH=/ssh/id_ed25519 and BACKPLANE_SSH_KNOWN_HOSTS=/ssh/known_hosts.
+      # - ./ssh/id_ed25519:/ssh/id_ed25519:ro
+      # - ./ssh/known_hosts:/ssh/known_hosts:ro
     healthcheck:
       test: ["CMD", "/backplane", "-healthcheck"]
       interval: 30s

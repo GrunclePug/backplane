@@ -35,8 +35,14 @@ templ BackupsPage(meta PageMeta, data BackupsViewData) {
 				>Download SQLite (.db)</a>
 			</div>
 		</div>
+		if !meta.IsElevated() {
+			<div class="mb-6 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-3">
+				<span>Elevated mode is locked. Unlock a 15-minute elevated session before downloading raw SQLite backups, managing snapshots, or importing configuration.</span>
+				<a href="/account?next=/backups#elevate" class="rounded bg-amber-500/20 border border-amber-400/50 px-3 py-1 font-medium text-amber-100 hover:bg-amber-500/30">Unlock elevated mode</a>
+			</div>
+		}
 		<!-- Current Configuration Inventory Summary -->
-		<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 mb-6">
+		<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 mb-6">
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
 				<div class="text-[11px] text-mute">Sites / Racks</div>
 				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Sites, data.Counts.Racks) }</div>
@@ -44,6 +50,10 @@ templ BackupsPage(meta PageMeta, data BackupsViewData) {
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
 				<div class="text-[11px] text-mute">Devices / Cables</div>
 				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Devices, data.Counts.Cables) }</div>
+			</div>
+			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
+				<div class="text-[11px] text-mute">Fleet Hosts</div>
+				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ strconv.Itoa(data.Counts.ManagedHosts) }</div>
 			</div>
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
 				<div class="text-[11px] text-mute">Networks / IPs</div>
@@ -74,8 +84,8 @@ templ BackupsPage(meta PageMeta, data BackupsViewData) {
 				</div>
 				<div class="p-5 space-y-5 flex-1">
 					<div class="rounded border border-line bg-well/60 p-3.5 text-xs text-mute space-y-1.5 leading-relaxed">
-						<div><span class="text-ink font-medium">Included:</span> sites, custom hardware templates, racks, devices, ports, cables, IPAM networks &amp; allocations, monitors, dashboards &amp; widgets, and integration shells.</div>
-						<div><span class="text-ink font-medium">Excluded:</span> user passwords, sessions, API keys, local UniFi passwords, webhook URLs/tokens, dashboard access tokens, and telemetry history.</div>
+						<div><span class="text-ink font-medium">Included:</span> sites, custom hardware templates, racks, devices, ports, cables, fleet hosts (always imported with remote apply disabled), IPAM networks &amp; allocations, monitors, dashboards &amp; widgets, and integration shells.</div>
+						<div><span class="text-ink font-medium">Excluded:</span> user passwords, 2FA secrets &amp; recovery codes, sessions, API keys, local UniFi passwords, webhook URLs/tokens, dashboard access tokens, fleet snapshots/jobs, and telemetry history.</div>
 					</div>
 					<form
 						method="POST"

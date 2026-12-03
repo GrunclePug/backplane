@@ -1987,7 +1987,8 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 	{{ showDrivesTab := len(data.Drives) > 0 || data.Device.Category == "server" || data.Device.Category == "nas" }}
 	{{ showDevicesTab := data.Device.IsContainer() }}
 	{{ showOutletsTab := !data.Rack.IsBlueprint() && len(data.Outlets) > 0 }}
-	{{ activeTab := resolveActiveDeviceTab(data.ActiveTab, showDevicesTab, showPortsTab, showDrivesTab, showOutletsTab) }}
+	{{ showArcusTab := !data.Rack.IsBlueprint() && data.FleetHost != nil }}
+	{{ activeTab := resolveActiveDeviceTab(data.ActiveTab, showDevicesTab, showPortsTab, showDrivesTab, showOutletsTab, showArcusTab) }}
 	<div class="space-y-4" data-inspector-tabs-root data-active-tab={ activeTab } data-inspected-device-id={ strconv.FormatInt(data.Device.ID, 10) }>
 		<!-- Clean Sticky Device Header -->
 		<div class="space-y-2.5">
@@ -2064,6 +2065,9 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 					<button type="button" role="tab" aria-selected={ strconv.FormatBool(activeTab == "outlets") } aria-controls="bp-dev-panel-outlets" data-inspector-tab="outlets" class="bp-tab">
 						Outlets <span class="font-mono text-[11px] text-faint">({ strconv.Itoa(len(data.Outlets)) })</span>
 					</button>
+				}
+				if showArcusTab {
+					<button type="button" role="tab" aria-selected={ strconv.FormatBool(activeTab == "arcus") } aria-controls="bp-dev-panel-arcus" data-inspector-tab="arcus" class="bp-tab">Arcus</button>
 				}
 				<button type="button" role="tab" aria-selected={ strconv.FormatBool(activeTab == "settings") } aria-controls="bp-dev-panel-settings" data-inspector-tab="settings" class="bp-tab">Settings</button>
 			</div>
@@ -3065,6 +3069,14 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 				</div>
 			</div>
 		}
+		<!-- TAB: ARCUS -->
+		if showArcusTab {
+			<div id="bp-dev-panel-arcus" role="tabpanel" data-inspector-panel="arcus" hidden?={ activeTab != "arcus" } class="space-y-3">
+				<div id="rack-arcus-inspector" data-arcus-rack-host-id={ strconv.FormatInt(data.FleetHost.Host.ID, 10) }>
+					@FleetHostInspector(*data.FleetHost)
+				</div>
+			</div>
+		}
 		<!-- TAB: SETTINGS -->
 		<div id="bp-dev-panel-settings" role="tabpanel" data-inspector-panel="settings" hidden?={ activeTab != "settings" } class="space-y-4">
 			<form
@@ -3769,7 +3781,7 @@ func switcherItemClass(active bool) string {
 	return "flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-mute hover:bg-raised hover:text-ink transition-colors"
 }
 
-func resolveActiveDeviceTab(requested string, showDevices, showPorts, showDrives, showOutlets bool) string {
+func resolveActiveDeviceTab(requested string, showDevices, showPorts, showDrives, showOutlets, showArcus bool) string {
 	switch requested {
 	case "devices":
 		if showDevices {
@@ -3786,6 +3798,10 @@ func resolveActiveDeviceTab(requested string, showDevices, showPorts, showDrives
 	case "outlets":
 		if showOutlets {
 			return "outlets"
+		}
+	case "arcus":
+		if showArcus {
+			return "arcus"
 		}
 	case "settings":
 		return "settings"

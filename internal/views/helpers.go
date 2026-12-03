@@ -15,14 +15,34 @@ import (
 
 // PageMeta holds shared shell metadata for authenticated pages.
 type PageMeta struct {
-	Title     string
-	Active    string // racks, dashboards, integrations, ipam, probes, audit, account
-	Username  string
-	Version   string
-	SSEURL    string
-	Flash     string
-	FlashErr  string
-	FullBleed bool
+	Title              string
+	Active             string // racks, fleet, dashboards, integrations, ipam, probes, audit, account
+	Username           string
+	Version            string
+	SSEURL             string
+	Flash              string
+	FlashErr           string
+	FullBleed          bool
+	TOTPEnabled        bool
+	ElevatedUntil      *time.Time
+	InsecureLocalFleet bool
+}
+
+// IsElevated reports whether the current session holds an active elevated-action window.
+func (m PageMeta) IsElevated() bool {
+	return m.ElevatedUntil != nil && m.ElevatedUntil.After(time.Now().UTC())
+}
+
+// ElevatedRemaining formats the remaining elevated-action duration for display pills.
+func (m PageMeta) ElevatedRemaining() string {
+	if !m.IsElevated() {
+		return ""
+	}
+	rem := time.Until(*m.ElevatedUntil).Round(time.Minute)
+	if rem < time.Minute {
+		return "<1m left"
+	}
+	return fmt.Sprintf("%dm left", int(rem.Minutes()))
 }
 
 // RackRow represents either a mounted device span or an empty 1U slot in render order.
@@ -549,8 +569,9 @@ type DeviceInspectorData struct {
 	Integrations      []store.Integration
 	LiveDevices       []store.LiveDevice
 	Integration       *store.Integration
+	FleetHost         *FleetHostViewData
 	ViewFace          string
-	ActiveTab         string // overview | ports | drives | devices | outlets | settings
+	ActiveTab         string // overview | ports | drives | devices | outlets | arcus | settings
 	WarmingUp         bool
 	ActionResult      string
 	ActionError       string

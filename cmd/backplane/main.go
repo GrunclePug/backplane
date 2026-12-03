@@ -15,9 +15,11 @@ import (
 
 	"github.com/grunclepug/backplane/internal/config"
 	"github.com/grunclepug/backplane/internal/events"
+	"github.com/grunclepug/backplane/internal/fleet"
 	"github.com/grunclepug/backplane/internal/integrations"
 	"github.com/grunclepug/backplane/internal/monitor"
 	"github.com/grunclepug/backplane/internal/server"
+	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
 )
 
@@ -26,12 +28,13 @@ var Version = "dev"
 
 func main() {
 	var (
-		envFile     string
-		showVersion bool
-		healthcheck bool
-		demoFlag    bool
-		addrFlag    string
-		dbFlag      string
+		envFile      string
+		showVersion  bool
+		healthcheck  bool
+		demoFlag     bool
+		addrFlag     string
+		dbFlag       string
+		reset2FAUser string
 	)
 	flag.StringVar(&envFile, "env", ".env", "path to optional .env file")
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
@@ -39,6 +42,7 @@ func main() {
 	flag.BoolVar(&demoFlag, "demo", false, "seed sample demo rack, simulator, and IPAM data on an empty database")
 	flag.StringVar(&addrFlag, "addr", "", "override listen address (e.g. :8080)")
 	flag.StringVar(&dbFlag, "db", "", "override SQLite database path")
+	flag.StringVar(&reset2FAUser, "reset-2fa", "", "disable 2FA and revoke all sessions for the named administrator, then exit")
 	flag.Parse()
 
 	if showVersion {
@@ -84,6 +88,15 @@ func main() {
 	}
 	defer func() { _ = st.Close() }()
 
+	if reset2FAUser != "" {
+		if err := st.ResetUser2FA(ctx, reset2FAUser); err != nil {
+			fmt.Fprintf(os.Stderr, "backplane: reset-2fa %q: %v\n", reset2FAUser, err)
+			os.Exit(1)
+		}
+		fmt.Printf("backplane: 2FA disabled and all sessions revoked for user %q\n", reset2FAUser)
+		return
+	}
+
 	if err := st.SeedBuiltins(ctx); err != nil {
 		logger.Error("seed builtin templates", "err", err)
 		os.Exit(1)
@@ -110,8 +123,23 @@ func main() {
 	probeRunner := monitor.NewRunner(st, broker, logger, cfg.ProbeInterval, cfg.HistoryRetention)
 	intMgr.SetStateChangeHandler(probeRunner.HandleIntegrationStateChange)
 
+	var sshDialer bpssh.Dialer
+	if cfg.FleetConfigured() {
+		client, err := bpssh.NewClient(cfg.SSHKeyPath, cfg.SSHKnownHosts, cfg.SSHDialTimeout)
+		if err != nil {
+			logger.Error("configure fleet ssh", "err", err)
+			os.Exit(1)
+		}
+		sshDialer = client
+	}
+	fleetCoord := fleet.NewCoordinator(cfg, st, sshDialer, broker, logger)
+	if err := fleetCoord.RecoverOrphans(ctx); err != nil {
+		logger.Error("recover orphaned fleet jobs", "err", err)
+		os.Exit(1)
+	}
+
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		intMgr.Start(ctx)
@@ -119,6 +147,10 @@ func main() {
 	go func() {
 		defer wg.Done()
 		probeRunner.Start(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		fleetCoord.Start(ctx)
 	}()
 	if backupDir := cfg.ResolvedBackupDir(); backupDir != "" && cfg.BackupInterval > 0 {
 		wg.Add(1)
@@ -129,6 +161,7 @@ func main() {
 	}
 
 	srv := server.New(cfg, st, intMgr, probeRunner, broker, logger, Version)
+	srv.SetFleet(fleetCoord)
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),
@@ -140,7 +173,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("backplane listening", "addr", cfg.Addr, "version", Version, "db", cfg.DBPath, "demo", cfg.DemoSeed)
+		logger.Info("backplane listening", "addr", cfg.Addr, "version", Version, "db", cfg.DBPath, "demo", cfg.DemoSeed, "fleet_ssh", cfg.FleetConfigured())
 		errCh <- httpSrv.ListenAndServe()
 	}()
 
@@ -154,7 +187,8 @@ func main() {
 		}
 	}
 
-	// Close SSE broker BEFORE httpSrv.Shutdown so open SSE streams exit immediately instead of stalling 10s.
+	// Stop admitting/starting queued fleet mutations and close SSE streams BEFORE httpSrv.Shutdown.
+	fleetCoord.StopAdmission()
 	broker.Close()
 	stop()
 
@@ -163,6 +197,8 @@ func main() {
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http shutdown", "err", err)
 	}
+	// Drain any already-running fleet mutations cleanly before closing SQLite.
+	fleetCoord.Shutdown()
 	wg.Wait()
 }
 

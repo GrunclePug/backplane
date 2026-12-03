@@ -193,12 +193,8 @@ func (s *Store) UpdateRack(ctx context.Context, r Rack) error {
 		}
 	}
 	if r.Mode == "blueprint" && NormalizeRackMode(curMode) != "blueprint" {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE ip_allocations SET conflict_mac = '', conflict_hostname = ''
-			 WHERE status = 'static' AND device_id IN (SELECT id FROM devices WHERE rack_id = ?)`,
-			r.ID,
-		); err != nil {
-			return fmt.Errorf("clear paused blueprint ipam conflicts: %w", err)
+		if err := clearBlueprintRackBindingsTx(ctx, tx, r.ID); err != nil {
+			return err
 		}
 	}
 
@@ -245,6 +241,27 @@ func checkLiveBindingConflictsTx(ctx context.Context, tx *sql.Tx, rackID int64) 
 	return fmt.Errorf("cannot switch to Live: %s is already mounted in live rack %q — unbind or remove the duplicate first", devName, otherRackName)
 }
 
+// clearBlueprintRackBindingsTx clears paused IPAM conflicts and unlinks managed hosts when a rack enters Blueprint mode.
+func clearBlueprintRackBindingsTx(ctx context.Context, tx *sql.Tx, rackID int64) error {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE ip_allocations SET conflict_mac = '', conflict_hostname = ''
+		 WHERE status = 'static' AND device_id IN (SELECT id FROM devices WHERE rack_id = ?)`,
+		rackID,
+	); err != nil {
+		return fmt.Errorf("clear paused blueprint ipam conflicts: %w", err)
+	}
+	// Unlink managed hosts from devices in a rack transitioning to Blueprint mode so
+	// exported ConfigBundles remain self-consistent and Blueprint racks stay decoupled from live hosts.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE managed_hosts SET device_id = NULL
+		 WHERE device_id IN (SELECT id FROM devices WHERE rack_id = ?)`,
+		rackID,
+	); err != nil {
+		return fmt.Errorf("unlink blueprint rack managed hosts: %w", err)
+	}
+	return nil
+}
+
 // SetRackMode switches a rack between 'live' and 'blueprint' mode, refusing activation if dormant bindings clash with another live rack.
 func (s *Store) SetRackMode(ctx context.Context, id int64, mode string) error {
 	norm := NormalizeRackMode(mode)
@@ -267,12 +284,8 @@ func (s *Store) SetRackMode(ctx context.Context, id int64, mode string) error {
 		}
 	}
 	if norm == "blueprint" && NormalizeRackMode(curMode) != "blueprint" {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE ip_allocations SET conflict_mac = '', conflict_hostname = ''
-			 WHERE status = 'static' AND device_id IN (SELECT id FROM devices WHERE rack_id = ?)`,
-			id,
-		); err != nil {
-			return fmt.Errorf("clear paused blueprint ipam conflicts: %w", err)
+		if err := clearBlueprintRackBindingsTx(ctx, tx, id); err != nil {
+			return err
 		}
 	}
 	res, err := tx.ExecContext(ctx,

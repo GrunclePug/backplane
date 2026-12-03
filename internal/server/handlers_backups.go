@@ -1,8 +1,6 @@
 package server
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,13 +124,14 @@ func (s *Server) handleImportConfigJSON(w http.ResponseWriter, r *http.Request) 
 	s.ints.ReconcileAll(r.Context())
 	s.broker.Publish("probes", "imported")
 	s.broker.Publish("alerts", "imported")
+	s.broker.Publish("fleet", "imported")
 
-	detail := fmt.Sprintf("mode=%s racks=%d devices=%d cables=%d networks=%d ips=%d probes=%d dashboards=%d",
-		summary.Mode, summary.Racks, summary.Devices, summary.Cables, summary.Networks, summary.Allocations, summary.Probes, summary.Dashboards)
+	detail := fmt.Sprintf("mode=%s racks=%d devices=%d cables=%d networks=%d ips=%d probes=%d dashboards=%d hosts=%d",
+		summary.Mode, summary.Racks, summary.Devices, summary.Cables, summary.Networks, summary.Allocations, summary.Probes, summary.Dashboards, summary.ManagedHosts)
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "import_config", "backup", header.Filename, detail, "ok")
 
-	msg := fmt.Sprintf("Imported (%s): %d racks, %d devices, %d cables, %d networks, %d probes, %d dashboards",
-		summary.Mode, summary.Racks, summary.Devices, summary.Cables, summary.Networks, summary.Probes, summary.Dashboards)
+	msg := fmt.Sprintf("Imported (%s): %d racks, %d devices, %d cables, %d networks, %d probes, %d dashboards, %d hosts",
+		summary.Mode, summary.Racks, summary.Devices, summary.Cables, summary.Networks, summary.Probes, summary.Dashboards, summary.ManagedHosts)
 	if summary.RedactedIntegrations > 0 {
 		msg += fmt.Sprintf(" (%d integration(s) disabled until API keys are re-entered)", summary.RedactedIntegrations)
 	}
@@ -143,13 +142,17 @@ func (s *Server) handleImportConfigJSON(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDownloadSQLiteBackup(w http.ResponseWriter, r *http.Request) {
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		http.Error(w, "generate temp filename", http.StatusInternalServerError)
+	tmpDir, err := os.MkdirTemp("", "backplane-hot-*")
+	if err != nil {
+		http.Error(w, "create private temp dir", http.StatusInternalServerError)
 		return
 	}
-	tmpPath := filepath.Join(os.TempDir(), fmt.Sprintf("backplane-hot-%s.db", hex.EncodeToString(rnd[:])))
-	defer func() { _ = os.Remove(tmpPath) }()
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	if err := os.Chmod(tmpDir, 0o700); err != nil {
+		http.Error(w, "secure temp dir", http.StatusInternalServerError)
+		return
+	}
+	tmpPath := filepath.Join(tmpDir, "backplane-hot.db")
 
 	if err := s.store.VacuumInto(r.Context(), tmpPath); err != nil {
 		http.Error(w, "create sqlite backup: "+err.Error(), http.StatusInternalServerError)

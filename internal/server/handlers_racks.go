@@ -25,7 +25,7 @@ func triggerRackDirty(w http.ResponseWriter) {
 
 func normalizeInspectorTab(tab string) string {
 	switch strings.TrimSpace(tab) {
-	case "ports", "drives", "devices", "outlets", "settings":
+	case "ports", "drives", "devices", "outlets", "arcus", "settings":
 		return strings.TrimSpace(tab)
 	default:
 		return "overview"
@@ -1112,6 +1112,15 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		}
 	}
 
+	var fleetHostPtr *views.FleetHostViewData
+	if !rk.IsBlueprint() {
+		if mh, err := s.store.GetManagedHostByDeviceID(ctx, dev.ID); err == nil {
+			if hv, hvErr := s.buildFleetHostViewData(ctx, mh.ID, sessionFromContext(ctx), true, "overview"); hvErr == nil {
+				fleetHostPtr = hv
+			}
+		}
+	}
+
 	return views.DeviceInspectorData{
 		Rack:              rk,
 		Device:            dev,
@@ -1136,6 +1145,7 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		Integrations:      ints,
 		LiveDevices:       liveDevs,
 		Integration:       intPtr,
+		FleetHost:         fleetHostPtr,
 		ActiveTab:         "overview",
 		WarmingUp:         warmingUp,
 		ActionResult:      actionMsg,

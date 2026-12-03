@@ -608,9 +608,51 @@ async function main() {
     );
     console.log("PASS: Clients explorer rendered wired port links and wireless clients");
 
-    for (const p of ["/dashboards/1", "/probes", "/integrations", "/templates", "/account"]) {
+    for (const p of ["/dashboards/1", "/probes", "/integrations", "/templates", "/fleet", "/account"]) {
       await navigate(p);
     }
+    // Verify /account security UI (Elevated Mode + 2FA section) and unlock elevated mode before snapshot test.
+    await waitForCondition(
+      cdp,
+      `document.body?.textContent?.includes("Two-factor authentication (TOTP)") && !!document.querySelector('form[action="/account/elevate"]')`,
+      "account security UI loaded"
+    );
+    await cdp.eval(`(() => {
+      const form = document.querySelector('form[action="/account/elevate"]');
+      form.querySelector('input[name="password"]').value = "smokepass123";
+      form.querySelector('button[type="submit"]').click();
+    })()`);
+    await waitForCondition(
+      cdp,
+      `document.body?.textContent?.includes("Unlocked")`,
+      "elevated mode unlocked on /account"
+    );
+    console.log("PASS: Account security UI rendered 2FA setup & unlocked 15-minute elevated mode");
+
+    // Verify /fleet UI renders cleanly and can add a plan-only host while elevated.
+    await navigate("/fleet");
+    await waitForCondition(
+      cdp,
+      `!!document.getElementById("fleet-page") && document.body?.textContent?.includes("Fleet SSH is currently inert")`,
+      "fleet page loaded"
+    );
+    await cdp.eval(`(() => {
+      const det = document.querySelector('#fleet-page details');
+      if (det) det.open = true;
+      const form = document.querySelector('form[action="/fleet/hosts"]');
+      form.querySelector('input[name="name"]').value = "smoke-host";
+      form.querySelector('input[name="address"]').value = "192.0.2.55";
+      form.querySelector('input[name="ssh_user"]').value = "arcus";
+      form.querySelector('input[name="tags"]').value = "server,smoke";
+      form.querySelector('button[type="submit"]').click();
+    })()`);
+    await waitForCondition(
+      cdp,
+      `document.body?.textContent?.includes("smoke-host") && document.body?.textContent?.includes("Plan-only")`,
+      "managed host created on /fleet"
+    );
+    console.log("PASS: Fleet page registered a managed host and rendered shared Host Inspector");
+
     await navigate("/backups");
     await cdp.eval(`document.querySelector('form[action="/backups/snapshots"] button[type="submit"]').click()`);
     await waitForCondition(

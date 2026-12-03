@@ -10,19 +10,52 @@ type User struct {
 	ID           int64
 	Username     string
 	PasswordHash string
+	TOTPSecret   string
+	TOTPEnabled  bool
+	TOTPLastStep int64
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 }
 
 // Session represents a hashed active browser session.
 type Session struct {
-	TokenHash  string
-	UserID     int64
-	Username   string
-	ExpiresAt  time.Time
-	CreatedAt  time.Time
-	UserAgent  string
-	RemoteAddr string
+	TokenHash     string
+	UserID        int64
+	Username      string
+	TOTPEnabled   bool
+	ElevatedUntil *time.Time
+	ExpiresAt     time.Time
+	CreatedAt     time.Time
+	UserAgent     string
+	RemoteAddr    string
+	IsCurrent     bool
+}
+
+// IsElevated reports whether the session currently holds an active elevated-action grant.
+func (s Session) IsElevated(now time.Time) bool {
+	return s.ElevatedUntil != nil && s.ElevatedUntil.After(now)
+}
+
+// AuthChallenge represents a short-lived pending 2FA login or enrollment challenge.
+type AuthChallenge struct {
+	TokenHash        string
+	UserID           int64
+	SessionTokenHash string
+	Purpose          string // login_2fa | enroll_2fa
+	PendingSecret    string
+	Attempts         int
+	ExpiresAt        time.Time
+	RemoteAddr       string
+	UserAgent        string
+	CreatedAt        time.Time
+}
+
+// LoginResult is returned by BeginLogin for either immediate login or a 2FA challenge step.
+type LoginResult struct {
+	User           User
+	SessionToken   string
+	ChallengeToken string
+	Requires2FA    bool
 }
 
 // AuditEntry records a control action or administrative change.
@@ -625,4 +658,120 @@ type RackLiveState struct {
 	Guests      map[int64][]LiveGuest
 	Pools       map[int64][]LivePool
 	ProbesByDev map[int64][]Probe
+}
+
+// ManagedHost represents an arcus-managed machine tracked on /fleet and optionally linked to a rack Device.
+type ManagedHost struct {
+	ID               int64
+	Name             string
+	Address          string
+	SSHPort          int
+	SSHUser          string
+	Enabled          bool
+	AllowRemoteApply bool
+	Tags             string
+	Notes            string
+	DeviceID         *int64
+	DeviceName       string
+	RackID           *int64
+	RackName         string
+	RackMode         string // live | blueprint | ""
+	ConfigVersion    int64
+	MutationSeq      int64
+	NeedsReconcile   bool
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// TagList returns normalized non-empty comma-separated tags for h.
+func (h ManagedHost) TagList() []string {
+	if strings.TrimSpace(h.Tags) == "" {
+		return nil
+	}
+	parts := strings.Split(h.Tags, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// ManagedHostSnapshot caches the latest arcus status -json summary for a ManagedHost.
+type ManagedHostSnapshot struct {
+	HostID              int64
+	CheckedAt           time.Time
+	Reachable           bool
+	Busy                bool
+	SudoProbed          bool
+	SudoReady           bool
+	ArcusVersion        string
+	OSBackend           string
+	StateDir            string
+	DotTracked          bool
+	DotRepoRoot         string
+	DotCommit           string
+	DotDirty            bool
+	PendingSteps        int
+	PendingPlanHash     string
+	RequiresInteractive bool
+	DoctorIssues        int
+	DoctorRepairable    int
+	LastError           string
+	StatusJSON          string
+}
+
+// FleetJob records a status, fetch, merge_plan, preview, apply, on, off, or rollback job.
+type FleetJob struct {
+	ID                int64
+	HostID            int64
+	HostName          string
+	BatchID           string
+	Kind              string // status, fetch, merge_plan, preview, apply, on, off, rollback
+	Actor             string
+	SessionTokenHash  string
+	Status            string // queued, running, succeeded, failed, cancelled, outcome_unknown
+	Action            string
+	TargetRef         string
+	ForceFlag         bool
+	PreviewJobID      *int64
+	ConsumedAt        *time.Time
+	HostConfigVersion int64
+	HostMutationSeq   int64
+	ExpectedPlanHash  string
+	ResultPlanHash    string
+	DotCommitBefore   string
+	DotCommitAfter    string
+	PlanJSON          string
+	StdoutLog         string
+	StderrLog         string
+	ErrorText         string
+	CreatedAt         time.Time
+	StartedAt         *time.Time
+	FinishedAt        *time.Time
+}
+
+// IsMutationKind reports whether a fleet job kind mutates remote host state.
+func IsMutationKind(kind string) bool {
+	switch kind {
+	case "merge_plan", "apply", "on", "off", "rollback":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsActiveStatus reports whether a fleet job is still queued or running.
+func (j FleetJob) IsActiveStatus() bool {
+	return j.Status == "queued" || j.Status == "running"
+}
+
+// ManagedHostWithStatus combines host config with its latest snapshot and key jobs for UI views.
+type ManagedHostWithStatus struct {
+	Host          ManagedHost
+	Snapshot      *ManagedHostSnapshot
+	ActiveJob     *FleetJob
+	LatestPreview *FleetJob
+	LatestUnknown *FleetJob
 }

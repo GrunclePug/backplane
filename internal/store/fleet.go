@@ -1,0 +1,1543 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+)
+
+var (
+	arcusTargetRefRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+)
+
+// ValidateManagedHostFields checks host name, SSH address, SSH user, and SSH port bounds.
+func ValidateManagedHostFields(name, address, sshUser string, sshPort int) error {
+	name = strings.TrimSpace(name)
+	address = strings.TrimSpace(address)
+	sshUser = strings.TrimSpace(sshUser)
+
+	if name == "" || len(name) > 64 || hasControlChar(name) {
+		return errors.New("host name must be 1..64 printable characters")
+	}
+	if address == "" || len(address) > 253 || strings.HasPrefix(address, "-") || hasSpaceOrControl(address) {
+		return errors.New("address must be a non-empty hostname or IP without whitespace, control characters, or a leading '-'")
+	}
+	if sshUser == "" || len(sshUser) > 64 || strings.HasPrefix(sshUser, "-") || hasSpaceOrControl(sshUser) {
+		return errors.New("ssh_user must be non-empty without whitespace, control characters, or a leading '-'")
+	}
+	if sshPort < 1 || sshPort > 65535 {
+		return errors.New("ssh_port must be between 1 and 65535")
+	}
+	return nil
+}
+
+// ValidateArcusTargetRef validates an arcus module or profile name against arcus's grammar.
+func ValidateArcusTargetRef(ref string) error {
+	if !arcusTargetRefRe.MatchString(ref) {
+		return fmt.Errorf("invalid arcus target %q", ref)
+	}
+	return nil
+}
+
+// ValidateHexSHA validates an exact-length lowercase hex digest (40 for git commits, 64 for plan hashes).
+func ValidateHexSHA(raw string, wantLen int) error {
+	if len(raw) != wantLen {
+		return fmt.Errorf("expected %d-char hex digest, got %d", wantLen, len(raw))
+	}
+	for i := range len(raw) {
+		c := raw[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return fmt.Errorf("invalid hex character in digest")
+		}
+	}
+	return nil
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSpaceOrControl(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+const selectManagedHostCols = `
+	h.id, h.name, h.address, h.ssh_port, h.ssh_user, h.enabled, h.allow_remote_apply,
+	h.tags, h.notes, h.device_id, COALESCE(d.name, ''), d.rack_id, COALESCE(r.name, ''), COALESCE(r.mode, ''),
+	h.config_version, h.mutation_seq, h.needs_reconcile, h.created_at, h.updated_at`
+
+const fromManagedHostJoined = `
+	FROM managed_hosts h
+	LEFT JOIN devices d ON d.id = h.device_id
+	LEFT JOIN racks r ON r.id = d.rack_id`
+
+func scanManagedHost(scanner interface{ Scan(...any) error }) (ManagedHost, error) {
+	var h ManagedHost
+	var enabled, allowApply, needsRec int
+	var devID, rackID sql.NullInt64
+	if err := scanner.Scan(
+		&h.ID, &h.Name, &h.Address, &h.SSHPort, &h.SSHUser, &enabled, &allowApply,
+		&h.Tags, &h.Notes, &devID, &h.DeviceName, &rackID, &h.RackName, &h.RackMode,
+		&h.ConfigVersion, &h.MutationSeq, &needsRec, &h.CreatedAt, &h.UpdatedAt,
+	); err != nil {
+		return ManagedHost{}, err
+	}
+	h.Enabled = enabled != 0
+	h.AllowRemoteApply = allowApply != 0
+	h.NeedsReconcile = needsRec != 0
+	if devID.Valid {
+		v := devID.Int64
+		h.DeviceID = &v
+	}
+	if rackID.Valid {
+		v := rackID.Int64
+		h.RackID = &v
+	}
+	return h, nil
+}
+
+// ListManagedHosts returns all registered arcus hosts ordered by name.
+func (s *Store) ListManagedHosts(ctx context.Context) ([]ManagedHost, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` ORDER BY lower(h.name), h.id`)
+	if err != nil {
+		return nil, fmt.Errorf("list managed hosts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []ManagedHost
+	for rows.Next() {
+		h, err := scanManagedHost(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan managed host: %w", err)
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// GetManagedHost returns a single ManagedHost by ID.
+func (s *Store) GetManagedHost(ctx context.Context, id int64) (ManagedHost, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` WHERE h.id = ?`, id)
+	h, err := scanManagedHost(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ManagedHost{}, ErrNotFound
+	}
+	if err != nil {
+		return ManagedHost{}, fmt.Errorf("get managed host %d: %w", id, err)
+	}
+	return h, nil
+}
+
+// GetManagedHostByDeviceID returns the ManagedHost linked to a rack Device, or ErrNotFound.
+func (s *Store) GetManagedHostByDeviceID(ctx context.Context, deviceID int64) (ManagedHost, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` WHERE h.device_id = ?`, deviceID)
+	h, err := scanManagedHost(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ManagedHost{}, ErrNotFound
+	}
+	if err != nil {
+		return ManagedHost{}, fmt.Errorf("get managed host by device %d: %w", deviceID, err)
+	}
+	return h, nil
+}
+
+// LinkableDevice is a rack device eligible to be linked to a ManagedHost.
+type LinkableDevice struct {
+	DeviceID   int64
+	DeviceName string
+	RackID     int64
+	RackName   string
+	MgmtIP     string
+}
+
+// ListLinkableDevices returns devices in live racks not already linked to another ManagedHost.
+func (s *Store) ListLinkableDevices(ctx context.Context, currentHostID int64) ([]LinkableDevice, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT d.id, d.name, r.id, r.name, d.mgmt_ip
+		 FROM devices d
+		 JOIN racks r ON r.id = d.rack_id
+		 LEFT JOIN managed_hosts h ON h.device_id = d.id
+		 WHERE r.mode <> 'blueprint'
+		   AND (h.id IS NULL OR h.id = ?)
+		 ORDER BY lower(r.name), lower(d.name)`,
+		currentHostID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list linkable devices: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []LinkableDevice
+	for rows.Next() {
+		var ld LinkableDevice
+		if err := rows.Scan(&ld.DeviceID, &ld.DeviceName, &ld.RackID, &ld.RackName, &ld.MgmtIP); err != nil {
+			return nil, fmt.Errorf("scan linkable device: %w", err)
+		}
+		out = append(out, ld)
+	}
+	return out, rows.Err()
+}
+
+// CreateManagedHost validates and inserts a new ManagedHost.
+func (s *Store) CreateManagedHost(ctx context.Context, h ManagedHost) (ManagedHost, error) {
+	h.Name = strings.TrimSpace(h.Name)
+	h.Address = strings.TrimSpace(h.Address)
+	h.SSHUser = strings.TrimSpace(h.SSHUser)
+	h.Tags = normalizeTags(h.Tags)
+	if h.SSHPort == 0 {
+		h.SSHPort = 22
+	}
+	if err := ValidateManagedHostFields(h.Name, h.Address, h.SSHUser, h.SSHPort); err != nil {
+		return ManagedHost{}, err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ManagedHost{}, fmt.Errorf("begin create host tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var devID any
+	if h.DeviceID != nil && *h.DeviceID > 0 {
+		if err := checkLinkableDeviceTx(ctx, tx, *h.DeviceID, 0); err != nil {
+			return ManagedHost{}, err
+		}
+		devID = *h.DeviceID
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, enabled, allow_remote_apply, tags, notes, device_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		h.Name, h.Address, h.SSHPort, h.SSHUser, boolToInt(h.Enabled), boolToInt(h.AllowRemoteApply), h.Tags, h.Notes, devID,
+	)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return ManagedHost{}, fmt.Errorf("%w: host name, SSH target, or linked device already exists", ErrConflict)
+		}
+		return ManagedHost{}, fmt.Errorf("insert managed host: %w", err)
+	}
+	id, _ := res.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return ManagedHost{}, fmt.Errorf("commit create host: %w", err)
+	}
+	return s.GetManagedHost(ctx, id)
+}
+
+// UpdateManagedHost validates and updates an existing ManagedHost, bumping config_version
+// and resetting cached sudo_probed/sudo_ready if the SSH target changes.
+func (s *Store) UpdateManagedHost(ctx context.Context, h ManagedHost) (ManagedHost, error) {
+	h.Name = strings.TrimSpace(h.Name)
+	h.Address = strings.TrimSpace(h.Address)
+	h.SSHUser = strings.TrimSpace(h.SSHUser)
+	h.Tags = normalizeTags(h.Tags)
+	if h.SSHPort == 0 {
+		h.SSHPort = 22
+	}
+	if err := ValidateManagedHostFields(h.Name, h.Address, h.SSHUser, h.SSHPort); err != nil {
+		return ManagedHost{}, err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ManagedHost{}, fmt.Errorf("begin update host tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var prevAddr, prevUser string
+	var prevPort int
+	err = tx.QueryRowContext(ctx,
+		`SELECT address, ssh_port, ssh_user FROM managed_hosts WHERE id = ?`, h.ID,
+	).Scan(&prevAddr, &prevPort, &prevUser)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ManagedHost{}, ErrNotFound
+	}
+	if err != nil {
+		return ManagedHost{}, fmt.Errorf("load existing host: %w", err)
+	}
+
+	var devID any
+	if h.DeviceID != nil && *h.DeviceID > 0 {
+		if err := checkLinkableDeviceTx(ctx, tx, *h.DeviceID, h.ID); err != nil {
+			return ManagedHost{}, err
+		}
+		devID = *h.DeviceID
+	}
+
+	targetChanged := prevAddr != h.Address || prevPort != h.SSHPort || prevUser != h.SSHUser
+	if targetChanged {
+		var running int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM fleet_jobs WHERE host_id = ? AND status = 'running'`, h.ID,
+		).Scan(&running); err != nil {
+			return ManagedHost{}, fmt.Errorf("check running jobs: %w", err)
+		}
+		if running > 0 {
+			return ManagedHost{}, fmt.Errorf("%w: cannot change SSH target while a fleet job is running", ErrConflict)
+		}
+		// Never carry remote-apply opt-in or stale snapshot/repo metadata onto a retargeted host.
+		h.AllowRemoteApply = false
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE managed_hosts
+		 SET name = ?, address = ?, ssh_port = ?, ssh_user = ?, enabled = ?, allow_remote_apply = ?,
+		     tags = ?, notes = ?, device_id = ?, config_version = config_version + 1, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ?`,
+		h.Name, h.Address, h.SSHPort, h.SSHUser, boolToInt(h.Enabled), boolToInt(h.AllowRemoteApply),
+		h.Tags, h.Notes, devID, h.ID,
+	); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return ManagedHost{}, fmt.Errorf("%w: host name, SSH target, or linked device already exists", ErrConflict)
+		}
+		return ManagedHost{}, fmt.Errorf("update managed host: %w", err)
+	}
+
+	if targetChanged {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM managed_host_snapshots WHERE host_id = ?`, h.ID); err != nil {
+			return ManagedHost{}, fmt.Errorf("clear snapshot on target change: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return ManagedHost{}, fmt.Errorf("commit update host: %w", err)
+	}
+	return s.GetManagedHost(ctx, h.ID)
+}
+
+// DeleteManagedHost deletes a host unless it currently has a running fleet job.
+func (s *Store) DeleteManagedHost(ctx context.Context, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete host tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var running int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM fleet_jobs WHERE host_id = ? AND status = 'running'`, id,
+	).Scan(&running); err != nil {
+		return fmt.Errorf("check running fleet jobs: %w", err)
+	}
+	if running > 0 {
+		return fmt.Errorf("%w: cannot delete host while a fleet job is running", ErrConflict)
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM managed_hosts WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete managed host: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
+// ClearHostReconcile clears needs_reconcile only when no job is running and a fresh, healthy,
+// non-busy snapshot exists from after the latest outcome_unknown job finished.
+func (s *Store) ClearHostReconcile(ctx context.Context, hostID int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin reconcile tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var needsRec int
+	err = tx.QueryRowContext(ctx, `SELECT needs_reconcile FROM managed_hosts WHERE id = ?`, hostID).Scan(&needsRec)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("load host reconcile state: %w", err)
+	}
+	if needsRec == 0 {
+		return nil
+	}
+
+	var running int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM fleet_jobs WHERE host_id = ? AND status = 'running'`, hostID).Scan(&running); err != nil {
+		return fmt.Errorf("check running jobs: %w", err)
+	}
+	if running > 0 {
+		return fmt.Errorf("%w: cannot clear reconcile while a job is running", ErrConflict)
+	}
+
+	var checkedAt time.Time
+	var reachable, busy int
+	var lastErr string
+	err = tx.QueryRowContext(ctx,
+		`SELECT checked_at, reachable, busy, last_error FROM managed_host_snapshots WHERE host_id = ?`,
+		hostID,
+	).Scan(&checkedAt, &reachable, &busy, &lastErr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: run Check first before clearing reconcile", ErrConflict)
+	}
+	if err != nil {
+		return fmt.Errorf("load host snapshot: %w", err)
+	}
+	if reachable == 0 || busy != 0 || strings.TrimSpace(lastErr) != "" {
+		return fmt.Errorf("%w: latest host snapshot must be reachable, not busy, and error-free", ErrConflict)
+	}
+
+	var unknownFinished sql.NullTime
+	var unknownCreated time.Time
+	err = tx.QueryRowContext(ctx,
+		`SELECT finished_at, created_at FROM fleet_jobs
+		 WHERE host_id = ? AND status = 'outcome_unknown'
+		 ORDER BY COALESCE(finished_at, created_at) DESC, id DESC LIMIT 1`,
+		hostID,
+	).Scan(&unknownFinished, &unknownCreated)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("load latest outcome_unknown: %w", err)
+	}
+	if err == nil {
+		latestUnknown := unknownCreated.UTC()
+		if unknownFinished.Valid {
+			latestUnknown = unknownFinished.Time.UTC()
+		}
+		if !checkedAt.UTC().After(latestUnknown) {
+			return fmt.Errorf("%w: run a fresh Check after the unknown-outcome job finished", ErrConflict)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE managed_hosts SET needs_reconcile = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		hostID,
+	); err != nil {
+		return fmt.Errorf("clear needs_reconcile: %w", err)
+	}
+	return tx.Commit()
+}
+
+// GetManagedHostSnapshot returns the latest status snapshot for hostID, or ErrNotFound.
+func (s *Store) GetManagedHostSnapshot(ctx context.Context, hostID int64) (ManagedHostSnapshot, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
+		        dot_tracked, dot_repo_root, dot_commit, dot_dirty, pending_steps, pending_plan_hash,
+		        requires_interactive, doctor_issues, doctor_repairable, last_error, status_json
+		 FROM managed_host_snapshots WHERE host_id = ?`,
+		hostID,
+	)
+	snap, err := scanSnapshot(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ManagedHostSnapshot{}, ErrNotFound
+	}
+	if err != nil {
+		return ManagedHostSnapshot{}, fmt.Errorf("get host snapshot %d: %w", hostID, err)
+	}
+	return snap, nil
+}
+
+// UpsertManagedHostSnapshot writes the latest status snapshot.
+// When snap.SudoProbed is false, previously cached (sudo_probed, sudo_ready) values are preserved.
+// When expectedConfigVersion > 0, the write is silently skipped if the host was deleted or retargeted
+// (config_version changed), preventing stale snapshots from overwriting a replacement host.
+func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostSnapshot, expectedConfigVersion int64) error {
+	if snap.CheckedAt.IsZero() {
+		snap.CheckedAt = time.Now().UTC()
+	}
+	if snap.StatusJSON == "" {
+		snap.StatusJSON = "{}"
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin upsert host snapshot %d: %w", snap.HostID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if expectedConfigVersion > 0 {
+		var curVersion int64
+		err := tx.QueryRowContext(ctx, `SELECT config_version FROM managed_hosts WHERE id = ?`, snap.HostID).Scan(&curVersion)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("check host %d config_version: %w", snap.HostID, err)
+		}
+		if curVersion != expectedConfigVersion {
+			return nil
+		}
+	}
+
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO managed_host_snapshots (
+			host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
+			dot_tracked, dot_repo_root, dot_commit, dot_dirty, pending_steps, pending_plan_hash,
+			requires_interactive, doctor_issues, doctor_repairable, last_error, status_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(host_id) DO UPDATE SET
+			checked_at = excluded.checked_at,
+			reachable = excluded.reachable,
+			busy = excluded.busy,
+			sudo_probed = CASE WHEN excluded.sudo_probed != 0 THEN excluded.sudo_probed ELSE managed_host_snapshots.sudo_probed END,
+			sudo_ready = CASE WHEN excluded.sudo_probed != 0 THEN excluded.sudo_ready ELSE managed_host_snapshots.sudo_ready END,
+			arcus_version = CASE WHEN excluded.reachable != 0 AND excluded.arcus_version <> '' THEN excluded.arcus_version ELSE managed_host_snapshots.arcus_version END,
+			os_backend = CASE WHEN excluded.reachable != 0 AND excluded.os_backend <> '' THEN excluded.os_backend ELSE managed_host_snapshots.os_backend END,
+			state_dir = CASE WHEN excluded.reachable != 0 AND excluded.state_dir <> '' THEN excluded.state_dir ELSE managed_host_snapshots.state_dir END,
+			dot_tracked = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_tracked ELSE managed_host_snapshots.dot_tracked END,
+			dot_repo_root = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_repo_root ELSE managed_host_snapshots.dot_repo_root END,
+			dot_commit = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_commit ELSE managed_host_snapshots.dot_commit END,
+			dot_dirty = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_dirty ELSE managed_host_snapshots.dot_dirty END,
+			pending_steps = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.pending_steps ELSE managed_host_snapshots.pending_steps END,
+			pending_plan_hash = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.pending_plan_hash ELSE managed_host_snapshots.pending_plan_hash END,
+			requires_interactive = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.requires_interactive ELSE managed_host_snapshots.requires_interactive END,
+			doctor_issues = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.doctor_issues ELSE managed_host_snapshots.doctor_issues END,
+			doctor_repairable = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.doctor_repairable ELSE managed_host_snapshots.doctor_repairable END,
+			last_error = excluded.last_error,
+			status_json = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 AND excluded.status_json <> '{}' THEN excluded.status_json ELSE managed_host_snapshots.status_json END`,
+		snap.HostID, snap.CheckedAt.UTC(), boolToInt(snap.Reachable), boolToInt(snap.Busy),
+		boolToInt(snap.SudoProbed), boolToInt(snap.SudoReady), snap.ArcusVersion, snap.OSBackend, snap.StateDir,
+		boolToInt(snap.DotTracked), snap.DotRepoRoot, snap.DotCommit, boolToInt(snap.DotDirty),
+		snap.PendingSteps, snap.PendingPlanHash, boolToInt(snap.RequiresInteractive),
+		snap.DoctorIssues, snap.DoctorRepairable, snap.LastError, snap.StatusJSON,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert host snapshot %d: %w", snap.HostID, err)
+	}
+	return tx.Commit()
+}
+
+// ListManagedHostsWithStatus loads all hosts paired with their snapshot, active job, latest unconsumed preview,
+// and latest outcome_unknown job.
+func (s *Store) ListManagedHostsWithStatus(ctx context.Context) ([]ManagedHostWithStatus, error) {
+	hosts, err := s.ListManagedHosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snaps := make(map[int64]ManagedHostSnapshot, len(hosts))
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
+		        dot_tracked, dot_repo_root, dot_commit, dot_dirty, pending_steps, pending_plan_hash,
+		        requires_interactive, doctor_issues, doctor_repairable, last_error, status_json
+		 FROM managed_host_snapshots`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list host snapshots: %w", err)
+	}
+	for rows.Next() {
+		snap, err := scanSnapshot(rows)
+		if err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan host snapshot: %w", err)
+		}
+		snaps[snap.HostID] = snap
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	activeJobs, err := s.ListActiveFleetJobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	activeByHost := make(map[int64]FleetJob, len(activeJobs))
+	for _, j := range activeJobs {
+		if _, exists := activeByHost[j.HostID]; !exists || j.Status == "running" {
+			activeByHost[j.HostID] = j
+		}
+	}
+
+	previewsByHost, err := s.ListLatestUnconsumedPreviews(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unknownByHost, err := s.listLatestUnknownByHost(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]ManagedHostWithStatus, 0, len(hosts))
+	for _, h := range hosts {
+		item := ManagedHostWithStatus{Host: h}
+		if snap, ok := snaps[h.ID]; ok {
+			sc := snap
+			item.Snapshot = &sc
+		}
+		if aj, ok := activeByHost[h.ID]; ok {
+			jc := aj
+			item.ActiveJob = &jc
+		}
+		if pj, ok := previewsByHost[h.ID]; ok {
+			pc := pj
+			item.LatestPreview = &pc
+		}
+		if uj, ok := unknownByHost[h.ID]; ok {
+			uc := uj
+			item.LatestUnknown = &uc
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+const selectFleetJobCols = `
+	j.id, j.host_id, COALESCE(h.name, ''), j.batch_id, j.kind, j.actor, j.session_token_hash, j.status,
+	j.action, j.target_ref, j.force_flag, j.preview_job_id, j.consumed_at,
+	j.host_config_version, j.host_mutation_seq, j.expected_plan_hash, j.result_plan_hash,
+	j.dot_commit_before, j.dot_commit_after, j.plan_json, j.stdout_log, j.stderr_log, j.error_text,
+	j.created_at, j.started_at, j.finished_at`
+
+func scanFleetJob(scanner interface{ Scan(...any) error }) (FleetJob, error) {
+	var j FleetJob
+	var force int
+	var previewID sql.NullInt64
+	var consumedAt, startedAt, finishedAt sql.NullTime
+	if err := scanner.Scan(
+		&j.ID, &j.HostID, &j.HostName, &j.BatchID, &j.Kind, &j.Actor, &j.SessionTokenHash, &j.Status,
+		&j.Action, &j.TargetRef, &force, &previewID, &consumedAt,
+		&j.HostConfigVersion, &j.HostMutationSeq, &j.ExpectedPlanHash, &j.ResultPlanHash,
+		&j.DotCommitBefore, &j.DotCommitAfter, &j.PlanJSON, &j.StdoutLog, &j.StderrLog, &j.ErrorText,
+		&j.CreatedAt, &startedAt, &finishedAt,
+	); err != nil {
+		return FleetJob{}, err
+	}
+	j.ForceFlag = force != 0
+	if previewID.Valid {
+		v := previewID.Int64
+		j.PreviewJobID = &v
+	}
+	if consumedAt.Valid {
+		t := consumedAt.Time.UTC()
+		j.ConsumedAt = &t
+	}
+	if startedAt.Valid {
+		t := startedAt.Time.UTC()
+		j.StartedAt = &t
+	}
+	if finishedAt.Valid {
+		t := finishedAt.Time.UTC()
+		j.FinishedAt = &t
+	}
+	return j, nil
+}
+
+// CreateFleetJob inserts a new queued fleet job row and returns it within the same transaction.
+func (s *Store) CreateFleetJob(ctx context.Context, j FleetJob) (FleetJob, error) {
+	if j.Status == "" {
+		j.Status = "queued"
+	}
+	var previewID any
+	if j.PreviewJobID != nil && *j.PreviewJobID > 0 {
+		previewID = *j.PreviewJobID
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("begin create fleet job tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO fleet_jobs (
+			host_id, batch_id, kind, actor, session_token_hash, status,
+			action, target_ref, force_flag, preview_job_id,
+			host_config_version, host_mutation_seq, expected_plan_hash, dot_commit_before
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		j.HostID, j.BatchID, j.Kind, j.Actor, j.SessionTokenHash, j.Status,
+		j.Action, j.TargetRef, boolToInt(j.ForceFlag), previewID,
+		j.HostConfigVersion, j.HostMutationSeq, j.ExpectedPlanHash, j.DotCommitBefore,
+	)
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("insert fleet job: %w", err)
+	}
+	id, _ := res.LastInsertId()
+	created, err := getFleetJobTx(ctx, tx, id)
+	if err != nil {
+		return FleetJob{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return FleetJob{}, fmt.Errorf("commit create fleet job: %w", err)
+	}
+	return created, nil
+}
+
+// ClaimPreviewForApply atomically verifies all preview-to-apply preconditions inside a single
+// BEGIN IMMEDIATE transaction, marks the preview row's consumed_at, and inserts the queued apply job.
+func (s *Store) ClaimPreviewForApply(
+	ctx context.Context,
+	previewJobID int64,
+	actor, sessionTokenHash, batchID string,
+	validatePreview func(host ManagedHost, snap ManagedHostSnapshot, preview FleetJob) error,
+) (FleetJob, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("begin claim preview tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+
+	// 1. Re-verify submitting session elevation and user 2FA status.
+	var elev sql.NullTime
+	var totpEnabled int
+	err = tx.QueryRowContext(ctx,
+		`SELECT s.elevated_until, u.totp_enabled
+		 FROM sessions s
+		 JOIN users u ON u.id = s.user_id
+		 WHERE s.token_hash = ? AND s.expires_at > ?`,
+		sessionTokenHash, now,
+	).Scan(&elev, &totpEnabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FleetJob{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("check session elevation: %w", err)
+	}
+	if totpEnabled == 0 {
+		return FleetJob{}, ErrTOTPRequired
+	}
+	if !elev.Valid || !elev.Time.UTC().After(now) {
+		return FleetJob{}, ErrElevatedRequired
+	}
+
+	// 2. Load preview job row.
+	row := tx.QueryRowContext(ctx,
+		`SELECT `+selectFleetJobCols+`
+		 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
+		 WHERE j.id = ?`,
+		previewJobID,
+	)
+	preview, err := scanFleetJob(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FleetJob{}, ErrNotFound
+	}
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("load preview job %d: %w", previewJobID, err)
+	}
+	if preview.Kind != "preview" && preview.Kind != "merge_plan" {
+		return FleetJob{}, fmt.Errorf("%w: job %d is not a preview job", ErrConflict, previewJobID)
+	}
+	if preview.Status != "succeeded" {
+		return FleetJob{}, fmt.Errorf("%w: preview job %d did not succeed", ErrConflict, previewJobID)
+	}
+	if preview.ConsumedAt != nil {
+		return FleetJob{}, fmt.Errorf("%w: preview job %d has already been applied", ErrConflict, previewJobID)
+	}
+	if err := ValidateHexSHA(preview.ResultPlanHash, 64); err != nil {
+		return FleetJob{}, fmt.Errorf("%w: preview job %d has no valid plan hash", ErrConflict, previewJobID)
+	}
+
+	// 3. Load host and verify live/enabled/opted-in/reconcile/version/mutation_seq.
+	hRow := tx.QueryRowContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` WHERE h.id = ?`, preview.HostID)
+	host, err := scanManagedHost(hRow)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FleetJob{}, ErrNotFound
+	}
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("load host for preview: %w", err)
+	}
+	if !host.Enabled {
+		return FleetJob{}, fmt.Errorf("%w: host %s is disabled", ErrConflict, host.Name)
+	}
+	if !host.AllowRemoteApply {
+		return FleetJob{}, fmt.Errorf("%w: remote apply is disabled on host %s", ErrConflict, host.Name)
+	}
+	if host.NeedsReconcile {
+		return FleetJob{}, fmt.Errorf("%w: host %s requires reconciliation before applying", ErrConflict, host.Name)
+	}
+	if host.RackMode == "blueprint" {
+		return FleetJob{}, fmt.Errorf("%w: host %s is linked to a Blueprint rack", ErrConflict, host.Name)
+	}
+	if host.ConfigVersion != preview.HostConfigVersion {
+		return FleetJob{}, fmt.Errorf("%w: host %s configuration changed since preview; re-preview first", ErrConflict, host.Name)
+	}
+	if host.MutationSeq != preview.HostMutationSeq {
+		return FleetJob{}, fmt.Errorf("%w: host %s changed since preview; re-preview first", ErrConflict, host.Name)
+	}
+
+	// 4. Load snapshot and require sudo_ready = 1.
+	sRow := tx.QueryRowContext(ctx,
+		`SELECT host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
+		        dot_tracked, dot_repo_root, dot_commit, dot_dirty, pending_steps, pending_plan_hash,
+		        requires_interactive, doctor_issues, doctor_repairable, last_error, status_json
+		 FROM managed_host_snapshots WHERE host_id = ?`,
+		host.ID,
+	)
+	snap, err := scanSnapshot(sRow)
+	if errors.Is(err, sql.ErrNoRows) || !snap.SudoReady {
+		return FleetJob{}, fmt.Errorf("%w: host %s has not passed non-interactive sudo readiness check (run Check first)", ErrConflict, host.Name)
+	}
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("load snapshot for preview: %w", err)
+	}
+
+	// 5. Caller-level validation of preview plan JSON (dot clean, not requires_interactive, valid action/target).
+	if validatePreview != nil {
+		if err := validatePreview(host, snap, preview); err != nil {
+			return FleetJob{}, err
+		}
+	}
+
+	// 6. Atomically claim single-use consumption on the preview row itself.
+	claimRes, err := tx.ExecContext(ctx,
+		`UPDATE fleet_jobs SET consumed_at = ?
+		 WHERE id = ? AND consumed_at IS NULL AND status = 'succeeded' AND kind IN ('preview', 'merge_plan')`,
+		now, preview.ID,
+	)
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("claim preview job %d: %w", preview.ID, err)
+	}
+	if n, _ := claimRes.RowsAffected(); n != 1 {
+		return FleetJob{}, fmt.Errorf("%w: preview job %d was already claimed", ErrConflict, preview.ID)
+	}
+
+	action := preview.Action
+	targetRef := preview.TargetRef
+	forceFlag := preview.ForceFlag
+	if preview.Kind == "merge_plan" {
+		action = "apply"
+		targetRef = ""
+		forceFlag = false
+	} else if action == "" {
+		action = "apply"
+	}
+	insRes, err := tx.ExecContext(ctx,
+		`INSERT INTO fleet_jobs (
+			host_id, batch_id, kind, actor, session_token_hash, status,
+			action, target_ref, force_flag, preview_job_id,
+			host_config_version, host_mutation_seq, expected_plan_hash, dot_commit_before
+		) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
+		host.ID, batchID, action, actor, sessionTokenHash,
+		action, targetRef, boolToInt(forceFlag), preview.ID,
+		host.ConfigVersion, host.MutationSeq, preview.ResultPlanHash, snap.DotCommit,
+	)
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("insert apply job: %w", err)
+	}
+	newJobID, _ := insRes.LastInsertId()
+	created, err := getFleetJobTx(ctx, tx, newJobID)
+	if err != nil {
+		return FleetJob{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return FleetJob{}, fmt.Errorf("commit claim preview: %w", err)
+	}
+	return created, nil
+}
+
+func getFleetJobTx(ctx context.Context, tx *sql.Tx, id int64) (FleetJob, error) {
+	row := tx.QueryRowContext(ctx,
+		`SELECT `+selectFleetJobCols+`
+		 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
+		 WHERE j.id = ?`,
+		id,
+	)
+	j, err := scanFleetJob(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FleetJob{}, ErrNotFound
+	}
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("get fleet job %d: %w", id, err)
+	}
+	return j, nil
+}
+
+// GetFleetJob returns a single FleetJob by ID.
+func (s *Store) GetFleetJob(ctx context.Context, id int64) (FleetJob, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+selectFleetJobCols+`
+		 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
+		 WHERE j.id = ?`,
+		id,
+	)
+	j, err := scanFleetJob(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FleetJob{}, ErrNotFound
+	}
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("get fleet job %d: %w", id, err)
+	}
+	return j, nil
+}
+
+// ListFleetJobs returns recent jobs for hostID (or across all hosts when hostID == 0).
+func (s *Store) ListFleetJobs(ctx context.Context, hostID int64, limit int) ([]FleetJob, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var rows *sql.Rows
+	var err error
+	if hostID > 0 {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT `+selectFleetJobCols+`
+			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
+			 WHERE j.host_id = ?
+			 ORDER BY j.id DESC LIMIT ?`,
+			hostID, limit,
+		)
+	} else {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT `+selectFleetJobCols+`
+			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
+			 ORDER BY j.id DESC LIMIT ?`,
+			limit,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list fleet jobs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []FleetJob
+	for rows.Next() {
+		j, err := scanFleetJob(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan fleet job: %w", err)
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// ListActiveFleetJobs returns all queued or running jobs across the fleet.
+func (s *Store) ListActiveFleetJobs(ctx context.Context) ([]FleetJob, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+selectFleetJobCols+`
+		 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
+		 WHERE j.status IN ('queued', 'running')
+		 ORDER BY CASE j.status WHEN 'running' THEN 0 ELSE 1 END, j.id ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list active fleet jobs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []FleetJob
+	for rows.Next() {
+		j, err := scanFleetJob(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan active fleet job: %w", err)
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// ListLatestUnconsumedPreviews returns the newest succeeded, unconsumed preview/merge_plan job per host.
+func (s *Store) ListLatestUnconsumedPreviews(ctx context.Context) (map[int64]FleetJob, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+selectFleetJobCols+`
+		 FROM fleet_jobs j
+		 LEFT JOIN managed_hosts h ON h.id = j.host_id
+		 WHERE j.id IN (
+			SELECT MAX(id) FROM fleet_jobs
+			WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL
+			GROUP BY host_id
+		 )`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list latest previews: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[int64]FleetJob)
+	for rows.Next() {
+		j, err := scanFleetJob(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan latest preview: %w", err)
+		}
+		out[j.HostID] = j
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) listLatestUnknownByHost(ctx context.Context) (map[int64]FleetJob, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+selectFleetJobCols+`
+		 FROM fleet_jobs j
+		 LEFT JOIN managed_hosts h ON h.id = j.host_id
+		 WHERE j.id IN (
+			SELECT MAX(id) FROM fleet_jobs WHERE status = 'outcome_unknown' GROUP BY host_id
+		 )`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list latest unknown jobs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[int64]FleetJob)
+	for rows.Next() {
+		j, err := scanFleetJob(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan latest unknown job: %w", err)
+		}
+		out[j.HostID] = j
+	}
+	return out, rows.Err()
+}
+
+// CreateMergePlanJob atomically verifies session elevation, TOTP, host opt-in/reconcile/live-rack
+// invariants, snapshot repo paths, and that pinnedSHA matches this host's latest succeeded fetch
+// at its current config_version, then inserts a queued merge_plan job row.
+func (s *Store) CreateMergePlanJob(
+	ctx context.Context,
+	hostID int64,
+	actor, sessionTokenHash, batchID, pinnedSHA string,
+) (FleetJob, error) {
+	if err := ValidateHexSHA(pinnedSHA, 40); err != nil {
+		return FleetJob{}, fmt.Errorf("invalid pinned commit SHA: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("begin create merge_plan tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	if err := verifyElevated2FASessionTx(ctx, tx, sessionTokenHash, now); err != nil {
+		return FleetJob{}, err
+	}
+	host, err := loadManagedHostTx(ctx, tx, hostID)
+	if err != nil {
+		return FleetJob{}, err
+	}
+	if err := checkHostMutable(host, 0); err != nil {
+		return FleetJob{}, err
+	}
+	snap, err := loadSnapshotTx(ctx, tx, host.ID)
+	if err != nil || !snap.DotTracked || strings.TrimSpace(snap.DotRepoRoot) == "" || strings.TrimSpace(snap.StateDir) == "" {
+		return FleetJob{}, fmt.Errorf("%w: run Check first on a host with a tracked dot repo and state_dir", ErrConflict)
+	}
+
+	// Tie pinnedSHA strictly to this host's latest succeeded fetch at its current config_version.
+	var fetchCommitAfter, fetchPlanJSON string
+	var fetchCfgVer int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT dot_commit_after, plan_json, host_config_version
+		 FROM fleet_jobs
+		 WHERE host_id = ? AND kind = 'fetch' AND status = 'succeeded'
+		 ORDER BY id DESC LIMIT 1`,
+		host.ID,
+	).Scan(&fetchCommitAfter, &fetchPlanJSON, &fetchCfgVer)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FleetJob{}, fmt.Errorf("%w: run Fetch on %s before running Merge & Plan", ErrConflict, host.Name)
+	}
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("load latest fetch for %s: %w", host.Name, err)
+	}
+	if fetchCfgVer != host.ConfigVersion {
+		return FleetJob{}, fmt.Errorf("%w: host %s configuration changed since last Fetch; run Fetch again", ErrConflict, host.Name)
+	}
+	if fetchCommitAfter != pinnedSHA {
+		return FleetJob{}, fmt.Errorf("%w: pinned commit %s does not match %s's latest fetched upstream commit (%s)", ErrConflict, pinnedSHA[:10], host.Name, fetchCommitAfter)
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO fleet_jobs (
+			host_id, batch_id, kind, actor, session_token_hash, status,
+			action, target_ref, force_flag,
+			host_config_version, host_mutation_seq, dot_commit_before, plan_json
+		) VALUES (?, ?, 'merge_plan', ?, ?, 'queued', 'apply', ?, 0, ?, ?, ?, ?)`,
+		host.ID, batchID, actor, sessionTokenHash,
+		pinnedSHA, host.ConfigVersion, host.MutationSeq, snap.DotCommit, fetchPlanJSON,
+	)
+	if err != nil {
+		return FleetJob{}, fmt.Errorf("insert merge_plan job: %w", err)
+	}
+	newID, _ := res.LastInsertId()
+	created, err := getFleetJobTx(ctx, tx, newID)
+	if err != nil {
+		return FleetJob{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return FleetJob{}, fmt.Errorf("commit merge_plan job: %w", err)
+	}
+	return created, nil
+}
+
+// StartMutationJob atomically reloads a queued mutation job, re-verifies all security and state
+// preconditions (session elevation + 2FA, host enabled/allow_remote_apply/!needs_reconcile/!blueprint,
+// config_version, mutation_seq, snapshot readiness), and transitions status from queued -> running
+// in one BEGIN IMMEDIATE transaction. If any precondition fails, the job is marked failed in the same tx.
+func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, ManagedHost, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return FleetJob{}, ManagedHost{}, fmt.Errorf("begin start mutation tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	row := tx.QueryRowContext(ctx,
+		`SELECT `+selectFleetJobCols+`
+		 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
+		 WHERE j.id = ?`,
+		jobID,
+	)
+	job, err := scanFleetJob(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FleetJob{}, ManagedHost{}, ErrNotFound
+	}
+	if err != nil {
+		return FleetJob{}, ManagedHost{}, fmt.Errorf("load queued mutation %d: %w", jobID, err)
+	}
+	if job.Status != "queued" {
+		return FleetJob{}, ManagedHost{}, ErrNotFound
+	}
+
+	now := time.Now().UTC()
+	failTx := func(reason error) (FleetJob, ManagedHost, error) {
+		_, _ = tx.ExecContext(ctx,
+			`UPDATE fleet_jobs SET status = 'failed', error_text = ?, finished_at = ? WHERE id = ? AND status = 'queued'`,
+			"precondition check failed before start: "+reason.Error(), now, job.ID,
+		)
+		if cErr := tx.Commit(); cErr != nil {
+			return FleetJob{}, ManagedHost{}, fmt.Errorf("commit failed precondition: %w", cErr)
+		}
+		return FleetJob{}, ManagedHost{}, reason
+	}
+
+	if err := verifyElevated2FASessionTx(ctx, tx, job.SessionTokenHash, now); err != nil {
+		return failTx(err)
+	}
+	host, err := loadManagedHostTx(ctx, tx, job.HostID)
+	if err != nil {
+		return failTx(err)
+	}
+	if err := checkHostMutable(host, job.HostConfigVersion); err != nil {
+		return failTx(err)
+	}
+
+	snap, snapErr := loadSnapshotTx(ctx, tx, host.ID)
+	if job.Kind == "merge_plan" {
+		if snapErr != nil || !snap.DotTracked || strings.TrimSpace(snap.DotRepoRoot) == "" || strings.TrimSpace(snap.StateDir) == "" {
+			return failTx(fmt.Errorf("%w: host snapshot missing tracked dot_repo_root or state_dir", ErrConflict))
+		}
+	} else {
+		if host.MutationSeq != job.HostMutationSeq {
+			return failTx(fmt.Errorf("%w: host %s changed since preview; re-preview before applying", ErrConflict, host.Name))
+		}
+		if snapErr != nil || !snap.SudoReady {
+			return failTx(fmt.Errorf("%w: host %s sudo_ready check is not passing; run Check first", ErrConflict, host.Name))
+		}
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE fleet_jobs SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'`,
+		now, job.ID,
+	)
+	if err != nil {
+		return FleetJob{}, ManagedHost{}, fmt.Errorf("mark mutation %d running: %w", job.ID, err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return FleetJob{}, ManagedHost{}, ErrNotFound
+	}
+	if err := ctx.Err(); err != nil {
+		return FleetJob{}, ManagedHost{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return FleetJob{}, ManagedHost{}, fmt.Errorf("commit start mutation %d: %w", job.ID, err)
+	}
+	job.Status = "running"
+	job.StartedAt = &now
+	return job, host, nil
+}
+
+// StartReadJob atomically validates a queued read job's host is enabled and live, refreshes the job's
+// recorded host_config_version and host_mutation_seq to the host's current state at execution time,
+// and transitions status from queued -> running.
+func (s *Store) StartReadJob(ctx context.Context, jobID int64) (FleetJob, ManagedHost, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return FleetJob{}, ManagedHost{}, fmt.Errorf("begin start read job tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	row := tx.QueryRowContext(ctx,
+		`SELECT `+selectFleetJobCols+`
+		 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
+		 WHERE j.id = ?`,
+		jobID,
+	)
+	job, err := scanFleetJob(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FleetJob{}, ManagedHost{}, ErrNotFound
+	}
+	if err != nil {
+		return FleetJob{}, ManagedHost{}, fmt.Errorf("load queued read job %d: %w", jobID, err)
+	}
+	if job.Status != "queued" {
+		return FleetJob{}, ManagedHost{}, ErrNotFound
+	}
+
+	now := time.Now().UTC()
+	host, err := loadManagedHostTx(ctx, tx, job.HostID)
+	if err != nil || !host.Enabled || host.RackMode == "blueprint" {
+		msg := "host unavailable or disabled"
+		if err != nil {
+			msg = err.Error()
+		} else if host.RackMode == "blueprint" {
+			msg = "host is linked to a Blueprint rack"
+		}
+		_, _ = tx.ExecContext(ctx,
+			`UPDATE fleet_jobs SET status = 'failed', error_text = ?, finished_at = ? WHERE id = ? AND status = 'queued'`,
+			msg, now, job.ID,
+		)
+		_ = tx.Commit()
+		return FleetJob{}, ManagedHost{}, fmt.Errorf("%w: %s", ErrConflict, msg)
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE fleet_jobs
+		 SET status = 'running', started_at = ?, host_config_version = ?, host_mutation_seq = ?
+		 WHERE id = ? AND status = 'queued'`,
+		now, host.ConfigVersion, host.MutationSeq, job.ID,
+	)
+	if err != nil {
+		return FleetJob{}, ManagedHost{}, fmt.Errorf("mark read job %d running: %w", job.ID, err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return FleetJob{}, ManagedHost{}, ErrNotFound
+	}
+	if err := ctx.Err(); err != nil {
+		return FleetJob{}, ManagedHost{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return FleetJob{}, ManagedHost{}, fmt.Errorf("commit start read job %d: %w", job.ID, err)
+	}
+	job.Status = "running"
+	job.StartedAt = &now
+	job.HostConfigVersion = host.ConfigVersion
+	job.HostMutationSeq = host.MutationSeq
+	return job, host, nil
+}
+
+func verifyElevated2FASessionTx(ctx context.Context, tx *sql.Tx, sessionTokenHash string, now time.Time) error {
+	var elev sql.NullTime
+	var totpEnabled int
+	err := tx.QueryRowContext(ctx,
+		`SELECT s.elevated_until, u.totp_enabled
+		 FROM sessions s
+		 JOIN users u ON u.id = s.user_id
+		 WHERE s.token_hash = ? AND s.expires_at > ?`,
+		sessionTokenHash, now,
+	).Scan(&elev, &totpEnabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidCredentials
+	}
+	if err != nil {
+		return fmt.Errorf("check session elevation: %w", err)
+	}
+	if totpEnabled == 0 {
+		return ErrTOTPRequired
+	}
+	if !elev.Valid || !elev.Time.UTC().After(now) {
+		return ErrElevatedRequired
+	}
+	return nil
+}
+
+func loadManagedHostTx(ctx context.Context, tx *sql.Tx, hostID int64) (ManagedHost, error) {
+	row := tx.QueryRowContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` WHERE h.id = ?`, hostID)
+	h, err := scanManagedHost(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ManagedHost{}, ErrNotFound
+	}
+	if err != nil {
+		return ManagedHost{}, fmt.Errorf("load managed host %d: %w", hostID, err)
+	}
+	return h, nil
+}
+
+func loadSnapshotTx(ctx context.Context, tx *sql.Tx, hostID int64) (ManagedHostSnapshot, error) {
+	row := tx.QueryRowContext(ctx,
+		`SELECT host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
+		        dot_tracked, dot_repo_root, dot_commit, dot_dirty, pending_steps, pending_plan_hash,
+		        requires_interactive, doctor_issues, doctor_repairable, last_error, status_json
+		 FROM managed_host_snapshots WHERE host_id = ?`,
+		hostID,
+	)
+	snap, err := scanSnapshot(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ManagedHostSnapshot{}, ErrNotFound
+	}
+	if err != nil {
+		return ManagedHostSnapshot{}, fmt.Errorf("load snapshot %d: %w", hostID, err)
+	}
+	return snap, nil
+}
+
+func checkHostMutable(host ManagedHost, expectedConfigVersion int64) error {
+	if !host.Enabled {
+		return fmt.Errorf("%w: host %s is disabled", ErrConflict, host.Name)
+	}
+	if !host.AllowRemoteApply {
+		return fmt.Errorf("%w: remote apply is disabled on host %s", ErrConflict, host.Name)
+	}
+	if host.NeedsReconcile {
+		return fmt.Errorf("%w: host %s requires reconciliation before running mutations", ErrConflict, host.Name)
+	}
+	if host.RackMode == "blueprint" {
+		return fmt.Errorf("%w: host %s is linked to a Blueprint rack", ErrConflict, host.Name)
+	}
+	if expectedConfigVersion > 0 && host.ConfigVersion != expectedConfigVersion {
+		return fmt.Errorf("%w: host %s configuration changed since job was queued", ErrConflict, host.Name)
+	}
+	return nil
+}
+
+// MarkFleetJobFailedIfQueued marks a still-queued job failed (e.g. if StartMutationJob/StartReadJob
+// failed before committing). Returns (false, nil) if the job is already running or terminal.
+func (s *Store) MarkFleetJobFailedIfQueued(ctx context.Context, id int64, reason string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE fleet_jobs SET status = 'failed', error_text = ?, finished_at = ?
+		 WHERE id = ? AND status = 'queued'`,
+		reason, time.Now().UTC(), id,
+	)
+	if err != nil {
+		return false, fmt.Errorf("mark queued job %d failed: %w", id, err)
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// MarkFleetJobCancelled cancels a queued job. Returns (false, nil) if it is already running or terminal.
+func (s *Store) MarkFleetJobCancelled(ctx context.Context, id int64, reason string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE fleet_jobs SET status = 'cancelled', error_text = ?, finished_at = ?
+		 WHERE id = ? AND status = 'queued'`,
+		reason, time.Now().UTC(), id,
+	)
+	if err != nil {
+		return false, fmt.Errorf("cancel queued job %d: %w", id, err)
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// FleetJobCompletion carries final fields written when a FleetJob finishes.
+type FleetJobCompletion struct {
+	Status                string // succeeded, failed, cancelled, outcome_unknown
+	ResultPlanHash        string
+	DotCommitBefore       string
+	DotCommitAfter        string
+	PlanJSON              string
+	StdoutLog             string
+	StderrLog             string
+	ErrorText             string
+	BumpMutationSeq       bool
+	SyncJobMutationSeq    bool // true for merge_plan so its own preview matches the bumped mutation_seq
+	MarkHostNeedsReconcil bool
+}
+
+// CompleteFleetJob atomically records job completion, optional host mutation_seq increment,
+// and needs_reconcile flagging on outcome_unknown.
+func (s *Store) CompleteFleetJob(ctx context.Context, jobID int64, c FleetJobCompletion) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin complete job tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var hostID int64
+	err = tx.QueryRowContext(ctx, `SELECT host_id FROM fleet_jobs WHERE id = ?`, jobID).Scan(&hostID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("load job %d host: %w", jobID, err)
+	}
+
+	var newSeq int64
+	if c.BumpMutationSeq {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE managed_hosts SET mutation_seq = mutation_seq + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+			hostID,
+		); err != nil {
+			return fmt.Errorf("bump host mutation_seq: %w", err)
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT mutation_seq FROM managed_hosts WHERE id = ?`, hostID).Scan(&newSeq); err != nil {
+			return fmt.Errorf("read bumped mutation_seq: %w", err)
+		}
+	}
+
+	if c.Status == "outcome_unknown" || c.MarkHostNeedsReconcil {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE managed_hosts SET needs_reconcile = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+			hostID,
+		); err != nil {
+			return fmt.Errorf("mark host needs_reconcile: %w", err)
+		}
+	}
+
+	now := time.Now().UTC()
+	if c.SyncJobMutationSeq && c.BumpMutationSeq {
+		_, err = tx.ExecContext(ctx,
+			`UPDATE fleet_jobs
+			 SET status = ?, host_mutation_seq = ?, result_plan_hash = ?,
+			     dot_commit_before = CASE WHEN ? <> '' THEN ? ELSE dot_commit_before END,
+			     dot_commit_after = ?, plan_json = ?, stdout_log = ?, stderr_log = ?,
+			     error_text = ?, finished_at = ?
+			 WHERE id = ?`,
+			c.Status, newSeq, c.ResultPlanHash, c.DotCommitBefore, c.DotCommitBefore,
+			c.DotCommitAfter, c.PlanJSON, c.StdoutLog, c.StderrLog, c.ErrorText, now, jobID,
+		)
+	} else {
+		_, err = tx.ExecContext(ctx,
+			`UPDATE fleet_jobs
+			 SET status = ?, result_plan_hash = ?,
+			     dot_commit_before = CASE WHEN ? <> '' THEN ? ELSE dot_commit_before END,
+			     dot_commit_after = ?, plan_json = ?, stdout_log = ?, stderr_log = ?,
+			     error_text = ?, finished_at = ?
+			 WHERE id = ?`,
+			c.Status, c.ResultPlanHash, c.DotCommitBefore, c.DotCommitBefore,
+			c.DotCommitAfter, c.PlanJSON, c.StdoutLog, c.StderrLog, c.ErrorText, now, jobID,
+		)
+	}
+	if err != nil {
+		return fmt.Errorf("complete fleet job %d: %w", jobID, err)
+	}
+	return tx.Commit()
+}
+
+// RecoverOrphanedFleetJobs reconciles in-flight fleet jobs left over from an ungraceful shutdown.
+// Running jobs become outcome_unknown (and flag needs_reconcile on their host); queued jobs become cancelled.
+func (s *Store) RecoverOrphanedFleetJobs(ctx context.Context) (unknownCount int64, cancelledCount int64, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("begin orphan recovery tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE managed_hosts
+		 SET needs_reconcile = 1, mutation_seq = mutation_seq + 1, updated_at = CURRENT_TIMESTAMP
+		 WHERE id IN (SELECT DISTINCT host_id FROM fleet_jobs WHERE status = 'running')`,
+	); err != nil {
+		return 0, 0, fmt.Errorf("flag orphaned running hosts: %w", err)
+	}
+	resU, err := tx.ExecContext(ctx,
+		`UPDATE fleet_jobs
+		 SET status = 'outcome_unknown', error_text = 'server restarted while job was running', finished_at = ?
+		 WHERE status = 'running'`,
+		now,
+	)
+	if err != nil {
+		return 0, 0, fmt.Errorf("mark orphaned running jobs: %w", err)
+	}
+	unknownCount, _ = resU.RowsAffected()
+
+	resC, err := tx.ExecContext(ctx,
+		`UPDATE fleet_jobs
+		 SET status = 'cancelled', error_text = 'server restarted before job started', finished_at = ?
+		 WHERE status = 'queued'`,
+		now,
+	)
+	if err != nil {
+		return 0, 0, fmt.Errorf("cancel orphaned queued jobs: %w", err)
+	}
+	cancelledCount, _ = resC.RowsAffected()
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("commit orphan recovery: %w", err)
+	}
+	return unknownCount, cancelledCount, nil
+}
+
+// PruneFleetJobs removes terminal (succeeded/failed/cancelled) jobs older than retention or beyond maxRows,
+// while always preserving queued, running, outcome_unknown, and the latest unconsumed preview per host.
+func (s *Store) PruneFleetJobs(ctx context.Context, retention time.Duration, maxRows int) (int64, error) {
+	if maxRows <= 0 {
+		maxRows = 500
+	}
+	cutoff := time.Now().UTC().Add(-retention)
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM fleet_jobs
+		 WHERE status IN ('succeeded', 'failed', 'cancelled')
+		   AND id NOT IN (
+		       SELECT MAX(id) FROM fleet_jobs
+		       WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL
+		       GROUP BY host_id
+		   )
+		   AND (
+		       created_at < ?
+		       OR id NOT IN (SELECT id FROM fleet_jobs ORDER BY id DESC LIMIT ?)
+		   )`,
+		cutoff, maxRows,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("prune fleet jobs: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+func checkLinkableDeviceTx(ctx context.Context, tx *sql.Tx, deviceID, currentHostID int64) error {
+	var rackMode string
+	err := tx.QueryRowContext(ctx,
+		`SELECT r.mode FROM devices d JOIN racks r ON r.id = d.rack_id WHERE d.id = ?`,
+		deviceID,
+	).Scan(&rackMode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: linked rack device not found", ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("check device rack mode: %w", err)
+	}
+	if NormalizeRackMode(rackMode) == "blueprint" {
+		return fmt.Errorf("%w: cannot link a managed host to a Blueprint rack device", ErrConflict)
+	}
+	var existingHostID int64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM managed_hosts WHERE device_id = ?`, deviceID).Scan(&existingHostID)
+	if err == nil && existingHostID != currentHostID {
+		return fmt.Errorf("%w: rack device is already linked to another managed host", ErrConflict)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check device link uniqueness: %w", err)
+	}
+	return nil
+}
+
+func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot, error) {
+	var snap ManagedHostSnapshot
+	var reachable, busy, sudoProbed, sudoReady, dotTracked, dotDirty, reqInt int
+	if err := scanner.Scan(
+		&snap.HostID, &snap.CheckedAt, &reachable, &busy, &sudoProbed, &sudoReady,
+		&snap.ArcusVersion, &snap.OSBackend, &snap.StateDir,
+		&dotTracked, &snap.DotRepoRoot, &snap.DotCommit, &dotDirty,
+		&snap.PendingSteps, &snap.PendingPlanHash, &reqInt,
+		&snap.DoctorIssues, &snap.DoctorRepairable, &snap.LastError, &snap.StatusJSON,
+	); err != nil {
+		return ManagedHostSnapshot{}, err
+	}
+	snap.Reachable = reachable != 0
+	snap.Busy = busy != 0
+	snap.SudoProbed = sudoProbed != 0
+	snap.SudoReady = sudoReady != 0
+	snap.DotTracked = dotTracked != 0
+	snap.DotDirty = dotDirty != 0
+	snap.RequiresInteractive = reqInt != 0
+	return snap, nil
+}
+
+func normalizeTags(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	seen := make(map[string]bool)
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		t := strings.TrimSpace(p)
+		if t == "" || seen[strings.ToLower(t)] {
+			continue
+		}
+		seen[strings.ToLower(t)] = true
+		out = append(out, t)
+	}
+	return strings.Join(out, ", ")
+}

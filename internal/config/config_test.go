@@ -82,3 +82,55 @@ func TestHealthURL(t *testing.T) {
 		t.Fatal("expected error for invalid listen address")
 	}
 }
+
+func TestFleetSSHConfigValidation(t *testing.T) {
+	t.Setenv("BACKPLANE_SSH_KEY_PATH", "")
+	t.Setenv("BACKPLANE_SSH_KNOWN_HOSTS", "")
+	t.Setenv("BACKPLANE_SSH_DIAL_TIMEOUT", "")
+	t.Setenv("BACKPLANE_FLEET_POLL_INTERVAL", "")
+	t.Setenv("BACKPLANE_FLEET_READ_CONCURRENCY", "")
+	t.Setenv("BACKPLANE_INSECURE_LOCAL_FLEET", "")
+
+	cfg, err := Load(filepath.Join(t.TempDir(), "nonexistent.env"))
+	if err != nil {
+		t.Fatalf("load default fleet config: %v", err)
+	}
+	if cfg.FleetConfigured() {
+		t.Fatal("expected FleetConfigured=false when SSH key path is empty")
+	}
+	if cfg.FleetMutationTransportAllowed() {
+		t.Fatal("expected FleetMutationTransportAllowed=false by default")
+	}
+	if cfg.FleetReadConcurrency != 4 || cfg.FleetPollInterval != 0 {
+		t.Fatalf("unexpected defaults: concurrency=%d poll=%v", cfg.FleetReadConcurrency, cfg.FleetPollInterval)
+	}
+
+	// Setting key path without known_hosts must fail closed.
+	t.Setenv("BACKPLANE_SSH_KEY_PATH", "/ssh/id_ed25519")
+	if _, err := Load(filepath.Join(t.TempDir(), "nonexistent.env")); err == nil {
+		t.Fatal("expected error when BACKPLANE_SSH_KEY_PATH is set without BACKPLANE_SSH_KNOWN_HOSTS")
+	}
+
+	t.Setenv("BACKPLANE_SSH_KNOWN_HOSTS", "/ssh/known_hosts")
+	cfg, err = Load(filepath.Join(t.TempDir(), "nonexistent.env"))
+	if err != nil {
+		t.Fatalf("expected valid SSH config, got: %v", err)
+	}
+	if !cfg.FleetConfigured() {
+		t.Fatal("expected FleetConfigured=true when both key and known_hosts are set")
+	}
+
+	t.Setenv("BACKPLANE_FLEET_POLL_INTERVAL", "30s")
+	if _, err := Load(filepath.Join(t.TempDir(), "nonexistent.env")); err == nil {
+		t.Fatal("expected error when BACKPLANE_FLEET_POLL_INTERVAL is below 1m")
+	}
+	t.Setenv("BACKPLANE_FLEET_POLL_INTERVAL", "5m")
+	t.Setenv("BACKPLANE_INSECURE_LOCAL_FLEET", "true")
+	cfg, err = Load(filepath.Join(t.TempDir(), "nonexistent.env"))
+	if err != nil {
+		t.Fatalf("expected valid poll interval and dev override, got: %v", err)
+	}
+	if !cfg.FleetMutationTransportAllowed() {
+		t.Fatal("expected FleetMutationTransportAllowed=true with BACKPLANE_INSECURE_LOCAL_FLEET=true")
+	}
+}

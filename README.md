@@ -19,7 +19,8 @@ A self-hosted server rack designer, live UniFi/homelab visualizer, and control p
 * **Site-scoped IPAM & VLANs**: numeric IPv4/IPv6 sorting, one-click Next Free IP allocation, in-place editing, live conflict detection without overwriting static/reserved allocations, and site-scoped reconciliation from live inventory.
 * **Health probes & incident alerting**: hybrid ICMP, TCP, and HTTP monitors with optional self-signed TLS skip, consecutive-failure flap damping, tracked open/resolved incidents, device-linked health badges in the rack elevation, and retried status-checked Discord or generic JSON webhooks with a built-in Test button.
 * **Custom & public LAN kiosk dashboards**: compose live rack elevations, switch port strips, metric tiles with editable warning/danger thresholds, probe groups, IPAM summaries, and editable quick-link cards. Dashboards start private by default and can be toggled to read-only public LAN kiosks at `/d/<slug>` (with optional `?token=` and iframe support).
-* **Hardened session auth & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login with password rotation (`/account`), per-IP login rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging.
+* **Fleet (`arcus` over SSH)**: manage Arch and Debian/Ubuntu machines running `arcus` from **Fleet** (`/fleet`) and the shared **Arcus** tab inside Rack Studio. Hosts default to read-only status, doctor, fetch, and secret-safe diff previews; opted-in hosts support reviewed `-plan-hash`-bound remote apply, fast-forward dot merges, and sequential batch approvals.
+* **Hardened session auth, 2FA & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login with optional RFC 6238 TOTP 2FA and single-use recovery codes, 15-minute elevated sessions (`/account`), session revocation, per-IP and per-user rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging.
 * **Backups, JSON export/import & SQLite snapshots**: one-click `VACUUM INTO` hot SQLite downloads, scheduled local snapshots with automatic retention pruning, and portable secret-free JSON config export/import (atomic `merge` or `replace` with automatic pre-import safety snapshots) under **Backups** (`/backups`).
 * **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS (auto-detected x64/arm64 with pinned SHA-256 verification), vendored HTMX 2.0.10, and SQLite via `modernc.org/sqlite`.
 
@@ -91,9 +92,35 @@ Settings are read from environment variables, loaded from `-env` (default `.env`
 | `BACKPLANE_BACKUP_DIR` | | `<db-dir>/backups` | Directory for scheduled and manual local SQLite snapshots |
 | `BACKPLANE_BACKUP_INTERVAL` | | `24h` | Scheduled SQLite snapshot interval (`0` disables; minimum `5m`) |
 | `BACKPLANE_BACKUP_KEEP` | | `7` | Number of local SQLite snapshots retained after pruning (`1`–`365`) |
+| `BACKPLANE_SSH_KEY_PATH` | | | Path to Backplane's SSH private key for Fleet hosts (empty disables Fleet SSH) |
+| `BACKPLANE_SSH_KNOWN_HOSTS` | | | Path to OpenSSH `known_hosts` file (required whenever `BACKPLANE_SSH_KEY_PATH` is set) |
+| `BACKPLANE_SSH_DIAL_TIMEOUT` | | `10s` | Timeout for SSH TCP dial, handshake, and remote command start |
+| `BACKPLANE_FLEET_POLL_INTERVAL` | | `0` | Periodic background `arcus status -json` interval (`0` disables; minimum `1m`) |
+| `BACKPLANE_FLEET_READ_CONCURRENCY` | | `4` | Maximum concurrent read-only Fleet SSH jobs (mutations are always strictly serialized at 1) |
+| `BACKPLANE_TRUSTED_PROXIES` | | | Optional comma-separated trusted reverse-proxy IPs/CIDRs for `X-Forwarded-For` rate-limit extraction |
+| `BACKPLANE_INSECURE_LOCAL_FLEET` | | `false` | Dev-only override allowing remote Fleet mutations without `BACKPLANE_SECURE_COOKIES=true` (never use in production) |
 | | `-env` | `.env` | Path to optional `.env` file |
+| | `-reset-2fa <username>` | | CLI break-glass reset of administrator 2FA and active sessions for `<username>`, then exit |
 | | `-healthcheck` | | Probe the running instance's `/healthz` endpoint and exit `0` if healthy |
 | | `-version` | | Print version and exit |
+
+## Fleet (`arcus`) & Security Model
+
+Backplane can monitor and operate Linux hosts running [`arcus`](https://github.com/grunclepug/arcus) over SSH using pure-Go `golang.org/x/crypto/ssh`:
+
+* **Trust model**: Enabling **Allow Remote Apply** on a managed host paired with the `arcus` `sudoers` rule grants Backplane **root-equivalent execution** on that host (the same trust class as Ansible, Salt, or root SSH). Managed hosts default to **plan-only / read-only** (`allow_remote_apply = false`), where Backplane runs status, doctor, fetch, and diff previews and renders a validated copyable `ssh -t` command to run interactively.
+* **Mutation gates**: Enabling remote apply or running any remote mutation requires per-host `allow_remote_apply` opt-in, administrator TOTP 2FA enabled on `/account`, an active 15-minute **Elevated Mode** session, and HTTPS transport (`BACKPLANE_SECURE_COOKIES=true`; `BACKPLANE_INSECURE_LOCAL_FLEET=true` is strictly for local development). In addition:
+  * **`Merge & Plan`** requires a tracked `dot` repository recorded by `Check` and pins the exact commit SHA from this host's latest succeeded `Fetch` (verifying expected branch and clean tree; runs as the SSH user without requiring `sudo_ready` or a prior plan hash).
+  * **`Apply` / `on` / `off` / `rollback` / batch apply** additionally require a verified `sudo_ready` probe, a clean tracked `dot` repository, a non-interactive plan, and a freshly reviewed single-use `-plan-hash`.
+* **SSH key & `known_hosts`**: Set both `BACKPLANE_SSH_KEY_PATH` (dedicated service key, mounted read-only under `/ssh` in `docker-compose.yml` with mode `0600`) and `BACKPLANE_SSH_KNOWN_HOSTS`. Backplane never performs trust-on-first-use; verify each host's public key fingerprint out-of-band against a trusted source before adding it to `known_hosts`. Because `golang.org/x/crypto/ssh` connects directly over TCP to each host's address and port, **`~/.ssh/config` and `ProxyJump` are not used** — managed hosts must be directly reachable over LAN, VPN, or Tailscale.
+* **Remote host setup**: Install `arcus` at `/usr/local/bin/arcus` and grant passwordless sudo only for `exec-system` stages on hosts where you want remote apply:
+
+```sudoers
+<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/arcus exec-system -stage *
+```
+
+*(On hosts running `sudo-rs` builds that reject trailing wildcards after flags, fall back to `/usr/local/bin/arcus exec-system *` — never bare `/usr/local/bin/arcus`.)*
+* **Reverse proxy**: Always terminate TLS in front of Backplane with `BACKPLANE_SECURE_COOKIES=true` when enabling Fleet mutations. If deploying behind a reverse proxy, set `BACKPLANE_TRUSTED_PROXIES` to the proxy's IP/CIDR so login rate limiting reads the right-most untrusted `X-Forwarded-For` hop instead of sharing one bucket across all users.
 
 ## Integrations
 
