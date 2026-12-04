@@ -518,3 +518,64 @@ func TestInspectorHidesStalePreviewAfterHostRetarget(t *testing.T) {
 		t.Fatalf("expected stale preview and ApplySSHCommand suppressed after retarget, got preview=%+v cmd=%q", after.LatestPreview, after.ApplySSHCommand)
 	}
 }
+
+func TestInspectorHidesStaleFetchLogAfterDotCommitAdvances(t *testing.T) {
+	ctx := context.Background()
+	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
+	u, _ := st.CreateInitialUser(ctx, "admin", "password123")
+	sRaw, _ := st.CreateSession(ctx, u.ID, time.Hour, "ua", "127.0.0.1")
+	sess, _ := st.GetSession(ctx, sRaw)
+
+	shaOld := strings.Repeat("1", 40)
+	shaNew := strings.Repeat("2", 40)
+
+	host, err := st.CreateManagedHost(ctx, store.ManagedHost{
+		Name: "fetch-box", Address: "192.0.2.15", SSHPort: 22, SSHUser: "ops", Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateManagedHost: %v", err)
+	}
+	if err := st.UpsertManagedHostSnapshot(ctx, store.ManagedHostSnapshot{
+		HostID: host.ID, Reachable: true, DotTracked: true, DotBranch: "master", DotCommit: shaOld,
+	}, host.ConfigVersion); err != nil {
+		t.Fatalf("UpsertManagedHostSnapshot: %v", err)
+	}
+	fetchJSON, _ := json.Marshal(fleet.FetchResult{
+		Branch: "master", LocalCommit: shaOld, UpstreamCommit: shaNew, Behind: 1,
+		IncomingLog: []string{"2222222 update module"},
+	})
+	fJob, err := st.CreateFleetJob(ctx, store.FleetJob{
+		HostID: host.ID, Kind: "fetch", Status: "running", HostConfigVersion: host.ConfigVersion,
+	})
+	if err != nil {
+		t.Fatalf("CreateFleetJob: %v", err)
+	}
+	if err := st.CompleteFleetJob(ctx, fJob.ID, store.FleetJobCompletion{
+		Status: "succeeded", DotCommitBefore: shaOld, DotCommitAfter: shaNew, PlanJSON: string(fetchJSON),
+	}); err != nil {
+		t.Fatalf("CompleteFleetJob: %v", err)
+	}
+
+	// While dot_commit is still shaOld, inspector exposes the incoming fetch log.
+	before, err := srv.buildFleetHostViewData(ctx, host.ID, sess, false, "overview")
+	if err != nil {
+		t.Fatalf("buildFleetHostViewData before: %v", err)
+	}
+	if before.LatestFetchResult == nil || len(before.LatestFetchResult.IncomingLog) != 1 {
+		t.Fatalf("expected LatestFetchResult with incoming log before merge, got %+v", before.LatestFetchResult)
+	}
+
+	// Once dot_commit advances to shaNew, the stale incoming log from shaOld MUST be hidden!
+	if err := st.UpsertManagedHostSnapshot(ctx, store.ManagedHostSnapshot{
+		HostID: host.ID, Reachable: true, DotTracked: true, DotBranch: "master", DotCommit: shaNew,
+	}, host.ConfigVersion); err != nil {
+		t.Fatalf("UpsertManagedHostSnapshot post-merge: %v", err)
+	}
+	after, err := srv.buildFleetHostViewData(ctx, host.ID, sess, false, "overview")
+	if err != nil {
+		t.Fatalf("buildFleetHostViewData after: %v", err)
+	}
+	if after.LatestFetchResult != nil {
+		t.Fatalf("expected stale fetch log suppressed after dot_commit advanced, got %+v", after.LatestFetchResult)
+	}
+}

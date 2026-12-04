@@ -522,3 +522,76 @@ func TestBackupManagedHostsExportValidateAndImport(t *testing.T) {
 		t.Fatalf("expected RecoverOrphanedFleetJobs to set needs_reconcile and bump mutation_seq: before=%d after=%+v", seqBefore, hEdgeRec)
 	}
 }
+
+func TestFleetDotFreshnessPersistenceAndReconciliation(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	shaOld := "1111111111111111111111111111111111111111"
+	shaNew := "2222222222222222222222222222222222222222"
+	shaOther := "3333333333333333333333333333333333333333"
+
+	host, err := st.CreateManagedHost(ctx, ManagedHost{
+		Name: "dot-box", Address: "192.0.2.40", SSHPort: 22, SSHUser: "ops", Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateManagedHost: %v", err)
+	}
+	if err := st.UpsertManagedHostSnapshot(ctx, ManagedHostSnapshot{
+		HostID: host.ID, Reachable: true, DotTracked: true, DotBranch: "master", DotCommit: shaOld,
+	}, host.ConfigVersion); err != nil {
+		t.Fatalf("UpsertManagedHostSnapshot initial: %v", err)
+	}
+
+	// UpdateManagedHostDotFetch with stale config_version must be ignored.
+	fetchedAt := time.Now().UTC().Truncate(time.Second)
+	if err := st.UpdateManagedHostDotFetch(ctx, host.ID, host.ConfigVersion+99, "master", shaOld, shaNew, false, 3, 0, "", fetchedAt); err != nil {
+		t.Fatalf("stale UpdateManagedHostDotFetch: %v", err)
+	}
+	snap, _ := st.GetManagedHostSnapshot(ctx, host.ID)
+	if snap.DotFetchedAt != nil || snap.DotBehind != 0 {
+		t.Fatalf("expected stale config_version fetch write ignored, got %+v", snap)
+	}
+
+	// Matching config_version persists behind/upstream/fetched_at.
+	if err := st.UpdateManagedHostDotFetch(ctx, host.ID, host.ConfigVersion, "master", shaOld, shaNew, false, 3, 0, "", fetchedAt); err != nil {
+		t.Fatalf("UpdateManagedHostDotFetch: %v", err)
+	}
+	snap, _ = st.GetManagedHostSnapshot(ctx, host.ID)
+	if snap.DotBehind != 3 || snap.DotUpstreamCommit != shaNew || snap.DotFetchedAt == nil || snap.DotBranch != "master" {
+		t.Fatalf("unexpected fetched snapshot: %+v", snap)
+	}
+
+	// Subsequent offline status check at the same dot_commit preserves upstream freshness.
+	if err := st.UpsertManagedHostSnapshot(ctx, ManagedHostSnapshot{
+		HostID: host.ID, Reachable: true, DotTracked: true, DotBranch: "master", DotCommit: shaOld, PendingSteps: 1,
+	}, host.ConfigVersion); err != nil {
+		t.Fatalf("UpsertManagedHostSnapshot same commit: %v", err)
+	}
+	snap, _ = st.GetManagedHostSnapshot(ctx, host.ID)
+	if snap.DotBehind != 3 || snap.DotUpstreamCommit != shaNew || snap.DotFetchedAt == nil || snap.PendingSteps != 1 {
+		t.Fatalf("expected same-commit upsert to preserve dot freshness, got %+v", snap)
+	}
+
+	// Status check after dot_commit catches up to dot_upstream_commit reconciles dot_behind to 0 while keeping DotFetchedAt.
+	if err := st.UpsertManagedHostSnapshot(ctx, ManagedHostSnapshot{
+		HostID: host.ID, Reachable: true, DotTracked: true, DotBranch: "master", DotCommit: shaNew,
+	}, host.ConfigVersion); err != nil {
+		t.Fatalf("UpsertManagedHostSnapshot caught up: %v", err)
+	}
+	snap, _ = st.GetManagedHostSnapshot(ctx, host.ID)
+	if snap.DotBehind != 0 || snap.DotAhead != 0 || snap.DotUpstreamCommit != shaNew || snap.DotFetchedAt == nil {
+		t.Fatalf("expected caught-up upsert to reconcile behind=0 and keep fetched_at, got %+v", snap)
+	}
+
+	// Moving dot_commit to an unrelated commit clears stale upstream metadata so we never display stale counts.
+	if err := st.UpsertManagedHostSnapshot(ctx, ManagedHostSnapshot{
+		HostID: host.ID, Reachable: true, DotTracked: true, DotBranch: "master", DotCommit: shaOther,
+	}, host.ConfigVersion); err != nil {
+		t.Fatalf("UpsertManagedHostSnapshot moved elsewhere: %v", err)
+	}
+	snap, _ = st.GetManagedHostSnapshot(ctx, host.ID)
+	if snap.DotUpstreamCommit != "" || snap.DotFetchedAt != nil || snap.DotBehind != 0 || snap.DotAhead != 0 {
+		t.Fatalf("expected unrelated commit to clear stale upstream metadata, got %+v", snap)
+	}
+}

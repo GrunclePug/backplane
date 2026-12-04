@@ -2257,6 +2257,8 @@
       closeConfirmModal();
       const openSwitcher = document.querySelector("details[data-rack-switcher][open]");
       if (openSwitcher) openSwitcher.removeAttribute("open");
+      const openAddHost = document.querySelector("details[data-fleet-add-host][open]");
+      if (openAddHost) openAddHost.removeAttribute("open");
       if (patchState.active && (patchState.portA || patchState.movingCable)) {
         setPatchMode(true);
       } else if (patchState.active) {
@@ -2311,19 +2313,93 @@
   let fleetRefreshInFlight = false;
   let fleetInspGen = 0;
 
+  function activateFleetTab(root, targetTab) {
+    if (!root || !targetTab) return;
+    root.dataset.activeTab = targetTab;
+    root.querySelectorAll("[data-fleet-tab]").forEach((btn) => {
+      btn.setAttribute("aria-selected", btn.dataset.fleetTab === targetTab ? "true" : "false");
+    });
+    root.querySelectorAll("[data-fleet-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.fleetPanel !== targetTab;
+    });
+  }
+
+  function syncFleetSelectedRow(hostId) {
+    const page = document.getElementById("fleet-page");
+    if (page && hostId) {
+      page.dataset.selectedHostId = String(hostId);
+    }
+    document.querySelectorAll("#fleet-host-table-body tr[data-fleet-host-row]").forEach((row) => {
+      row.classList.toggle("fleet-row-selected", String(row.dataset.fleetHostRow) === String(hostId));
+    });
+  }
+
+  function syncFleetSelectionBar() {
+    const page = document.getElementById("fleet-page");
+    if (!page) return;
+    const boxes = [...document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]')];
+    const checked = boxes.filter((cb) => cb.checked);
+    const filterBar = page.querySelector("[data-fleet-filter-bar]");
+    const selBar = page.querySelector("[data-fleet-selection-bar]");
+    const countEl = page.querySelector("[data-fleet-selection-count]");
+    const selAll = page.querySelector("[data-fleet-select-all]");
+    if (filterBar && selBar) {
+      const hasSel = checked.length > 0;
+      filterBar.hidden = hasSel;
+      selBar.hidden = !hasSel;
+    }
+    if (countEl) {
+      countEl.textContent = `${checked.length} selected`;
+    }
+    if (selAll) {
+      selAll.checked = boxes.length > 0 && checked.length === boxes.length;
+      selAll.indeterminate = checked.length > 0 && checked.length < boxes.length;
+    }
+  }
+
   document.addEventListener("click", (e) => {
+    const openAddHost = document.querySelector("details[data-fleet-add-host][open]");
+    if (openAddHost && !openAddHost.contains(e.target)) {
+      openAddHost.removeAttribute("open");
+    }
+
     const tabBtn = e.target.closest?.("[data-fleet-tab]");
     if (tabBtn) {
-      const root = tabBtn.closest("[data-fleet-tabs-root]");
-      if (!root) return;
-      const targetTab = tabBtn.dataset.fleetTab;
-      root.dataset.activeTab = targetTab;
-      root.querySelectorAll("[data-fleet-tab]").forEach((btn) => {
-        btn.setAttribute("aria-selected", btn.dataset.fleetTab === targetTab ? "true" : "false");
+      activateFleetTab(tabBtn.closest("[data-fleet-tabs-root]"), tabBtn.dataset.fleetTab);
+      return;
+    }
+
+    const jumpBtn = e.target.closest?.("[data-fleet-jump-tab]");
+    if (jumpBtn) {
+      activateFleetTab(jumpBtn.closest("[data-fleet-tabs-root]"), jumpBtn.dataset.fleetJumpTab);
+      return;
+    }
+
+    const rowLink = e.target.closest?.("[data-fleet-row-link]");
+    if (rowLink) {
+      const row = rowLink.closest("tr[data-fleet-host-row]");
+      if (row?.dataset.fleetHostRow) {
+        syncFleetSelectedRow(row.dataset.fleetHostRow);
+      }
+      return;
+    }
+
+    const hostRow = e.target.closest?.("tr[data-fleet-host-row]");
+    if (hostRow && !e.target.closest?.("input, label, a, button, select, textarea")) {
+      const link = hostRow.querySelector("[data-fleet-row-link]");
+      if (link) {
+        syncFleetSelectedRow(hostRow.dataset.fleetHostRow);
+        link.click();
+      }
+      return;
+    }
+
+    const clearSelBtn = e.target.closest?.("[data-fleet-clear-selection]");
+    if (clearSelBtn) {
+      document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]').forEach((cb) => {
+        cb.checked = false;
       });
-      root.querySelectorAll("[data-fleet-panel]").forEach((panel) => {
-        panel.hidden = panel.dataset.fleetPanel !== targetTab;
-      });
+      syncFleetSelectionBar();
       return;
     }
 
@@ -2338,6 +2414,14 @@
       return;
     }
 
+    const refreshAllBtn = e.target.closest?.("[data-fleet-refresh-all]");
+    if (refreshAllBtn) {
+      const allIDs = [...document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]')].map((cb) => cb.value);
+      if (allIDs.length === 0) return;
+      submitFleetBatch(refreshAllBtn.dataset.fleetRefreshAll, null, allIDs);
+      return;
+    }
+
     const batchBtn = e.target.closest?.("[data-fleet-batch-action]");
     if (batchBtn) {
       submitFleetBatch(batchBtn.dataset.fleetBatchAction, null);
@@ -2346,21 +2430,46 @@
 
     const mergeBtn = e.target.closest?.("[data-fleet-batch-merge]");
     if (mergeBtn) {
+      const checkedBoxes = [...document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]:checked')];
+      if (checkedBoxes.length === 0) {
+        showToast("Select at least one host first", true);
+        return;
+      }
       const sha = document.getElementById("fleet-batch-pinned-sha")?.value?.trim() || "";
-      submitFleetBatch(mergeBtn.dataset.fleetBatchMerge, sha);
+      if (!/^[0-9a-f]{40}$/.test(sha)) {
+        showToast("Enter a valid 40-char lowercase hex commit SHA", true);
+        return;
+      }
+      const names = checkedBoxes.map((cb) => cb.dataset.hostName || `#${cb.value}`);
+      const ids = checkedBoxes.map((cb) => cb.value);
+      const msg =
+        `Fast-forward merge dot to ${sha.slice(0, 10)} and run arcus apply -n -json on ${names.length} host${names.length === 1 ? "" : "s"}?\n\n` +
+        names.map((n) => "• " + n).join("\n") +
+        "\n\nMerging dot updates live symlinked home dotfiles immediately.";
+      openConfirmModal(msg, () => {
+        submitFleetBatch(mergeBtn.dataset.fleetBatchMerge, sha, ids);
+      });
     }
   });
 
   document.addEventListener("change", (e) => {
     const selAll = e.target.closest?.("[data-fleet-select-all]");
-    if (!selAll) return;
-    document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]').forEach((cb) => {
-      cb.checked = selAll.checked;
-    });
+    if (selAll) {
+      document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]').forEach((cb) => {
+        cb.checked = selAll.checked;
+      });
+      syncFleetSelectionBar();
+      return;
+    }
+    if (e.target.matches?.('#fleet-host-table-body input[name="host_ids"]')) {
+      syncFleetSelectionBar();
+    }
   });
 
-  function submitFleetBatch(actionURL, pinnedSHA) {
-    const checked = [...document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]:checked')].map((cb) => cb.value);
+  function submitFleetBatch(actionURL, pinnedSHA, explicitIDs = null) {
+    const checked =
+      explicitIDs ||
+      [...document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]:checked')].map((cb) => cb.value);
     if (checked.length === 0) {
       showToast("Select at least one host first", true);
       return;
@@ -2368,6 +2477,11 @@
     const form = document.createElement("form");
     form.method = "POST";
     form.action = actionURL;
+    const retInp = document.createElement("input");
+    retInp.type = "hidden";
+    retInp.name = "return_to";
+    retInp.value = window.location.pathname + window.location.search;
+    form.appendChild(retInp);
     checked.forEach((id) => {
       const inp = document.createElement("input");
       inp.type = "hidden";
@@ -2528,6 +2642,7 @@
           tbody.querySelectorAll('input[name="host_ids"]').forEach((cb) => {
             if (checkedIDs.has(cb.value)) cb.checked = true;
           });
+          syncFleetSelectionBar();
           if (window.htmx) window.htmx.process(tbody);
         }
       }
@@ -2763,6 +2878,7 @@
     connectSSE();
     startClock();
     syncFleetJobPoller();
+    syncFleetSelectionBar();
 
     // Auto-focus and inspect a port linked from /clients (?highlight_port=<id>).
     const studio = document.getElementById("rack-studio");
@@ -2843,6 +2959,10 @@
       clearTraceHighlights();
     }
     const target = e.detail?.target;
+    if (target && target.id === "fleet-host-inspector") {
+      const newHostId = target.querySelector("[data-fleet-tabs-root]")?.dataset.fleetInspectorHostId;
+      if (newHostId) syncFleetSelectedRow(newHostId);
+    }
     const touchedCanvas =
       !target ||
       target.id === "rack-elevations-live" ||

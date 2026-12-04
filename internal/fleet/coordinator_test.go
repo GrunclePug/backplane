@@ -382,7 +382,7 @@ func TestFetchAndMergeScriptsRealPOSIXShellExecution(t *testing.T) {
 		t.Fatalf("real /bin/sh fetch failed: %v", err)
 	}
 	fr, err := ParseFetchOutput(string(fetchOut))
-	if err != nil || fr.Branch != "master" || fr.UpstreamCommit != wantSHA || fr.Dirty || len(fr.IncomingLog) != 1 {
+	if err != nil || fr.Branch != "master" || fr.UpstreamCommit != wantSHA || fr.Dirty || fr.Behind != 1 || fr.Ahead != 0 || len(fr.IncomingLog) != 1 {
 		t.Fatalf("unexpected real fetch parse: %+v err=%v", fr, err)
 	}
 
@@ -569,5 +569,99 @@ func TestInterruptedStartCancelsRealJobID(t *testing.T) {
 	}
 	if got.Status != "cancelled" {
 		t.Fatalf("expected interrupted start to cancel real job ID %d, got status=%q err=%q", queuedJob.ID, got.Status, got.ErrorText)
+	}
+}
+
+func TestFleetUnifiedRefreshUpdatesDotFreshnessAndEnablesMergePlan(t *testing.T) {
+	ctx := context.Background()
+	shaBefore := "1111111111111111111111111111111111111111"
+	shaAfter := "2222222222222222222222222222222222222222"
+	planHash := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+
+	var failFetch atomic.Bool
+	var currentCommit atomic.Value
+	currentCommit.Store(shaBefore)
+
+	dialer := &fakeDialer{fn: func(_ context.Context, _ bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
+		cur := currentCommit.Load().(string)
+		switch {
+		case strings.HasPrefix(cmd, ArcusBinary+" status -json"):
+			probe := strings.Contains(cmd, "-probe-sudo")
+			st := ArcusStatus{
+				SchemaVersion: 1,
+				ArcusVersion:  "0.21.0",
+				OSBackend:     "pacman",
+				StateDir:      "/home/ops/.local/state/arcus",
+				SudoProbed:    probe,
+				SudoReady:     probe,
+				Dot:           DotStatus{Tracked: true, RepoRoot: "/home/ops/builds/dot", Branch: "master", Commit: cur, Dirty: false},
+			}
+			b, _ := json.Marshal(st)
+			return bpssh.ExecResult{Stdout: string(b)}, nil
+		case cmd == "/bin/sh -s" && strings.Contains(opts.Stdin, "fetch --prune"):
+			if failFetch.Load() {
+				return bpssh.ExecResult{Stderr: "fatal: could not resolve host github.com"}, errors.New("exit status 128")
+			}
+			out := fmt.Sprintf("BRANCH=master\nLOCAL=%s\nUPSTREAM=%s\nDIRTY=0\nAHEAD=0\nBEHIND=2\n---LOG---\n2222222 second update\n1999999 first update\n", cur, shaAfter)
+			return bpssh.ExecResult{Stdout: out}, nil
+		case cmd == "/bin/sh -s" && strings.Contains(opts.Stdin, "merge --ff-only"):
+			currentCommit.Store(shaAfter)
+			return bpssh.ExecResult{Stdout: fmt.Sprintf("BRANCH=master\nBEFORE=%s\nAFTER=%s\n", shaBefore, shaAfter)}, nil
+		case strings.HasPrefix(cmd, ArcusBinary+" apply -n -json"):
+			b, _ := json.Marshal(ArcusPreview{
+				SchemaVersion: 1, Action: "apply", PlanHash: planHash, StepsHash: planHash,
+				Dot: DotStatus{Tracked: true, RepoRoot: "/home/ops/builds/dot", Branch: "master", Commit: cur},
+			})
+			return bpssh.ExecResult{Stdout: string(b)}, nil
+		default:
+			return bpssh.ExecResult{Stderr: "unexpected cmd: " + cmd}, errors.New("unexpected cmd")
+		}
+	}}
+
+	st, coord, sess, _ := openFleetTestEnv(t, dialer)
+	host, err := st.CreateManagedHost(ctx, store.ManagedHost{
+		Name: "refresh-box", Address: "192.0.2.55", SSHPort: 22, SSHUser: "ops", Enabled: true, AllowRemoteApply: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateManagedHost: %v", err)
+	}
+
+	// 1. Single EnqueueRefresh runs arcus status AND inline git fetch, populating snapshot behind count and recording a fetch job!
+	jRef, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	if err != nil {
+		t.Fatalf("EnqueueRefresh: %v", err)
+	}
+	if r := waitJobTerminal(t, st, jRef.ID); r.Status != "succeeded" {
+		t.Fatalf("refresh job failed: %+v", r)
+	}
+	snap, err := st.GetManagedHostSnapshot(ctx, host.ID)
+	if err != nil {
+		t.Fatalf("GetManagedHostSnapshot: %v", err)
+	}
+	if !snap.Reachable || !snap.SudoReady || snap.DotBehind != 2 || snap.DotUpstreamCommit != shaAfter || snap.DotFetchedAt == nil || snap.DotFetchError != "" {
+		t.Fatalf("expected snapshot populated with behind=2 and fetched_at, got %+v", snap)
+	}
+
+	// 2. Merge & Plan works immediately after unified Refresh (no separate Fetch needed).
+	jMerge, err := coord.EnqueueMergePlan(ctx, host.ID, "admin", sess.TokenHash, "", shaAfter)
+	if err != nil {
+		t.Fatalf("EnqueueMergePlan after unified Refresh: %v", err)
+	}
+	if r := waitJobTerminal(t, st, jMerge.ID); r.Status != "succeeded" || r.ResultPlanHash != planHash {
+		t.Fatalf("merge_plan failed: %+v", r)
+	}
+
+	// 3. When inline git fetch fails (offline remote), Refresh still succeeds on arcus status and surfaces DotFetchError!
+	failFetch.Store(true)
+	jRef2, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	if err != nil {
+		t.Fatalf("EnqueueRefresh (fetch fail): %v", err)
+	}
+	if r := waitJobTerminal(t, st, jRef2.ID); r.Status != "succeeded" {
+		t.Fatalf("expected Refresh status job to succeed despite fetch error, got %+v", r)
+	}
+	snap2, _ := st.GetManagedHostSnapshot(ctx, host.ID)
+	if !snap2.Reachable || !strings.Contains(snap2.DotFetchError, "could not resolve host") {
+		t.Fatalf("expected reachable snapshot with DotFetchError populated, got %+v", snap2)
 	}
 }

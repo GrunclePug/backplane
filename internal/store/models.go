@@ -711,8 +711,14 @@ type ManagedHostSnapshot struct {
 	StateDir            string
 	DotTracked          bool
 	DotRepoRoot         string
+	DotBranch           string
 	DotCommit           string
 	DotDirty            bool
+	DotUpstreamCommit   string
+	DotBehind           int
+	DotAhead            int
+	DotFetchedAt        *time.Time
+	DotFetchError       string
 	PendingSteps        int
 	PendingPlanHash     string
 	RequiresInteractive bool

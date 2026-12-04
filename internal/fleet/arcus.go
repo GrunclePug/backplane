@@ -164,6 +164,8 @@ type FetchResult struct {
 	LocalCommit    string   `json:"local_commit"`
 	UpstreamCommit string   `json:"upstream_commit"`
 	Dirty          bool     `json:"dirty"`
+	Behind         int      `json:"behind"`
+	Ahead          int      `json:"ahead"`
 	IncomingLog    []string `json:"incoming_log,omitempty"`
 }
 
@@ -330,7 +332,11 @@ upstream_sha=$(git -C "$root" rev-parse -q --verify '@{u}') || { echo "no upstre
 status_out=$(git -C "$root" status --porcelain -unormal)
 dirty=0
 if [ -n "$status_out" ]; then dirty=1; fi
-printf 'BRANCH=%%s\nLOCAL=%%s\nUPSTREAM=%%s\nDIRTY=%%s\n---LOG---\n' "$branch" "$local_sha" "$upstream_sha" "$dirty"
+counts=$(git -C "$root" rev-list --left-right --count "${local_sha}...${upstream_sha}" 2>/dev/null || printf '0 0')
+set -- $counts
+ahead=${1:-0}
+behind=${2:-0}
+printf 'BRANCH=%%s\nLOCAL=%%s\nUPSTREAM=%%s\nDIRTY=%%s\nAHEAD=%%s\nBEHIND=%%s\n---LOG---\n' "$branch" "$local_sha" "$upstream_sha" "$dirty" "$ahead" "$behind"
 git -C "$root" log --oneline --max-count=30 "${local_sha}..${upstream_sha}"
 `, bpssh.ShellQuote(dotRepoRoot)), nil
 }
@@ -345,6 +351,7 @@ func ParseFetchOutput(stdout string) (FetchResult, error) {
 		}
 	}
 	var res FetchResult
+	sawBehind := false
 	for _, line := range strings.Split(strings.TrimSpace(head), "\n") {
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
@@ -359,6 +366,15 @@ func ParseFetchOutput(stdout string) (FetchResult, error) {
 			res.UpstreamCommit = strings.TrimSpace(v)
 		case "DIRTY":
 			res.Dirty = strings.TrimSpace(v) == "1"
+		case "AHEAD":
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
+				res.Ahead = n
+			}
+		case "BEHIND":
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
+				res.Behind = n
+				sawBehind = true
+			}
 		}
 	}
 	if res.Branch == "" {
@@ -374,6 +390,9 @@ func ParseFetchOutput(stdout string) (FetchResult, error) {
 		if l := strings.TrimSpace(line); l != "" {
 			res.IncomingLog = append(res.IncomingLog, l)
 		}
+	}
+	if !sawBehind {
+		res.Behind = len(res.IncomingLog)
 	}
 	return res, nil
 }

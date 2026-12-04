@@ -423,13 +423,17 @@ func (s *Store) ClearHostReconcile(ctx context.Context, hostID int64) error {
 	return tx.Commit()
 }
 
+const selectSnapshotCols = `
+	host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
+	dot_tracked, dot_repo_root, dot_branch, dot_commit, dot_dirty,
+	dot_upstream_commit, dot_behind, dot_ahead, dot_fetched_at, dot_fetch_error,
+	pending_steps, pending_plan_hash,
+	requires_interactive, doctor_issues, doctor_repairable, last_error, status_json`
+
 // GetManagedHostSnapshot returns the latest status snapshot for hostID, or ErrNotFound.
 func (s *Store) GetManagedHostSnapshot(ctx context.Context, hostID int64) (ManagedHostSnapshot, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
-		        dot_tracked, dot_repo_root, dot_commit, dot_dirty, pending_steps, pending_plan_hash,
-		        requires_interactive, doctor_issues, doctor_repairable, last_error, status_json
-		 FROM managed_host_snapshots WHERE host_id = ?`,
+		`SELECT `+selectSnapshotCols+` FROM managed_host_snapshots WHERE host_id = ?`,
 		hostID,
 	)
 	snap, err := scanSnapshot(row)
@@ -444,6 +448,8 @@ func (s *Store) GetManagedHostSnapshot(ctx context.Context, hostID int64) (Manag
 
 // UpsertManagedHostSnapshot writes the latest status snapshot.
 // When snap.SudoProbed is false, previously cached (sudo_probed, sudo_ready) values are preserved.
+// Upstream dot fetch metadata is preserved when dot_commit is unchanged, reconciled to 0 behind/ahead
+// when dot_commit catches up to dot_upstream_commit, and cleared when dot_commit moves to another commit.
 // When expectedConfigVersion > 0, the write is silently skipped if the host was deleted or retargeted
 // (config_version changed), preventing stale snapshots from overwriting a replacement host.
 func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostSnapshot, expectedConfigVersion int64) error {
@@ -476,9 +482,10 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO managed_host_snapshots (
 			host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
-			dot_tracked, dot_repo_root, dot_commit, dot_dirty, pending_steps, pending_plan_hash,
+			dot_tracked, dot_repo_root, dot_branch, dot_commit, dot_dirty,
+			pending_steps, pending_plan_hash,
 			requires_interactive, doctor_issues, doctor_repairable, last_error, status_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(host_id) DO UPDATE SET
 			checked_at = excluded.checked_at,
 			reachable = excluded.reachable,
@@ -490,8 +497,39 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 			state_dir = CASE WHEN excluded.reachable != 0 AND excluded.state_dir <> '' THEN excluded.state_dir ELSE managed_host_snapshots.state_dir END,
 			dot_tracked = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_tracked ELSE managed_host_snapshots.dot_tracked END,
 			dot_repo_root = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_repo_root ELSE managed_host_snapshots.dot_repo_root END,
+			dot_branch = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_branch ELSE managed_host_snapshots.dot_branch END,
 			dot_commit = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_commit ELSE managed_host_snapshots.dot_commit END,
 			dot_dirty = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_dirty ELSE managed_host_snapshots.dot_dirty END,
+			dot_upstream_commit = CASE
+				WHEN excluded.reachable = 0 OR excluded.busy != 0 THEN managed_host_snapshots.dot_upstream_commit
+				WHEN excluded.dot_tracked = 0 THEN ''
+				WHEN excluded.dot_commit = managed_host_snapshots.dot_commit OR excluded.dot_commit = managed_host_snapshots.dot_upstream_commit THEN managed_host_snapshots.dot_upstream_commit
+				ELSE ''
+			END,
+			dot_behind = CASE
+				WHEN excluded.reachable = 0 OR excluded.busy != 0 THEN managed_host_snapshots.dot_behind
+				WHEN excluded.dot_tracked = 0 THEN 0
+				WHEN excluded.dot_commit = managed_host_snapshots.dot_commit THEN managed_host_snapshots.dot_behind
+				ELSE 0
+			END,
+			dot_ahead = CASE
+				WHEN excluded.reachable = 0 OR excluded.busy != 0 THEN managed_host_snapshots.dot_ahead
+				WHEN excluded.dot_tracked = 0 THEN 0
+				WHEN excluded.dot_commit = managed_host_snapshots.dot_commit THEN managed_host_snapshots.dot_ahead
+				ELSE 0
+			END,
+			dot_fetched_at = CASE
+				WHEN excluded.reachable = 0 OR excluded.busy != 0 THEN managed_host_snapshots.dot_fetched_at
+				WHEN excluded.dot_tracked = 0 THEN NULL
+				WHEN excluded.dot_commit = managed_host_snapshots.dot_commit OR excluded.dot_commit = managed_host_snapshots.dot_upstream_commit THEN managed_host_snapshots.dot_fetched_at
+				ELSE NULL
+			END,
+			dot_fetch_error = CASE
+				WHEN excluded.reachable = 0 OR excluded.busy != 0 THEN managed_host_snapshots.dot_fetch_error
+				WHEN excluded.dot_tracked = 0 THEN ''
+				WHEN excluded.dot_commit = managed_host_snapshots.dot_commit THEN managed_host_snapshots.dot_fetch_error
+				ELSE ''
+			END,
 			pending_steps = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.pending_steps ELSE managed_host_snapshots.pending_steps END,
 			pending_plan_hash = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.pending_plan_hash ELSE managed_host_snapshots.pending_plan_hash END,
 			requires_interactive = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.requires_interactive ELSE managed_host_snapshots.requires_interactive END,
@@ -501,12 +539,75 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 			status_json = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 AND excluded.status_json <> '{}' THEN excluded.status_json ELSE managed_host_snapshots.status_json END`,
 		snap.HostID, snap.CheckedAt.UTC(), boolToInt(snap.Reachable), boolToInt(snap.Busy),
 		boolToInt(snap.SudoProbed), boolToInt(snap.SudoReady), snap.ArcusVersion, snap.OSBackend, snap.StateDir,
-		boolToInt(snap.DotTracked), snap.DotRepoRoot, snap.DotCommit, boolToInt(snap.DotDirty),
+		boolToInt(snap.DotTracked), snap.DotRepoRoot, snap.DotBranch, snap.DotCommit, boolToInt(snap.DotDirty),
 		snap.PendingSteps, snap.PendingPlanHash, boolToInt(snap.RequiresInteractive),
 		snap.DoctorIssues, snap.DoctorRepairable, snap.LastError, snap.StatusJSON,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert host snapshot %d: %w", snap.HostID, err)
+	}
+	return tx.Commit()
+}
+
+// UpdateManagedHostDotFetch records the latest read-only upstream git fetch state onto a host's snapshot,
+// guarded by expectedConfigVersion so a superseded target's fetch never contaminates a replacement host.
+func (s *Store) UpdateManagedHostDotFetch(
+	ctx context.Context,
+	hostID, expectedConfigVersion int64,
+	branch, localCommit, upstreamCommit string,
+	dirty bool,
+	behind, ahead int,
+	fetchErr string,
+	fetchedAt time.Time,
+) error {
+	if fetchedAt.IsZero() {
+		fetchedAt = time.Now().UTC()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin update dot fetch %d: %w", hostID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if expectedConfigVersion > 0 {
+		var curVersion int64
+		err := tx.QueryRowContext(ctx, `SELECT config_version FROM managed_hosts WHERE id = ?`, hostID).Scan(&curVersion)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("check host %d config_version: %w", hostID, err)
+		}
+		if curVersion != expectedConfigVersion {
+			return nil
+		}
+	}
+
+	if fetchErr != "" {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE managed_host_snapshots SET dot_fetch_error = ? WHERE host_id = ?`,
+			fetchErr, hostID,
+		); err != nil {
+			return fmt.Errorf("record dot fetch error %d: %w", hostID, err)
+		}
+		return tx.Commit()
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE managed_host_snapshots
+		 SET dot_branch = CASE WHEN ? <> '' THEN ? ELSE dot_branch END,
+		     dot_commit = CASE WHEN ? <> '' THEN ? ELSE dot_commit END,
+		     dot_dirty = ?,
+		     dot_upstream_commit = ?,
+		     dot_behind = ?,
+		     dot_ahead = ?,
+		     dot_fetched_at = ?,
+		     dot_fetch_error = ''
+		 WHERE host_id = ?`,
+		branch, branch, localCommit, localCommit, boolToInt(dirty),
+		upstreamCommit, behind, ahead, fetchedAt.UTC(), hostID,
+	); err != nil {
+		return fmt.Errorf("update dot fetch %d: %w", hostID, err)
 	}
 	return tx.Commit()
 }
@@ -519,12 +620,7 @@ func (s *Store) ListManagedHostsWithStatus(ctx context.Context) ([]ManagedHostWi
 		return nil, err
 	}
 	snaps := make(map[int64]ManagedHostSnapshot, len(hosts))
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
-		        dot_tracked, dot_repo_root, dot_commit, dot_dirty, pending_steps, pending_plan_hash,
-		        requires_interactive, doctor_issues, doctor_repairable, last_error, status_json
-		 FROM managed_host_snapshots`,
-	)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+selectSnapshotCols+` FROM managed_host_snapshots`)
 	if err != nil {
 		return nil, fmt.Errorf("list host snapshots: %w", err)
 	}
@@ -762,10 +858,7 @@ func (s *Store) ClaimPreviewForApply(
 
 	// 4. Load snapshot and require sudo_ready = 1.
 	sRow := tx.QueryRowContext(ctx,
-		`SELECT host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
-		        dot_tracked, dot_repo_root, dot_commit, dot_dirty, pending_steps, pending_plan_hash,
-		        requires_interactive, doctor_issues, doctor_repairable, last_error, status_json
-		 FROM managed_host_snapshots WHERE host_id = ?`,
+		`SELECT `+selectSnapshotCols+` FROM managed_host_snapshots WHERE host_id = ?`,
 		host.ID,
 	)
 	snap, err := scanSnapshot(sRow)
@@ -1254,10 +1347,7 @@ func loadManagedHostTx(ctx context.Context, tx *sql.Tx, hostID int64) (ManagedHo
 
 func loadSnapshotTx(ctx context.Context, tx *sql.Tx, hostID int64) (ManagedHostSnapshot, error) {
 	row := tx.QueryRowContext(ctx,
-		`SELECT host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
-		        dot_tracked, dot_repo_root, dot_commit, dot_dirty, pending_steps, pending_plan_hash,
-		        requires_interactive, doctor_issues, doctor_repairable, last_error, status_json
-		 FROM managed_host_snapshots WHERE host_id = ?`,
+		`SELECT `+selectSnapshotCols+` FROM managed_host_snapshots WHERE host_id = ?`,
 		hostID,
 	)
 	snap, err := scanSnapshot(row)
@@ -1505,10 +1595,12 @@ func checkLinkableDeviceTx(ctx context.Context, tx *sql.Tx, deviceID, currentHos
 func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot, error) {
 	var snap ManagedHostSnapshot
 	var reachable, busy, sudoProbed, sudoReady, dotTracked, dotDirty, reqInt int
+	var dotFetchedAt sql.NullTime
 	if err := scanner.Scan(
 		&snap.HostID, &snap.CheckedAt, &reachable, &busy, &sudoProbed, &sudoReady,
 		&snap.ArcusVersion, &snap.OSBackend, &snap.StateDir,
-		&dotTracked, &snap.DotRepoRoot, &snap.DotCommit, &dotDirty,
+		&dotTracked, &snap.DotRepoRoot, &snap.DotBranch, &snap.DotCommit, &dotDirty,
+		&snap.DotUpstreamCommit, &snap.DotBehind, &snap.DotAhead, &dotFetchedAt, &snap.DotFetchError,
 		&snap.PendingSteps, &snap.PendingPlanHash, &reqInt,
 		&snap.DoctorIssues, &snap.DoctorRepairable, &snap.LastError, &snap.StatusJSON,
 	); err != nil {
@@ -1521,6 +1613,10 @@ func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot,
 	snap.DotTracked = dotTracked != 0
 	snap.DotDirty = dotDirty != 0
 	snap.RequiresInteractive = reqInt != 0
+	if dotFetchedAt.Valid {
+		t := dotFetchedAt.Time.UTC()
+		snap.DotFetchedAt = &t
+	}
 	return snap, nil
 }
 

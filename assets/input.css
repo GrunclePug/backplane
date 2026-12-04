@@ -263,8 +263,35 @@ body {
   align-items: center;
   gap: 2px;
   border-bottom: 1px solid var(--color-line);
-  margin: 0 -16px;
-  padding: 0 16px;
+  margin-inline: -16px;
+  padding-inline: 16px;
+}
+
+/* Fleet Workbench Surfaces */
+.fleet-row {
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.fleet-row:hover {
+  background-color: rgba(255, 255, 255, 0.028);
+}
+
+.fleet-row.fleet-row-selected {
+  background-color: rgba(47, 124, 246, 0.07);
+  box-shadow: inset 2.5px 0 0 var(--color-accent);
+}
+
+.fleet-row.fleet-row-selected:hover {
+  background-color: rgba(47, 124, 246, 0.1);
+}
+
+.fleet-section-label {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  color: var(--color-mute);
 }
 
 .bp-tab {

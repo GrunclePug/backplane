@@ -262,9 +262,19 @@ func (c *Coordinator) publishFleet(detail string) {
 	}
 }
 
-// EnqueueCheck schedules a read-only `arcus status -json` check.
-// probeSudo is set true on manual Check for hosts with allow_remote_apply=true.
+// EnqueueCheck schedules a read-only offline `arcus status -json` check (used by background polling).
+// probeSudo is set true on manual checks for hosts with allow_remote_apply=true.
 func (c *Coordinator) EnqueueCheck(ctx context.Context, hostID int64, actor, batchID string, probeSudo bool) (store.FleetJob, error) {
+	return c.enqueueStatusJob(ctx, hostID, actor, batchID, probeSudo, false)
+}
+
+// EnqueueRefresh schedules a manual read-only refresh: `arcus status -json [-probe-sudo]` followed
+// automatically by a read-only `git fetch --prune` when the host has a tracked dot repository.
+func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor, batchID string, probeSudo bool) (store.FleetJob, error) {
+	return c.enqueueStatusJob(ctx, hostID, actor, batchID, probeSudo, true)
+}
+
+func (c *Coordinator) enqueueStatusJob(ctx context.Context, hostID int64, actor, batchID string, probeSudo, refreshUpstream bool) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
@@ -282,8 +292,13 @@ func (c *Coordinator) EnqueueCheck(ctx context.Context, hostID int64, actor, bat
 		return store.FleetJob{}, err
 	}
 	targetRef := ""
-	if probeSudo && host.AllowRemoteApply {
+	switch {
+	case probeSudo && host.AllowRemoteApply && refreshUpstream:
+		targetRef = "probe-sudo+refresh"
+	case probeSudo && host.AllowRemoteApply:
 		targetRef = "probe-sudo"
+	case refreshUpstream:
+		targetRef = "refresh"
 	}
 	job, err := c.store.CreateFleetJob(ctx, store.FleetJob{
 		HostID:            host.ID,
@@ -689,7 +704,8 @@ func (c *Coordinator) mutOpts(h *runningHandle) bpssh.ExecOptions {
 }
 
 func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, job store.FleetJob) {
-	probeSudo := job.TargetRef == "probe-sudo" && host.AllowRemoteApply
+	probeSudo := (job.TargetRef == "probe-sudo" || job.TargetRef == "probe-sudo+refresh") && host.AllowRemoteApply
+	refreshUpstream := job.TargetRef == "refresh" || job.TargetRef == "probe-sudo+refresh"
 	res, err := c.dialer.Run(ctx, sshTarget(host), BuildStatusCmd(probeSudo), c.readOpts())
 	if err != nil || res.StdoutTruncated {
 		errText := formatSSHError(err, res)
@@ -736,6 +752,14 @@ func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, jo
 
 	snap := snapshotFromStatus(host.ID, st, res.Stdout)
 	_ = c.store.UpsertManagedHostSnapshot(context.Background(), snap, host.ConfigVersion)
+
+	// On manual Refresh, also run a read-only `git fetch --prune` while holding the host slot so
+	// upstream dot freshness (behind/ahead/incoming log) is immediately visible without a second click.
+	// Fetch failures are recorded on dot_fetch_error without failing the overall status check.
+	if refreshUpstream && st.Dot.Tracked && !st.Busy && strings.TrimSpace(st.Dot.RepoRoot) != "" && ctx.Err() == nil {
+		c.runInlineDotFetch(ctx, host, job, st.Dot.RepoRoot)
+	}
+
 	_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 		Status:         "succeeded",
 		ResultPlanHash: st.Plan.PlanHash,
@@ -743,6 +767,57 @@ func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, jo
 		StdoutLog:      CapJobLog(res.Stdout),
 		StderrLog:      CapJobLog(res.Stderr),
 	})
+}
+
+func (c *Coordinator) runInlineDotFetch(ctx context.Context, host store.ManagedHost, parentJob store.FleetJob, dotRepoRoot string) {
+	script, err := BuildFetchScript(dotRepoRoot)
+	if err != nil {
+		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, 0, 0, err.Error(), time.Now().UTC())
+		return
+	}
+	res, runErr := bpssh.RunShell(ctx, c.dialer, sshTarget(host), script, c.readOpts())
+	if runErr != nil || res.StdoutTruncated {
+		if ctx.Err() != nil {
+			return
+		}
+		errText := formatSSHError(runErr, res)
+		if res.StdoutTruncated {
+			errText = "fetch output exceeded 4 MiB limit"
+		}
+		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, 0, 0, errText, time.Now().UTC())
+		return
+	}
+	parsed, err := ParseFetchOutput(res.Stdout)
+	if err != nil {
+		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, 0, 0, err.Error(), time.Now().UTC())
+		return
+	}
+	now := time.Now().UTC()
+	_ = c.store.UpdateManagedHostDotFetch(
+		context.Background(), host.ID, host.ConfigVersion,
+		parsed.Branch, parsed.LocalCommit, parsed.UpstreamCommit, parsed.Dirty,
+		parsed.Behind, parsed.Ahead, "", now,
+	)
+	// Record a succeeded fetch job row so Merge & Plan can pin this verified upstream SHA immediately.
+	rawParsed, _ := json.Marshal(parsed)
+	if fj, err := c.store.CreateFleetJob(context.Background(), store.FleetJob{
+		HostID:            host.ID,
+		BatchID:           parentJob.BatchID,
+		Kind:              "fetch",
+		Actor:             parentJob.Actor,
+		Status:            "running",
+		HostConfigVersion: host.ConfigVersion,
+		HostMutationSeq:   host.MutationSeq,
+	}); err == nil {
+		_ = c.store.CompleteFleetJob(context.Background(), fj.ID, store.FleetJobCompletion{
+			Status:          "succeeded",
+			DotCommitBefore: parsed.LocalCommit,
+			DotCommitAfter:  parsed.UpstreamCommit,
+			PlanJSON:        string(rawParsed),
+			StdoutLog:       CapJobLog(res.Stdout),
+			StderrLog:       CapJobLog(res.Stderr),
+		})
+	}
 }
 
 func snapshotFromStatus(hostID int64, st ArcusStatus, rawJSON string) store.ManagedHostSnapshot {
@@ -775,6 +850,7 @@ func snapshotFromStatus(hostID int64, st ArcusStatus, rawJSON string) store.Mana
 		StateDir:            st.StateDir,
 		DotTracked:          st.Dot.Tracked,
 		DotRepoRoot:         st.Dot.RepoRoot,
+		DotBranch:           st.Dot.Branch,
 		DotCommit:           st.Dot.Commit,
 		DotDirty:            st.Dot.Dirty,
 		PendingSteps:        len(st.Plan.Steps),
@@ -814,6 +890,8 @@ func (c *Coordinator) execFetch(ctx context.Context, host store.ManagedHost, job
 		if ctx.Err() != nil {
 			status = "cancelled"
 			errText = "cancelled"
+		} else {
+			_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, 0, 0, errText, time.Now().UTC())
 		}
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 			Status:    status,
@@ -825,6 +903,7 @@ func (c *Coordinator) execFetch(ctx context.Context, host store.ManagedHost, job
 	}
 	parsed, err := ParseFetchOutput(res.Stdout)
 	if err != nil {
+		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, 0, 0, err.Error(), time.Now().UTC())
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 			Status:    "failed",
 			StdoutLog: CapJobLog(res.Stdout),
@@ -833,6 +912,11 @@ func (c *Coordinator) execFetch(ctx context.Context, host store.ManagedHost, job
 		})
 		return
 	}
+	_ = c.store.UpdateManagedHostDotFetch(
+		context.Background(), host.ID, host.ConfigVersion,
+		parsed.Branch, parsed.LocalCommit, parsed.UpstreamCommit, parsed.Dirty,
+		parsed.Behind, parsed.Ahead, "", time.Now().UTC(),
+	)
 	rawParsed, _ := json.Marshal(parsed)
 	_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 		Status:          "succeeded",

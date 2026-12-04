@@ -57,9 +57,14 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		if latestFetch == nil && j.Kind == "fetch" && j.Status == "succeeded" && j.PlanJSON != "" && j.HostConfigVersion == host.ConfigVersion {
 			var fr fleet.FetchResult
 			if json.Unmarshal([]byte(j.PlanJSON), &fr) == nil {
-				jc := j
-				latestFetch = &jc
-				latestFetchRes = &fr
+				if snapPtr == nil || !snapPtr.DotTracked || fr.LocalCommit == snapPtr.DotCommit {
+					if fr.Behind == 0 && len(fr.IncomingLog) > 0 {
+						fr.Behind = len(fr.IncomingLog)
+					}
+					jc := j
+					latestFetch = &jc
+					latestFetchRes = &fr
+				}
 			}
 		}
 		if latestUnknown == nil && j.Status == "outcome_unknown" {
@@ -148,8 +153,28 @@ func (s *Server) buildFleetPageData(r *http.Request) (views.FleetPageData, error
 		}
 		if item.Snapshot != nil && item.Snapshot.Reachable {
 			data.SummaryReachable++
-			data.SummaryPending += item.Snapshot.PendingSteps
-			data.SummaryDoctor += item.Snapshot.DoctorIssues
+			if item.Snapshot.PendingSteps > 0 {
+				data.SummaryPendingHosts++
+				data.SummaryPending += item.Snapshot.PendingSteps
+			}
+			if item.Snapshot.DoctorIssues > 0 {
+				data.SummaryDoctorHosts++
+				data.SummaryDoctor += item.Snapshot.DoctorIssues
+			}
+			if item.Snapshot.DotTracked {
+				data.SummaryDotTracked++
+				if item.Snapshot.DotBehind > 0 {
+					data.SummaryDotBehind++
+				}
+				if item.Snapshot.DotDirty {
+					data.SummaryDotDirty++
+				}
+				if item.Snapshot.DotFetchedAt == nil {
+					data.SummaryDotUnfetched++
+				}
+			}
+		} else if item.Snapshot != nil && !item.Snapshot.Reachable {
+			data.SummaryUnreachable++
 		}
 		for _, t := range item.Host.TagList() {
 			tagSet[t] = true
@@ -507,12 +532,11 @@ func (s *Server) handleFleetCheckHost(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, dest, "err", err.Error())
 		return
 	}
-	job, err := s.fleet.EnqueueCheck(r.Context(), hostID, sess.Username, "", host.AllowRemoteApply)
-	if err != nil {
+	if _, err := s.fleet.EnqueueRefresh(r.Context(), hostID, sess.Username, "", host.AllowRemoteApply); err != nil {
 		redirectWithMsg(w, r, dest, "err", err.Error())
 		return
 	}
-	redirectWithMsg(w, r, dest, "ok", fmt.Sprintf("Queued status check #%d for %s", job.ID, host.Name))
+	http.Redirect(w, r, dest, http.StatusSeeOther)
 }
 
 func (s *Server) handleFleetFetchHost(w http.ResponseWriter, r *http.Request) {
@@ -524,12 +548,11 @@ func (s *Server) handleFleetFetchHost(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = r.ParseForm()
 	dest := fleetReturnDest(r, hostID)
-	job, err := s.fleet.EnqueueFetch(r.Context(), hostID, sess.Username, "")
-	if err != nil {
+	if _, err := s.fleet.EnqueueFetch(r.Context(), hostID, sess.Username, ""); err != nil {
 		redirectWithMsg(w, r, dest, "err", err.Error())
 		return
 	}
-	redirectWithMsg(w, r, dest, "ok", fmt.Sprintf("Queued git fetch #%d", job.ID))
+	http.Redirect(w, r, dest, http.StatusSeeOther)
 }
 
 func (s *Server) handleFleetPreviewHost(w http.ResponseWriter, r *http.Request) {
@@ -660,17 +683,21 @@ func (s *Server) handleFleetBatchCheck(w http.ResponseWriter, r *http.Request) {
 			lastErr = err.Error()
 			continue
 		}
-		if _, err := s.fleet.EnqueueCheck(r.Context(), id, sess.Username, batchID, h.AllowRemoteApply); err != nil {
+		if _, err := s.fleet.EnqueueRefresh(r.Context(), id, sess.Username, batchID, h.AllowRemoteApply); err != nil {
 			lastErr = err.Error()
 			continue
 		}
 		queued++
 	}
+	dest := "/fleet"
+	if ret := safeRelativeNext(r.FormValue("return_to")); ret != "" {
+		dest = ret
+	}
 	if queued == 0 && lastErr != "" {
-		redirectWithMsg(w, r, "/fleet", "err", lastErr)
+		redirectWithMsg(w, r, dest, "err", lastErr)
 		return
 	}
-	redirectWithMsg(w, r, "/fleet", "ok", fmt.Sprintf("Queued %d status check(s)", queued))
+	http.Redirect(w, r, dest, http.StatusSeeOther)
 }
 
 func (s *Server) handleFleetBatchFetch(w http.ResponseWriter, r *http.Request) {
@@ -694,11 +721,15 @@ func (s *Server) handleFleetBatchFetch(w http.ResponseWriter, r *http.Request) {
 		}
 		queued++
 	}
+	dest := "/fleet"
+	if ret := safeRelativeNext(r.FormValue("return_to")); ret != "" {
+		dest = ret
+	}
 	if queued == 0 && lastErr != "" {
-		redirectWithMsg(w, r, "/fleet", "err", lastErr)
+		redirectWithMsg(w, r, dest, "err", lastErr)
 		return
 	}
-	redirectWithMsg(w, r, "/fleet", "ok", fmt.Sprintf("Queued %d fetch job(s)", queued))
+	http.Redirect(w, r, dest, http.StatusSeeOther)
 }
 
 func (s *Server) handleFleetBatchMergePlan(w http.ResponseWriter, r *http.Request) {
@@ -727,15 +758,19 @@ func (s *Server) handleFleetBatchMergePlan(w http.ResponseWriter, r *http.Reques
 		}
 		queued++
 	}
+	dest := "/fleet"
+	if ret := safeRelativeNext(r.FormValue("return_to")); ret != "" {
+		dest = ret
+	}
 	if queued == 0 && lastErr != nil {
 		if fleetErrStatus(lastErr) == http.StatusForbidden {
 			http.Error(w, lastErr.Error(), http.StatusForbidden)
 			return
 		}
-		redirectWithMsg(w, r, "/fleet", "err", lastErr.Error())
+		redirectWithMsg(w, r, dest, "err", lastErr.Error())
 		return
 	}
-	redirectWithMsg(w, r, "/fleet", "ok", fmt.Sprintf("Queued %d merge & plan job(s) pinned to %s", queued, pinnedSHA[:10]))
+	redirectWithMsg(w, r, dest, "ok", fmt.Sprintf("Queued %d merge & plan job(s) pinned to %s", queued, pinnedSHA[:10]))
 }
 
 func (s *Server) handleFleetBatchApply(w http.ResponseWriter, r *http.Request) {
