@@ -107,13 +107,16 @@ func TestHTTP2FALoginFlowRateLimitAndSSESessionRevocation(t *testing.T) {
 		t.Fatalf("2fa start failed: %d", rec.Code)
 	}
 
-	// GET /account must set Cache-Control: no-store and expose pending secret.
+	// GET /account must set Cache-Control: no-store and expose pending secret + inline QR SVG.
 	req = httptest.NewRequest(http.MethodGet, "/account", nil)
 	req.AddCookie(sessCookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("expected 200 with Cache-Control: no-store on /account, got %d %q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	if !strings.Contains(rec.Body.String(), `data-totp-qr="true"`) || !strings.Contains(rec.Body.String(), `<path d="M`) {
+		t.Fatalf("expected inline TOTP QR SVG on /account during pending enrollment")
 	}
 	pendingSecret, err := st.GetPendingTOTPEnrollment(ctx, u.ID, sessCookie.Value)
 	if err != nil || pendingSecret == "" {

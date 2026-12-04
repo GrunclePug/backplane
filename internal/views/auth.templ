@@ -1,6 +1,7 @@
 package views
 
 import (
+	"fmt"
 	"strconv"
 	"time"
 
@@ -13,6 +14,8 @@ type AccountViewData struct {
 	UnusedRecoveryCodes int
 	PendingSecret       string
 	PendingOTPAuthURI   string
+	PendingQRSize       int
+	PendingQRPath       string
 	FreshRecoveryCodes  []string
 	Sessions            []store.Session
 	NextURL             string
@@ -249,16 +252,36 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 					</div>
 					if !data.TOTPEnabled {
 						if data.PendingSecret != "" {
-							<div class="rounded border border-accent/40 bg-accent/10 p-3.5 space-y-2.5 text-xs">
-								<div class="font-medium text-ink">Add this secret to your authenticator app</div>
+							<div class="rounded border border-accent/40 bg-accent/10 p-3.5 space-y-3 text-xs">
+								<div class="font-medium text-ink">Scan this QR code with your authenticator app</div>
+								if data.PendingQRPath != "" && data.PendingQRSize > 0 {
+									<div class="flex justify-center py-1">
+										<div class="rounded-md bg-white p-2.5 shadow-sm inline-block">
+											<svg
+												xmlns="http://www.w3.org/2000/svg"
+												viewBox={ fmt.Sprintf("0 0 %d %d", data.PendingQRSize, data.PendingQRSize) }
+												width="200"
+												height="200"
+												shape-rendering="crispEdges"
+												role="img"
+												aria-label="Two-factor authentication QR code"
+												data-totp-qr="true"
+												class="block"
+											>
+												<rect width={ strconv.Itoa(data.PendingQRSize) } height={ strconv.Itoa(data.PendingQRSize) } fill="#ffffff"></rect>
+												<path d={ data.PendingQRPath } fill="#000000"></path>
+											</svg>
+										</div>
+									</div>
+								}
 								<div>
-									<div class="text-[11px] text-mute">Base32 Secret</div>
+									<div class="text-[11px] text-mute">Or enter Base32 secret manually</div>
 									<code class="block mt-0.5 rounded border border-line bg-base px-2.5 py-1.5 font-mono text-xs text-ink select-all break-all" data-totp-secret>{ data.PendingSecret }</code>
 								</div>
-								<div>
-									<div class="text-[11px] text-mute">otpauth URI</div>
-									<code class="block mt-0.5 rounded border border-line bg-base px-2.5 py-1.5 font-mono text-[11px] text-mute select-all break-all">{ data.PendingOTPAuthURI }</code>
-								</div>
+								<details class="text-[11px]">
+									<summary class="cursor-pointer text-mute hover:text-ink">Show otpauth URI</summary>
+									<code class="block mt-1 rounded border border-line bg-base px-2.5 py-1.5 font-mono text-[11px] text-mute select-all break-all">{ data.PendingOTPAuthURI }</code>
+								</details>
 								<form method="POST" action="/account/2fa/confirm" class="space-y-2.5 pt-1">
 									<div>
 										<label class="block text-mute mb-1">Enter 6-digit code to confirm</label>

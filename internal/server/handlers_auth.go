@@ -230,14 +230,21 @@ func (s *Server) buildAccountView(r *http.Request, freshCodes []string) (views.A
 		return views.AccountViewData{}, err
 	}
 	otpURI := ""
+	qrSize := 0
+	qrPath := ""
 	if pendingSecret != "" {
 		otpURI = store.BuildOTPAuthURI("backplane", u.Username, pendingSecret)
+		if qr, qErr := store.EncodeQR([]byte(otpURI)); qErr == nil {
+			qrSize, qrPath = qr.SVGPath(4)
+		}
 	}
 	return views.AccountViewData{
 		TOTPEnabled:         u.TOTPEnabled,
 		UnusedRecoveryCodes: unused,
 		PendingSecret:       pendingSecret,
 		PendingOTPAuthURI:   otpURI,
+		PendingQRSize:       qrSize,
+		PendingQRPath:       qrPath,
 		FreshRecoveryCodes:  freshCodes,
 		Sessions:            sessions,
 		NextURL:             safeRelativeNext(r.URL.Query().Get("next")),

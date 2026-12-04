@@ -627,7 +627,29 @@ async function main() {
       `document.body?.textContent?.includes("Unlocked")`,
       "elevated mode unlocked on /account"
     );
-    console.log("PASS: Account security UI rendered 2FA setup & unlocked 15-minute elevated mode");
+    await cdp.eval(`(() => {
+      const form = document.querySelector('form[action="/account/2fa/start"]');
+      form.querySelector('input[name="current_password"]').value = "smokepass123";
+      form.querySelector('button[type="submit"]').click();
+    })()`);
+    await waitForCondition(
+      cdp,
+      `(() => {
+        const svg = document.querySelector('svg[data-totp-qr="true"]');
+        if (!svg) return false;
+        const r = svg.getBoundingClientRect();
+        const p = svg.querySelector('path');
+        return r.width >= 180 && r.height >= 180 && !!p && (p.getAttribute('d') || '').startsWith('M');
+      })()`,
+      "TOTP enrollment QR SVG rendered on /account"
+    );
+    await cdp.eval(`document.querySelector('form[action="/account/2fa/cancel"] button[type="submit"]').click()`);
+    await waitForCondition(
+      cdp,
+      `!document.querySelector('svg[data-totp-qr="true"]') && !!document.querySelector('form[action="/account/2fa/start"]')`,
+      "TOTP setup cancelled cleanly"
+    );
+    console.log("PASS: Account security UI rendered scannable 2FA QR SVG & unlocked 15-minute elevated mode");
 
     // Verify /fleet UI renders cleanly and can add a plan-only host while elevated.
     await navigate("/fleet");
