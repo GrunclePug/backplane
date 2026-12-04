@@ -77,7 +77,7 @@ func hasSpaceOrControl(s string) bool {
 }
 
 const selectManagedHostCols = `
-	h.id, h.name, h.address, h.ssh_port, h.ssh_user, h.enabled, h.allow_remote_apply,
+	h.id, h.name, h.address, h.ssh_port, h.ssh_user, h.enabled, h.allow_remote_apply, h.allow_auto_approve_clean_aur,
 	h.tags, h.notes, h.device_id, COALESCE(d.name, ''), d.rack_id, COALESCE(r.name, ''), COALESCE(r.mode, ''),
 	h.config_version, h.mutation_seq, h.needs_reconcile, h.created_at, h.updated_at`
 
@@ -88,10 +88,10 @@ const fromManagedHostJoined = `
 
 func scanManagedHost(scanner interface{ Scan(...any) error }) (ManagedHost, error) {
 	var h ManagedHost
-	var enabled, allowApply, needsRec int
+	var enabled, allowApply, allowAutoAUR, needsRec int
 	var devID, rackID sql.NullInt64
 	if err := scanner.Scan(
-		&h.ID, &h.Name, &h.Address, &h.SSHPort, &h.SSHUser, &enabled, &allowApply,
+		&h.ID, &h.Name, &h.Address, &h.SSHPort, &h.SSHUser, &enabled, &allowApply, &allowAutoAUR,
 		&h.Tags, &h.Notes, &devID, &h.DeviceName, &rackID, &h.RackName, &h.RackMode,
 		&h.ConfigVersion, &h.MutationSeq, &needsRec, &h.CreatedAt, &h.UpdatedAt,
 	); err != nil {
@@ -99,6 +99,7 @@ func scanManagedHost(scanner interface{ Scan(...any) error }) (ManagedHost, erro
 	}
 	h.Enabled = enabled != 0
 	h.AllowRemoteApply = allowApply != 0
+	h.AllowAutoApproveCleanAUR = h.AllowRemoteApply && allowAutoAUR != 0
 	h.NeedsReconcile = needsRec != 0
 	if devID.Valid {
 		v := devID.Int64
@@ -220,10 +221,13 @@ func (s *Store) CreateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 		devID = *h.DeviceID
 	}
 
+	if !h.AllowRemoteApply {
+		h.AllowAutoApproveCleanAUR = false
+	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, enabled, allow_remote_apply, tags, notes, device_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		h.Name, h.Address, h.SSHPort, h.SSHUser, boolToInt(h.Enabled), boolToInt(h.AllowRemoteApply), h.Tags, h.Notes, devID,
+		`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, enabled, allow_remote_apply, allow_auto_approve_clean_aur, tags, notes, device_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		h.Name, h.Address, h.SSHPort, h.SSHUser, boolToInt(h.Enabled), boolToInt(h.AllowRemoteApply), boolToInt(h.AllowAutoApproveCleanAUR), h.Tags, h.Notes, devID,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -289,16 +293,20 @@ func (s *Store) UpdateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 		if running > 0 {
 			return ManagedHost{}, fmt.Errorf("%w: cannot change SSH target while a fleet job is running", ErrConflict)
 		}
-		// Never carry remote-apply opt-in or stale snapshot/repo metadata onto a retargeted host.
+		// Never carry remote-apply or clean-AUR opt-in or stale snapshot/repo metadata onto a retargeted host.
 		h.AllowRemoteApply = false
+		h.AllowAutoApproveCleanAUR = false
+	}
+	if !h.AllowRemoteApply {
+		h.AllowAutoApproveCleanAUR = false
 	}
 
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE managed_hosts
-		 SET name = ?, address = ?, ssh_port = ?, ssh_user = ?, enabled = ?, allow_remote_apply = ?,
+		 SET name = ?, address = ?, ssh_port = ?, ssh_user = ?, enabled = ?, allow_remote_apply = ?, allow_auto_approve_clean_aur = ?,
 		     tags = ?, notes = ?, device_id = ?, config_version = config_version + 1, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ?`,
-		h.Name, h.Address, h.SSHPort, h.SSHUser, boolToInt(h.Enabled), boolToInt(h.AllowRemoteApply),
+		h.Name, h.Address, h.SSHPort, h.SSHUser, boolToInt(h.Enabled), boolToInt(h.AllowRemoteApply), boolToInt(h.AllowAutoApproveCleanAUR),
 		h.Tags, h.Notes, devID, h.ID,
 	); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -377,20 +385,20 @@ func (s *Store) ClearHostReconcile(ctx context.Context, hostID int64) error {
 	}
 
 	var checkedAt time.Time
-	var reachable, busy int
+	var reachable, busy, tendLockHeld int
 	var lastErr string
 	err = tx.QueryRowContext(ctx,
-		`SELECT checked_at, reachable, busy, last_error FROM managed_host_snapshots WHERE host_id = ?`,
+		`SELECT checked_at, reachable, busy, tend_lock_held, last_error FROM managed_host_snapshots WHERE host_id = ?`,
 		hostID,
-	).Scan(&checkedAt, &reachable, &busy, &lastErr)
+	).Scan(&checkedAt, &reachable, &busy, &tendLockHeld, &lastErr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: run Check first before clearing reconcile", ErrConflict)
 	}
 	if err != nil {
 		return fmt.Errorf("load host snapshot: %w", err)
 	}
-	if reachable == 0 || busy != 0 || strings.TrimSpace(lastErr) != "" {
-		return fmt.Errorf("%w: latest host snapshot must be reachable, not busy, and error-free", ErrConflict)
+	if reachable == 0 || busy != 0 || tendLockHeld != 0 || strings.TrimSpace(lastErr) != "" {
+		return fmt.Errorf("%w: latest host snapshot must be reachable, not busy (arcus/tend unlocked), and error-free", ErrConflict)
 	}
 
 	var unknownFinished sql.NullTime
@@ -428,7 +436,10 @@ const selectSnapshotCols = `
 	dot_tracked, dot_repo_root, dot_branch, dot_commit, dot_dirty,
 	dot_upstream_commit, dot_behind, dot_ahead, dot_fetched_at, dot_fetch_error,
 	pending_steps, pending_plan_hash,
-	requires_interactive, doctor_issues, doctor_repairable, last_error, status_json`
+	requires_interactive, doctor_issues, doctor_repairable, last_error, status_json,
+	tend_version, tend_os_backend, tend_proxmox, tend_sudo_probed, tend_sudo_ready,
+	tend_packages_count, tend_packages_major, tend_aur_count, tend_aur_flagged,
+	tend_reboot_required, tend_t3_restart_pending, tend_lock_held, tend_json`
 
 // GetManagedHostSnapshot returns the latest status snapshot for hostID, or ErrNotFound.
 func (s *Store) GetManagedHostSnapshot(ctx context.Context, hostID int64) (ManagedHostSnapshot, error) {
@@ -536,7 +547,8 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 			doctor_issues = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.doctor_issues ELSE managed_host_snapshots.doctor_issues END,
 			doctor_repairable = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.doctor_repairable ELSE managed_host_snapshots.doctor_repairable END,
 			last_error = excluded.last_error,
-			status_json = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 AND excluded.status_json <> '{}' THEN excluded.status_json ELSE managed_host_snapshots.status_json END`,
+			status_json = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 AND excluded.status_json <> '{}' THEN excluded.status_json ELSE managed_host_snapshots.status_json END,
+			tend_lock_held = CASE WHEN managed_host_snapshots.tend_version <> '' THEN 1 ELSE managed_host_snapshots.tend_lock_held END`,
 		snap.HostID, snap.CheckedAt.UTC(), boolToInt(snap.Reachable), boolToInt(snap.Busy),
 		boolToInt(snap.SudoProbed), boolToInt(snap.SudoReady), snap.ArcusVersion, snap.OSBackend, snap.StateDir,
 		boolToInt(snap.DotTracked), snap.DotRepoRoot, snap.DotBranch, snap.DotCommit, boolToInt(snap.DotDirty),
@@ -686,7 +698,7 @@ const selectFleetJobCols = `
 	j.id, j.host_id, COALESCE(h.name, ''), j.batch_id, j.kind, j.actor, j.session_token_hash, j.status,
 	j.action, j.target_ref, j.force_flag, j.preview_job_id, j.consumed_at,
 	j.host_config_version, j.host_mutation_seq, j.expected_plan_hash, j.result_plan_hash,
-	j.dot_commit_before, j.dot_commit_after, j.plan_json, j.stdout_log, j.stderr_log, j.error_text,
+	j.dot_commit_before, j.dot_commit_after, j.run_id, j.plan_json, j.stdout_log, j.stderr_log, j.error_text,
 	j.created_at, j.started_at, j.finished_at`
 
 func scanFleetJob(scanner interface{ Scan(...any) error }) (FleetJob, error) {
@@ -698,7 +710,7 @@ func scanFleetJob(scanner interface{ Scan(...any) error }) (FleetJob, error) {
 		&j.ID, &j.HostID, &j.HostName, &j.BatchID, &j.Kind, &j.Actor, &j.SessionTokenHash, &j.Status,
 		&j.Action, &j.TargetRef, &force, &previewID, &consumedAt,
 		&j.HostConfigVersion, &j.HostMutationSeq, &j.ExpectedPlanHash, &j.ResultPlanHash,
-		&j.DotCommitBefore, &j.DotCommitAfter, &j.PlanJSON, &j.StdoutLog, &j.StderrLog, &j.ErrorText,
+		&j.DotCommitBefore, &j.DotCommitAfter, &j.RunID, &j.PlanJSON, &j.StdoutLog, &j.StderrLog, &j.ErrorText,
 		&j.CreatedAt, &startedAt, &finishedAt,
 	); err != nil {
 		return FleetJob{}, err
@@ -742,11 +754,11 @@ func (s *Store) CreateFleetJob(ctx context.Context, j FleetJob) (FleetJob, error
 		`INSERT INTO fleet_jobs (
 			host_id, batch_id, kind, actor, session_token_hash, status,
 			action, target_ref, force_flag, preview_job_id,
-			host_config_version, host_mutation_seq, expected_plan_hash, dot_commit_before
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			host_config_version, host_mutation_seq, expected_plan_hash, dot_commit_before, run_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		j.HostID, j.BatchID, j.Kind, j.Actor, j.SessionTokenHash, j.Status,
 		j.Action, j.TargetRef, boolToInt(j.ForceFlag), previewID,
-		j.HostConfigVersion, j.HostMutationSeq, j.ExpectedPlanHash, j.DotCommitBefore,
+		j.HostConfigVersion, j.HostMutationSeq, j.ExpectedPlanHash, j.DotCommitBefore, j.RunID,
 	)
 	if err != nil {
 		return FleetJob{}, fmt.Errorf("insert fleet job: %w", err)
@@ -1187,11 +1199,26 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 	}
 
 	snap, snapErr := loadSnapshotTx(ctx, tx, host.ID)
-	if job.Kind == "merge_plan" {
+	switch job.Kind {
+	case "merge_plan":
 		if snapErr != nil || !snap.DotTracked || strings.TrimSpace(snap.DotRepoRoot) == "" || strings.TrimSpace(snap.StateDir) == "" {
 			return failTx(fmt.Errorf("%w: host snapshot missing tracked dot_repo_root or state_dir", ErrConflict))
 		}
-	} else {
+	case "tend_run":
+		if snapErr != nil || strings.TrimSpace(snap.TendVersion) == "" {
+			return failTx(fmt.Errorf("%w: host %s has no detected tend binary; run Refresh first", ErrConflict, host.Name))
+		}
+		if host.MutationSeq != job.HostMutationSeq {
+			return failTx(fmt.Errorf("%w: host %s changed since tend run was queued; refresh and retry", ErrConflict, host.Name))
+		}
+		if job.Action != "no_packages" && !snap.TendSudoReady {
+			return failTx(fmt.Errorf("%w: host %s tend sudo probe has not passed; configure tend sudoers and run Refresh", ErrConflict, host.Name))
+		}
+	case "tend_approve_aur", "tend_restart_t3":
+		if snapErr != nil || strings.TrimSpace(snap.TendVersion) == "" {
+			return failTx(fmt.Errorf("%w: host %s has no detected tend binary; run Refresh first", ErrConflict, host.Name))
+		}
+	default:
 		if host.MutationSeq != job.HostMutationSeq {
 			return failTx(fmt.Errorf("%w: host %s changed since preview; re-preview before applying", ErrConflict, host.Name))
 		}
@@ -1582,6 +1609,7 @@ func checkLinkableDeviceTx(ctx context.Context, tx *sql.Tx, deviceID, currentHos
 func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot, error) {
 	var snap ManagedHostSnapshot
 	var reachable, busy, sudoProbed, sudoReady, dotTracked, dotDirty, reqInt int
+	var tendProxmox, tendSudoProbed, tendSudoReady, tendReboot, tendT3, tendLockHeld int
 	var dotFetchedAt sql.NullTime
 	if err := scanner.Scan(
 		&snap.HostID, &snap.CheckedAt, &reachable, &busy, &sudoProbed, &sudoReady,
@@ -1590,6 +1618,9 @@ func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot,
 		&snap.DotUpstreamCommit, &snap.DotBehind, &snap.DotAhead, &dotFetchedAt, &snap.DotFetchError,
 		&snap.PendingSteps, &snap.PendingPlanHash, &reqInt,
 		&snap.DoctorIssues, &snap.DoctorRepairable, &snap.LastError, &snap.StatusJSON,
+		&snap.TendVersion, &snap.TendOSBackend, &tendProxmox, &tendSudoProbed, &tendSudoReady,
+		&snap.TendPackagesCount, &snap.TendPackagesMajor, &snap.TendAURCount, &snap.TendAURFlagged,
+		&tendReboot, &tendT3, &tendLockHeld, &snap.TendJSON,
 	); err != nil {
 		return ManagedHostSnapshot{}, err
 	}
@@ -1600,6 +1631,12 @@ func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot,
 	snap.DotTracked = dotTracked != 0
 	snap.DotDirty = dotDirty != 0
 	snap.RequiresInteractive = reqInt != 0
+	snap.TendProxmox = tendProxmox != 0
+	snap.TendSudoProbed = tendSudoProbed != 0
+	snap.TendSudoReady = tendSudoReady != 0
+	snap.TendRebootRequired = tendReboot != 0
+	snap.TendT3RestartPending = tendT3 != 0
+	snap.TendLockHeld = tendLockHeld != 0
 	if dotFetchedAt.Valid {
 		t := dotFetchedAt.Time.UTC()
 		snap.DotFetchedAt = &t

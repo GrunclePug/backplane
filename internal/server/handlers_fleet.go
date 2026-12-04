@@ -24,12 +24,18 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 	}
 	var snapPtr *store.ManagedHostSnapshot
 	var statusPtr *fleet.ArcusStatus
+	var tendCheckPtr *fleet.TendCheckReport
 	if snap, err := s.store.GetManagedHostSnapshot(ctx, host.ID); err == nil {
 		sc := snap
 		snapPtr = &sc
 		if snap.StatusJSON != "" && snap.StatusJSON != "{}" {
 			if parsed, pErr := fleet.ParseArcusStatus(snap.StatusJSON); pErr == nil {
 				statusPtr = &parsed
+			}
+		}
+		if snap.TendVersion != "" && snap.TendJSON != "" && snap.TendJSON != "{}" {
+			if parsed, tErr := fleet.ParseTendCheck(snap.TendJSON); tErr == nil {
+				tendCheckPtr = &parsed
 			}
 		}
 	}
@@ -88,28 +94,46 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 	}
 	linkable, _ := s.store.ListLinkableDevices(ctx, host.ID)
 
+	var tendDotRev string
+	if latestFetchRes != nil && store.ValidateHexSHA(latestFetchRes.UpstreamCommit, 40) == nil {
+		tendDotRev = latestFetchRes.UpstreamCommit
+	} else if snapPtr != nil && snapPtr.DotTracked && !snapPtr.DotDirty && store.ValidateHexSHA(snapPtr.DotCommit, 40) == nil {
+		tendDotRev = snapPtr.DotCommit
+	}
+	var tendBoundPreviewID int64
+	if latestPreview != nil && latestPreviewPlan != nil && tendDotRev != "" &&
+		!latestPreviewPlan.RequiresInteractive && latestPreviewPlan.Dot.Tracked && !latestPreviewPlan.Dot.Dirty &&
+		latestPreviewPlan.Dot.Commit == tendDotRev &&
+		((latestPreview.Action == "" || latestPreview.Action == "apply") && latestPreview.TargetRef == "" && !latestPreview.ForceFlag || latestPreview.Kind == "merge_plan") {
+		tendBoundPreviewID = latestPreview.ID
+	}
+
 	return &views.FleetHostViewData{
-		Host:                host,
-		Snapshot:            snapPtr,
-		Status:              statusPtr,
-		ActiveJob:           activeJob,
-		LatestPreview:       latestPreview,
-		LatestPreviewPlan:   latestPreviewPlan,
-		LatestFetch:         latestFetch,
-		LatestFetchResult:   latestFetchRes,
-		LatestUnknown:       latestUnknown,
-		RecentJobs:          recentJobs,
-		LinkableDevices:     linkable,
-		ApplySSHCommand:     applySSH,
-		DoctorFixSSHCommand: fleet.BuildDoctorFixSSHCommand(host),
-		FleetConfigured:     s.fleet.Configured(),
-		TransportAllowed:    s.cfg.FleetMutationTransportAllowed(),
-		InsecureLocalFleet:  s.cfg.InsecureLocalFleet,
-		TOTPConfigured:      sess.TOTPConfigured,
-		TOTPEnabled:         sess.TOTPEnabled,
-		Require2FAOnFleet:   sess.Effective2FAOnFleet(),
-		EmbedInRack:         embedInRack,
-		ActiveSubTab:        subTab,
+		Host:                 host,
+		Snapshot:             snapPtr,
+		Status:               statusPtr,
+		TendCheck:            tendCheckPtr,
+		ActiveJob:            activeJob,
+		LatestPreview:        latestPreview,
+		LatestPreviewPlan:    latestPreviewPlan,
+		LatestFetch:          latestFetch,
+		LatestFetchResult:    latestFetchRes,
+		LatestUnknown:        latestUnknown,
+		RecentJobs:           recentJobs,
+		LinkableDevices:      linkable,
+		ApplySSHCommand:      applySSH,
+		DoctorFixSSHCommand:  fleet.BuildDoctorFixSSHCommand(host),
+		AURUpgradeSSHCommand: fleet.BuildAURUpgradeSSHCommand(host),
+		TendPinnedDotRev:     tendDotRev,
+		TendBoundPreviewID:   tendBoundPreviewID,
+		FleetConfigured:      s.fleet.Configured(),
+		TransportAllowed:     s.cfg.FleetMutationTransportAllowed(),
+		InsecureLocalFleet:   s.cfg.InsecureLocalFleet,
+		TOTPConfigured:       sess.TOTPConfigured,
+		TOTPEnabled:          sess.TOTPEnabled,
+		Require2FAOnFleet:    sess.Effective2FAOnFleet(),
+		EmbedInRack:          embedInRack,
+		ActiveSubTab:         subTab,
 	}, nil
 }
 
@@ -160,6 +184,15 @@ func (s *Server) buildFleetPageData(r *http.Request) (views.FleetPageData, error
 			if item.Snapshot.DoctorIssues > 0 {
 				data.SummaryDoctorHosts++
 				data.SummaryDoctor += item.Snapshot.DoctorIssues
+			}
+			if item.Snapshot.TendVersion != "" {
+				if item.Snapshot.TendPackagesCount > 0 {
+					data.SummaryPackagesHosts++
+					data.SummaryPackagesTotal += item.Snapshot.TendPackagesCount
+				}
+				if item.Snapshot.TendRebootRequired || item.Snapshot.TendT3RestartPending {
+					data.SummaryRestartHosts++
+				}
 			}
 			if item.Snapshot.DotTracked {
 				data.SummaryDotTracked++
@@ -219,6 +252,12 @@ func (s *Server) buildFleetPageData(r *http.Request) (views.FleetPageData, error
 	data.AllTags = allTags
 	data.Hosts = filtered
 	data.ReadyBatchPreviews = readyPreviews
+	data.PendingAUR = fleet.DeduplicatePendingAUR(allHosts)
+	for _, it := range data.PendingAUR {
+		if len(it.Flags) > 0 {
+			data.SummaryAURFlagged++
+		}
+	}
 
 	// Convenience: pre-fill batch Merge & Plan SHA only from succeeded fetches on opted-in hosts
 	// at their current config_version (never from plan-only hosts).
@@ -356,22 +395,24 @@ func (s *Server) handleFleetCreateHost(w http.ResponseWriter, r *http.Request) {
 		devID = &id
 	}
 
+	allowAutoAUR := allowApply && r.FormValue("allow_auto_approve_clean_aur") == "1"
 	host, err := s.store.CreateManagedHost(r.Context(), store.ManagedHost{
-		Name:             r.FormValue("name"),
-		Address:          r.FormValue("address"),
-		SSHPort:          port,
-		SSHUser:          r.FormValue("ssh_user"),
-		Enabled:          r.FormValue("enabled") == "1",
-		AllowRemoteApply: allowApply,
-		Tags:             r.FormValue("tags"),
-		Notes:            r.FormValue("notes"),
-		DeviceID:         devID,
+		Name:                     r.FormValue("name"),
+		Address:                  r.FormValue("address"),
+		SSHPort:                  port,
+		SSHUser:                  r.FormValue("ssh_user"),
+		Enabled:                  r.FormValue("enabled") == "1",
+		AllowRemoteApply:         allowApply,
+		AllowAutoApproveCleanAUR: allowAutoAUR,
+		Tags:                     r.FormValue("tags"),
+		Notes:                    r.FormValue("notes"),
+		DeviceID:                 devID,
 	})
 	if err != nil {
 		redirectWithMsg(w, r, "/fleet", "err", err.Error())
 		return
 	}
-	s.recordAuditBestEffort(r.Context(), sess.Username, "fleet_create_host", "managed_host", host.Name, fmt.Sprintf("%s@%s:%d allow_apply=%v", host.SSHUser, host.Address, host.SSHPort, host.AllowRemoteApply), "ok")
+	s.recordAuditBestEffort(r.Context(), sess.Username, "fleet_create_host", "managed_host", host.Name, fmt.Sprintf("%s@%s:%d allow_apply=%v allow_auto_approve_clean_aur=%v", host.SSHUser, host.Address, host.SSHPort, host.AllowRemoteApply, host.AllowAutoApproveCleanAUR), "ok")
 	s.broker.Publish("fleet", fmt.Sprintf("host:%d:created", host.ID))
 	redirectWithMsg(w, r, fmt.Sprintf("/fleet?host=%d", host.ID), "ok", "Added host "+host.Name)
 }
@@ -411,9 +452,11 @@ func (s *Server) handleFleetUpdateHost(w http.ResponseWriter, r *http.Request) {
 	targetChanged := existing.Address != newAddr || existing.SSHPort != port || existing.SSHUser != newUser
 
 	allowApply := r.FormValue("allow_remote_apply") == "1"
+	allowAutoAUR := allowApply && r.FormValue("allow_auto_approve_clean_aur") == "1"
 	if targetChanged {
-		// Never carry remote-apply opt-in across an SSH target change; require fresh verification first.
+		// Never carry remote-apply or clean-AUR opt-in across an SSH target change; require fresh verification first.
 		allowApply = false
+		allowAutoAUR = false
 	}
 	if allowApply {
 		if !s.cfg.FleetMutationTransportAllowed() {
@@ -433,22 +476,23 @@ func (s *Server) handleFleetUpdateHost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updated, err := s.store.UpdateManagedHost(r.Context(), store.ManagedHost{
-		ID:               hostID,
-		Name:             r.FormValue("name"),
-		Address:          newAddr,
-		SSHPort:          port,
-		SSHUser:          newUser,
-		Enabled:          r.FormValue("enabled") == "1",
-		AllowRemoteApply: allowApply,
-		Tags:             r.FormValue("tags"),
-		Notes:            r.FormValue("notes"),
-		DeviceID:         devID,
+		ID:                       hostID,
+		Name:                     r.FormValue("name"),
+		Address:                  newAddr,
+		SSHPort:                  port,
+		SSHUser:                  newUser,
+		Enabled:                  r.FormValue("enabled") == "1",
+		AllowRemoteApply:         allowApply,
+		AllowAutoApproveCleanAUR: allowAutoAUR,
+		Tags:                     r.FormValue("tags"),
+		Notes:                    r.FormValue("notes"),
+		DeviceID:                 devID,
 	})
 	if err != nil {
 		redirectWithMsg(w, r, fmt.Sprintf("/fleet?host=%d&tab=settings", hostID), "err", err.Error())
 		return
 	}
-	s.recordAuditBestEffort(r.Context(), sess.Username, "fleet_update_host", "managed_host", updated.Name, fmt.Sprintf("%s@%s:%d allow_apply=%v", updated.SSHUser, updated.Address, updated.SSHPort, updated.AllowRemoteApply), "ok")
+	s.recordAuditBestEffort(r.Context(), sess.Username, "fleet_update_host", "managed_host", updated.Name, fmt.Sprintf("%s@%s:%d allow_apply=%v allow_auto_approve_clean_aur=%v", updated.SSHUser, updated.Address, updated.SSHPort, updated.AllowRemoteApply, updated.AllowAutoApproveCleanAUR), "ok")
 	s.broker.Publish("fleet", fmt.Sprintf("host:%d:updated", updated.ID))
 	okMsg := "Saved host " + updated.Name
 	if targetChanged {

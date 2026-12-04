@@ -152,6 +152,17 @@
 
   // Native non-HTMX form confirmation (skip HTMX forms so htmx:confirm handles them once).
   document.addEventListener("submit", (e) => {
+    const aurApproveForm = e.target.closest("form[data-aur-approve-form]");
+    if (aurApproveForm && !isHTMXForm(aurApproveForm)) {
+      const expected = aurApproveForm.dataset.expectedPkgbase || "";
+      const typed = aurApproveForm.querySelector('input[name="confirm_pkgbase"]')?.value?.trim() || "";
+      if (expected && typed !== expected) {
+        e.preventDefault();
+        showToast(`Type "${expected}" exactly to confirm AUR approval.`, true);
+        aurApproveForm.querySelector('input[name="confirm_pkgbase"]')?.focus();
+        return;
+      }
+    }
     const batchForm = e.target.closest("form[data-fleet-batch-apply-form]");
     if (batchForm && !isHTMXForm(batchForm)) {
       if (batchForm.dataset.confirmed === "1") {
@@ -2688,13 +2699,14 @@
     try {
       const qs = window.location.search || "";
       const passive = { headers: { "X-Backplane-Passive": "1" } };
-      const [sumRes, jobsRes, tblRes, appRes] = await Promise.all([
+      const [sumRes, jobsRes, tblRes, appRes, aurRes] = await Promise.all([
         fetch("/fleet/summary-fragment" + qs, passive),
         fetch("/fleet/jobs/active-fragment", passive),
         fetch("/fleet/table-fragment" + qs, passive),
         fetch("/fleet/approvals-fragment" + qs, passive),
+        fetch("/fleet/aur-fragment" + qs, passive),
       ]);
-      if ([sumRes, jobsRes, tblRes, appRes].some((r) => r.status === 423 || r.headers.get("X-Backplane-Locked") === "true")) {
+      if ([sumRes, jobsRes, tblRes, appRes, aurRes].some((r) => r.status === 423 || r.headers.get("X-Backplane-Locked") === "true")) {
         showLockOverlay("idle");
         return;
       }
@@ -2743,6 +2755,18 @@
               if (checkedPreviews.has(cb.value)) cb.checked = true;
             });
             if (window.htmx) window.htmx.process(appEl);
+          }
+        }
+      }
+      if (aurRes.ok) {
+        const html = await aurRes.text();
+        const aurEl = document.getElementById("fleet-pending-aur");
+        if (aurEl) {
+          if (isConfirmModalOpen()) {
+            fleetRefreshDeferred = true;
+          } else if (!aurEl.querySelector("details[open]") && !isEditingContainer(aurEl)) {
+            aurEl.innerHTML = html;
+            if (window.htmx) window.htmx.process(aurEl);
           }
         }
       }

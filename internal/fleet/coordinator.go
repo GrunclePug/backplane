@@ -673,6 +673,12 @@ func (c *Coordinator) runJob(job store.FleetJob) {
 		c.execMergePlan(context.Background(), host, job, handle)
 	case "apply", "on", "off", "rollback":
 		c.execApply(context.Background(), host, job, handle)
+	case "tend_run":
+		c.execTendRun(context.Background(), host, job, handle)
+	case "tend_approve_aur":
+		c.execTendApproveAUR(context.Background(), host, job, handle)
+	case "tend_restart_t3":
+		c.execTendRestartT3(context.Background(), host, job, handle)
 	default:
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 			Status:    "failed",
@@ -758,6 +764,12 @@ func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, jo
 	// Fetch failures are recorded on dot_fetch_error without failing the overall status check.
 	if refreshUpstream && st.Dot.Tracked && !st.Busy && strings.TrimSpace(st.Dot.RepoRoot) != "" && ctx.Err() == nil {
 		c.runInlineDotFetch(ctx, host, job, st.Dot.RepoRoot)
+	}
+
+	// Gracefully probe /usr/local/bin/tend check --json if installed on the host.
+	// Missing or older tend falls back cleanly to pure arcus without failing the Refresh job.
+	if !st.Busy && ctx.Err() == nil {
+		c.runInlineTendCheck(ctx, host, probeSudo)
 	}
 
 	_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
@@ -1224,6 +1236,9 @@ func (c *Coordinator) refreshSnapshotQuietly(ctx context.Context, host store.Man
 		return
 	}
 	_ = c.store.UpsertManagedHostSnapshot(ctx, snapshotFromStatus(host.ID, st, res.Stdout), host.ConfigVersion)
+	if !st.Busy && ctx.Err() == nil {
+		c.runInlineTendCheck(ctx, host, false)
+	}
 }
 
 func formatSSHError(err error, res bpssh.ExecResult) string {

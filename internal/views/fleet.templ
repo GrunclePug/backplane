@@ -13,58 +13,67 @@ import (
 // FleetHostViewData supplies all state needed to render the shared Host Inspector
 // on both /fleet and Rack Studio's Arcus device inspector tab.
 type FleetHostViewData struct {
-	Host                store.ManagedHost
-	Snapshot            *store.ManagedHostSnapshot
-	Status              *fleet.ArcusStatus
-	ActiveJob           *store.FleetJob
-	LatestPreview       *store.FleetJob
-	LatestPreviewPlan   *fleet.ArcusPreview
-	LatestFetch         *store.FleetJob
-	LatestFetchResult   *fleet.FetchResult
-	LatestUnknown       *store.FleetJob
-	RecentJobs          []store.FleetJob
-	LinkableDevices     []store.LinkableDevice
-	ApplySSHCommand     string
-	DoctorFixSSHCommand string
-	FleetConfigured     bool
-	TransportAllowed    bool
-	InsecureLocalFleet  bool
-	TOTPConfigured      bool
-	TOTPEnabled         bool
-	Require2FAOnFleet   bool
-	EmbedInRack         bool
-	ActiveSubTab        string // overview | modules | doctor | history | jobs | settings
+	Host                 store.ManagedHost
+	Snapshot             *store.ManagedHostSnapshot
+	Status               *fleet.ArcusStatus
+	TendCheck            *fleet.TendCheckReport
+	ActiveJob            *store.FleetJob
+	LatestPreview        *store.FleetJob
+	LatestPreviewPlan    *fleet.ArcusPreview
+	LatestFetch          *store.FleetJob
+	LatestFetchResult    *fleet.FetchResult
+	LatestUnknown        *store.FleetJob
+	RecentJobs           []store.FleetJob
+	LinkableDevices      []store.LinkableDevice
+	ApplySSHCommand      string
+	DoctorFixSSHCommand  string
+	AURUpgradeSSHCommand string
+	TendPinnedDotRev     string
+	TendBoundPreviewID   int64
+	FleetConfigured      bool
+	TransportAllowed     bool
+	InsecureLocalFleet   bool
+	TOTPConfigured       bool
+	TOTPEnabled          bool
+	Require2FAOnFleet    bool
+	EmbedInRack          bool
+	ActiveSubTab         string // overview | modules | doctor | history | jobs | settings
 }
 
 // FleetPageData supplies full page state for /fleet.
 type FleetPageData struct {
-	Hosts               []store.ManagedHostWithStatus
-	ActiveJobs          []store.FleetJob
-	SelectedHost        *FleetHostViewData
-	LinkableDevices     []store.LinkableDevice
-	FleetConfigured     bool
-	TransportAllowed    bool
-	InsecureLocalFleet  bool
-	TOTPConfigured      bool
-	TOTPEnabled         bool
-	Require2FAOnFleet   bool
-	FilterTag           string
-	FilterQuery         string
-	AllTags             []string
-	SummaryTotal        int
-	SummaryReachable    int
-	SummaryUnreachable  int
-	SummaryDotTracked   int
-	SummaryDotBehind    int
-	SummaryDotDirty     int
-	SummaryDotUnfetched int
-	SummaryPending      int
-	SummaryPendingHosts int
-	SummaryDoctor       int
-	SummaryDoctorHosts  int
-	SummaryReconcile    int
-	LatestBatchFetchSHA string
-	ReadyBatchPreviews  []store.FleetJob
+	Hosts                []store.ManagedHostWithStatus
+	ActiveJobs           []store.FleetJob
+	SelectedHost         *FleetHostViewData
+	LinkableDevices      []store.LinkableDevice
+	PendingAUR           []fleet.PendingAURItem
+	FleetConfigured      bool
+	TransportAllowed     bool
+	InsecureLocalFleet   bool
+	TOTPConfigured       bool
+	TOTPEnabled          bool
+	Require2FAOnFleet    bool
+	FilterTag            string
+	FilterQuery          string
+	AllTags              []string
+	SummaryTotal         int
+	SummaryReachable     int
+	SummaryUnreachable   int
+	SummaryDotTracked    int
+	SummaryDotBehind     int
+	SummaryDotDirty      int
+	SummaryDotUnfetched  int
+	SummaryPending       int
+	SummaryPendingHosts  int
+	SummaryDoctor        int
+	SummaryDoctorHosts   int
+	SummaryReconcile     int
+	SummaryPackagesHosts int
+	SummaryPackagesTotal int
+	SummaryAURFlagged    int
+	SummaryRestartHosts  int
+	LatestBatchFetchSHA  string
+	ReadyBatchPreviews   []store.FleetJob
 }
 
 templ FleetPage(meta PageMeta, data FleetPageData) {
@@ -237,7 +246,7 @@ templ FleetPage(meta PageMeta, data FleetPageData) {
 										<th class="px-2.5 py-2 font-medium">Host</th>
 										<th class="px-2.5 py-2 font-medium">State</th>
 										<th class="px-2.5 py-2 font-medium">dot</th>
-										<th class="px-2.5 py-2 font-medium">Plan</th>
+										<th class="px-2.5 py-2 font-medium">Updates</th>
 										<th class="px-2.5 py-2 font-medium">Checked</th>
 										<th class="pl-2.5 pr-3.5 py-2 font-medium text-right">Mode</th>
 									</tr>
@@ -247,6 +256,10 @@ templ FleetPage(meta PageMeta, data FleetPageData) {
 								</tbody>
 							</table>
 						</div>
+					</div>
+					<!-- Deduplicated Fleet-wide Pending AUR Review Card -->
+					<div id="fleet-pending-aur">
+						@FleetPendingAURCard(data)
 					</div>
 					<!-- Explicit Batch Apply Reviewed Previews Panel (refreshed preserving checked preview IDs) -->
 					<div id="fleet-batch-approvals">
@@ -490,14 +503,35 @@ templ FleetHostTableRows(hosts []store.ManagedHostWithStatus, selectedID int64) 
 			</td>
 			<td class="px-2.5 py-2.5 align-middle font-mono text-[11px] tabular whitespace-nowrap">
 				if item.Snapshot != nil && item.Snapshot.Reachable {
-					if item.Snapshot.PendingSteps == 0 && item.Snapshot.DoctorIssues == 0 {
+					if item.Snapshot.PendingSteps == 0 && item.Snapshot.DoctorIssues == 0 && item.Snapshot.TendPackagesCount == 0 && item.Snapshot.TendAURCount == 0 && !item.Snapshot.TendRebootRequired && !item.Snapshot.TendT3RestartPending {
 						<span class="text-faint">—</span>
 					} else {
+						if item.Snapshot.TendPackagesCount > 0 {
+							<div class="text-amber-200">
+								{ strconv.Itoa(item.Snapshot.TendPackagesCount) } { pkgNoun(item.Snapshot.TendPackagesCount) }
+								if item.Snapshot.TendPackagesMajor > 0 {
+									<span class="text-red-300 ml-0.5">*</span>
+								}
+							</div>
+						}
+						if item.Snapshot.TendAURCount > 0 {
+							if item.Snapshot.TendAURFlagged > 0 {
+								<div class="text-red-300" title="Flagged AUR updates need review">{ strconv.Itoa(item.Snapshot.TendAURCount) } AUR !</div>
+							} else {
+								<div class="text-amber-300">{ strconv.Itoa(item.Snapshot.TendAURCount) } AUR</div>
+							}
+						}
 						if item.Snapshot.PendingSteps > 0 {
 							<div class="text-amber-300">{ strconv.Itoa(item.Snapshot.PendingSteps) } { stepNoun(item.Snapshot.PendingSteps) }</div>
 						}
 						if item.Snapshot.DoctorIssues > 0 {
 							<div class="text-amber-300">{ strconv.Itoa(item.Snapshot.DoctorIssues) } doctor</div>
+						}
+						if item.Snapshot.TendRebootRequired {
+							<div class="text-amber-200">reboot</div>
+						}
+						if item.Snapshot.TendT3RestartPending {
+							<div class="text-accent">t3 restart</div>
 						}
 					}
 				} else {
@@ -650,8 +684,10 @@ templ FleetHostInspector(data FleetHostViewData) {
 				<button type="button" role="tab" aria-selected={ strconv.FormatBool(subTab == "settings") } data-fleet-tab="settings" class="bp-tab">Settings</button>
 			}
 		</div>
-		<!-- SUB-TAB: OVERVIEW (Hairline-divided pipeline: DOTFILES -> PLAN -> DOCTOR) -->
+		<!-- SUB-TAB: OVERVIEW (Hairline-divided pipeline: UPDATES -> DOTFILES -> PLAN -> DOCTOR) -->
 		<div data-fleet-panel="overview" hidden?={ subTab != "overview" } class="space-y-4 text-xs">
+			<!-- 0. SYSTEM UPDATES (tend) -->
+			@FleetHostTendSection(data)
 			<!-- 1. DOTFILES -->
 			<section class="space-y-2.5">
 				<div class="flex flex-wrap items-center justify-between gap-2">
@@ -1170,6 +1206,15 @@ templ FleetHostInspector(data FleetHostViewData) {
 								Allow remote apply <span class="text-mute">(opt-in host; requires HTTPS)</span>
 							</label>
 						</div>
+						<div class="pl-5 space-y-1">
+							<label class="inline-flex items-start gap-2 text-ink">
+								<input type="checkbox" name="allow_auto_approve_clean_aur" value="1" checked?={ data.Host.AllowAutoApproveCleanAUR } disabled?={ !data.Host.AllowRemoteApply || !data.TransportAllowed } class="rounded border-line bg-well mt-0.5"/>
+								<span>
+									Auto-approve strict clean AUR bumps (<code class="font-mono">--approve-clean</code>)
+									<span class="block text-[11px] text-mute">Only pure version/checksum bumps with zero red flags. Approvals commit to <code class="font-mono">dot</code> and propagate fleet-wide; resets if SSH target changes or on backup import.</span>
+								</span>
+							</label>
+						</div>
 					</div>
 					<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Save host settings</button>
 				</form>
@@ -1246,6 +1291,12 @@ func activeJobVerb(j *store.FleetJob) string {
 		return "Merging…"
 	case "apply":
 		return "Applying…"
+	case "tend_run":
+		return "Updating…"
+	case "tend_approve_aur":
+		return "Approving AUR…"
+	case "tend_restart_t3":
+		return "Restarting T3…"
 	default:
 		return j.Kind + "…"
 	}
@@ -1254,6 +1305,17 @@ func activeJobVerb(j *store.FleetJob) string {
 func activeJobDisplayKind(j store.FleetJob) string {
 	if j.Kind == "status" && strings.Contains(j.TargetRef, "refresh") {
 		return "refresh"
+	}
+	switch j.Kind {
+	case "tend_run":
+		if j.Action == "no_packages" {
+			return "update (no pkgs)"
+		}
+		return "full update"
+	case "tend_approve_aur":
+		return "aur approve"
+	case "tend_restart_t3":
+		return "restart t3"
 	}
 	return j.Kind
 }

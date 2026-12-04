@@ -1900,7 +1900,7 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 		}
 	}
 
-	// 8. Managed Hosts (always imported with allow_remote_apply = 0)
+	// 8. Managed Hosts (always imported with allow_remote_apply = 0 and allow_auto_approve_clean_aur = 0)
 	for _, mh := range bundle.ManagedHosts {
 		name := strings.TrimSpace(mh.Name)
 		addr := strings.TrimSpace(mh.Address)
@@ -1933,8 +1933,8 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 			}
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, enabled, allow_remote_apply, tags, notes, device_id)
-			 VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+			`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, enabled, allow_remote_apply, allow_auto_approve_clean_aur, tags, notes, device_id)
+			 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
 			name, addr, port, user, boolToInt(mh.Enabled), normalizeTags(mh.Tags), mh.Notes, devID,
 		); err != nil {
 			return ImportSummary{}, fmt.Errorf("insert managed host %q: %w", name, err)

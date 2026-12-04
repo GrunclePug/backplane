@@ -210,6 +210,9 @@ func TestFleetDetachMarksOutcomeUnknownAndRequiresFreshReconcile(t *testing.T) {
 			b, _ := json.Marshal(st)
 			return bpssh.ExecResult{Stdout: string(b)}, nil
 		}
+		if strings.HasPrefix(cmd, TendBinary+" ") {
+			return bpssh.ExecResult{ExitCode: 127, Stderr: "not found"}, errors.New("exit status 127")
+		}
 		if opts.OnDetachReady != nil {
 			opts.OnDetachReady(func() {
 				detachOnce.Do(func() { close(detachedCh) })

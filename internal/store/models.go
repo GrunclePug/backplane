@@ -750,25 +750,26 @@ type RackLiveState struct {
 
 // ManagedHost represents an arcus-managed machine tracked on /fleet and optionally linked to a rack Device.
 type ManagedHost struct {
-	ID               int64
-	Name             string
-	Address          string
-	SSHPort          int
-	SSHUser          string
-	Enabled          bool
-	AllowRemoteApply bool
-	Tags             string
-	Notes            string
-	DeviceID         *int64
-	DeviceName       string
-	RackID           *int64
-	RackName         string
-	RackMode         string // live | blueprint | ""
-	ConfigVersion    int64
-	MutationSeq      int64
-	NeedsReconcile   bool
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	ID                       int64
+	Name                     string
+	Address                  string
+	SSHPort                  int
+	SSHUser                  string
+	Enabled                  bool
+	AllowRemoteApply         bool
+	AllowAutoApproveCleanAUR bool
+	Tags                     string
+	Notes                    string
+	DeviceID                 *int64
+	DeviceName               string
+	RackID                   *int64
+	RackName                 string
+	RackMode                 string // live | blueprint | ""
+	ConfigVersion            int64
+	MutationSeq              int64
+	NeedsReconcile           bool
+	CreatedAt                time.Time
+	UpdatedAt                time.Time
 }
 
 // TagList returns normalized non-empty comma-separated tags for h.
@@ -788,41 +789,54 @@ func (h ManagedHost) TagList() []string {
 
 // ManagedHostSnapshot caches the latest arcus status -json summary for a ManagedHost.
 type ManagedHostSnapshot struct {
-	HostID              int64
-	CheckedAt           time.Time
-	Reachable           bool
-	Busy                bool
-	SudoProbed          bool
-	SudoReady           bool
-	ArcusVersion        string
-	OSBackend           string
-	StateDir            string
-	DotTracked          bool
-	DotRepoRoot         string
-	DotBranch           string
-	DotCommit           string
-	DotDirty            bool
-	DotUpstreamCommit   string
-	DotBehind           int
-	DotAhead            int
-	DotFetchedAt        *time.Time
-	DotFetchError       string
-	PendingSteps        int
-	PendingPlanHash     string
-	RequiresInteractive bool
-	DoctorIssues        int
-	DoctorRepairable    int
-	LastError           string
-	StatusJSON          string
+	HostID               int64
+	CheckedAt            time.Time
+	Reachable            bool
+	Busy                 bool
+	SudoProbed           bool
+	SudoReady            bool
+	ArcusVersion         string
+	OSBackend            string
+	StateDir             string
+	DotTracked           bool
+	DotRepoRoot          string
+	DotBranch            string
+	DotCommit            string
+	DotDirty             bool
+	DotUpstreamCommit    string
+	DotBehind            int
+	DotAhead             int
+	DotFetchedAt         *time.Time
+	DotFetchError        string
+	PendingSteps         int
+	PendingPlanHash      string
+	RequiresInteractive  bool
+	DoctorIssues         int
+	DoctorRepairable     int
+	LastError            string
+	StatusJSON           string
+	TendVersion          string
+	TendOSBackend        string
+	TendProxmox          bool
+	TendSudoProbed       bool
+	TendSudoReady        bool
+	TendPackagesCount    int
+	TendPackagesMajor    int
+	TendAURCount         int
+	TendAURFlagged       int
+	TendRebootRequired   bool
+	TendT3RestartPending bool
+	TendLockHeld         bool
+	TendJSON             string
 }
 
-// FleetJob records a status, fetch, merge_plan, preview, apply, on, off, or rollback job.
+// FleetJob records a status, fetch, merge_plan, preview, apply, on, off, rollback, or tend job.
 type FleetJob struct {
 	ID                int64
 	HostID            int64
 	HostName          string
 	BatchID           string
-	Kind              string // status, fetch, merge_plan, preview, apply, on, off, rollback
+	Kind              string // status, fetch, merge_plan, preview, apply, on, off, rollback, tend_run, tend_approve_aur, tend_restart_t3
 	Actor             string
 	SessionTokenHash  string
 	Status            string // queued, running, succeeded, failed, cancelled, outcome_unknown
@@ -837,6 +851,7 @@ type FleetJob struct {
 	ResultPlanHash    string
 	DotCommitBefore   string
 	DotCommitAfter    string
+	RunID             string
 	PlanJSON          string
 	StdoutLog         string
 	StderrLog         string
@@ -846,10 +861,19 @@ type FleetJob struct {
 	FinishedAt        *time.Time
 }
 
+// AURAICacheEntry stores a cached on-demand AI second opinion for an AUR (pkgbase, commit).
+type AURAICacheEntry struct {
+	PkgBase   string
+	CommitSHA string
+	Command   string
+	Advice    string
+	CreatedAt time.Time
+}
+
 // IsMutationKind reports whether a fleet job kind mutates remote host state.
 func IsMutationKind(kind string) bool {
 	switch kind {
-	case "merge_plan", "apply", "on", "off", "rollback":
+	case "merge_plan", "apply", "on", "off", "rollback", "tend_run", "tend_approve_aur", "tend_restart_t3":
 		return true
 	default:
 		return false
