@@ -2,6 +2,8 @@
 
 A self-hosted server rack designer, live UniFi/homelab visualizer, and control plane.
 
+![Backplane Rack Studio](docs/rack-studio.png)
+
 ## Overview
 
 `backplane` combines an interactive 19-inch rack elevation and patch-cable designer with live hardware telemetry, IPAM, health probes, alerting, and public LAN kiosk displays. Bind mounted rack units to UniFi Network, Proxmox VE, and TrueNAS to see real-time switch port LEDs, PoE status, connected clients, VMs, and ZFS pool health, and execute audited actions such as PoE port power-cycles, VM power controls, and Wake-on-LAN. Live telemetry is kept in memory so background polling never churns SQLite, and Rack Studio patches LEDs and meters in place without interrupting zoom, drag-and-drop, or patch mode. It ships as a single static pure-Go binary with embedded assets and SQLite persistence.
