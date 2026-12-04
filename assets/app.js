@@ -22,6 +22,7 @@
 
   // --- In-App Confirmation Modal (replaces browser window.confirm) ---
   let pendingConfirm = null;
+  let pendingConfirmRequiresTOTP = false;
   let confirmRestoreFocus = null;
   let fleetRefreshDeferred = false;
   let fleetInspectorForceDeferred = false;
@@ -33,20 +34,31 @@
     return Boolean(modal && !modal.hidden);
   }
 
-  function openConfirmModal(message, onConfirm) {
+  function openConfirmModal(message, onConfirm, requireTOTP = false) {
     const modal = document.getElementById("bp-confirm-modal");
     const msgEl = document.getElementById("bp-confirm-message");
     const okBtn = document.getElementById("bp-confirm-ok");
+    const totpWrap = document.getElementById("bp-confirm-totp-wrap");
+    const totpInput = document.getElementById("bp-confirm-totp-input");
     if (!modal || !msgEl || !okBtn) {
-      if (window.confirm(message)) onConfirm();
+      if (window.confirm(message)) onConfirm("");
       return;
     }
     confirmRestoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     pendingConfirm = onConfirm;
+    pendingConfirmRequiresTOTP = Boolean(requireTOTP && totpWrap && totpInput);
     msgEl.textContent = message;
+    if (totpWrap && totpInput) {
+      totpWrap.hidden = !pendingConfirmRequiresTOTP;
+      totpInput.value = "";
+    }
     modal.hidden = false;
-    const cancelBtn = document.getElementById("bp-confirm-cancel-btn") || modal.querySelector("[data-confirm-cancel]");
-    (cancelBtn || okBtn).focus();
+    if (pendingConfirmRequiresTOTP && totpInput) {
+      totpInput.focus();
+    } else {
+      const cancelBtn = document.getElementById("bp-confirm-cancel-btn") || modal.querySelector("[data-confirm-cancel]");
+      (cancelBtn || okBtn).focus();
+    }
   }
 
   function closeConfirmModal(cancelled = true) {
@@ -54,6 +66,11 @@
     const wasOpen = modal && !modal.hidden;
     if (modal) modal.hidden = true;
     pendingConfirm = null;
+    pendingConfirmRequiresTOTP = false;
+    const totpWrap = document.getElementById("bp-confirm-totp-wrap");
+    const totpInput = document.getElementById("bp-confirm-totp-input");
+    if (totpWrap) totpWrap.hidden = true;
+    if (totpInput) totpInput.value = "";
     if (wasOpen && confirmRestoreFocus && document.contains(confirmRestoreFocus)) {
       confirmRestoreFocus.focus();
     }
@@ -82,6 +99,17 @@
     }
   }
 
+  function setHiddenField(form, name, value) {
+    let inp = form.querySelector(`input[name="${name}"]`);
+    if (!inp) {
+      inp = document.createElement("input");
+      inp.type = "hidden";
+      inp.name = name;
+      form.appendChild(inp);
+    }
+    inp.value = value;
+  }
+
   function isHTMXForm(el) {
     return (
       el.hasAttribute("hx-post") ||
@@ -98,10 +126,27 @@
       return;
     }
     if (e.target.closest("#bp-confirm-ok")) {
+      let totpVal = "";
+      if (pendingConfirmRequiresTOTP) {
+        const totpInput = document.getElementById("bp-confirm-totp-input");
+        totpVal = totpInput?.value?.trim() || "";
+        if (!totpVal) {
+          showToast("Enter your 6-digit 2FA code to confirm", true);
+          totpInput?.focus();
+          return;
+        }
+      }
       const fn = pendingConfirm;
       closeConfirmModal(false);
-      if (fn) fn();
+      if (fn) fn(totpVal);
       return;
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target?.id === "bp-confirm-totp-input" && isConfirmModalOpen()) {
+      e.preventDefault();
+      document.getElementById("bp-confirm-ok")?.click();
     }
   });
 
@@ -121,10 +166,16 @@
       }
       const lines = checked.map((cb) => "• " + (cb.dataset.previewSummary || "#" + cb.value));
       const msg = `Apply ${checked.length} reviewed preview${checked.length === 1 ? "" : "s"} sequentially?\n\n${lines.join("\n")}`;
-      openConfirmModal(msg, () => {
-        batchForm.dataset.confirmed = "1";
-        batchForm.requestSubmit();
-      });
+      const needTOTP = batchForm.dataset.confirmTotp === "true";
+      openConfirmModal(
+        msg,
+        (totpCode) => {
+          if (needTOTP && totpCode) setHiddenField(batchForm, "totp_code", totpCode);
+          batchForm.dataset.confirmed = "1";
+          batchForm.requestSubmit();
+        },
+        needTOTP
+      );
       return;
     }
     const form = e.target.closest("form[data-confirm]");
@@ -134,10 +185,16 @@
       return;
     }
     e.preventDefault();
-    openConfirmModal(form.dataset.confirm, () => {
-      form.dataset.confirmed = "1";
-      form.requestSubmit();
-    });
+    const needTOTP = form.dataset.confirmTotp === "true";
+    openConfirmModal(
+      form.dataset.confirm,
+      (totpCode) => {
+        if (needTOTP && totpCode) setHiddenField(form, "totp_code", totpCode);
+        form.dataset.confirmed = "1";
+        form.requestSubmit();
+      },
+      needTOTP
+    );
   });
 
   document.addEventListener("htmx:confirm", (e) => {
@@ -2071,8 +2128,14 @@
     telemetryPending = true;
     telemetryQueued = false;
 
-    fetch(url, { headers: { Accept: "application/json" } })
-      .then((res) => (res.ok ? res.json() : null))
+    fetch(url, { headers: { Accept: "application/json", "X-Backplane-Passive": "1" } })
+      .then((res) => {
+        if (res.status === 423 || res.headers.get("X-Backplane-Locked") === "true") {
+          showLockOverlay("idle");
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
       .then((data) => {
         if (!data) return;
         if (data.mode && studio.dataset.rackMode && data.mode !== studio.dataset.rackMode) {
@@ -2446,9 +2509,14 @@
         `Fast-forward merge dot to ${sha.slice(0, 10)} and run arcus apply -n -json on ${names.length} host${names.length === 1 ? "" : "s"}?\n\n` +
         names.map((n) => "• " + n).join("\n") +
         "\n\nMerging dot updates live symlinked home dotfiles immediately.";
-      openConfirmModal(msg, () => {
-        submitFleetBatch(mergeBtn.dataset.fleetBatchMerge, sha, ids);
-      });
+      const needTOTP = mergeBtn.dataset.confirmTotp === "true";
+      openConfirmModal(
+        msg,
+        (totpCode) => {
+          submitFleetBatch(mergeBtn.dataset.fleetBatchMerge, sha, ids, totpCode);
+        },
+        needTOTP
+      );
     }
   });
 
@@ -2466,7 +2534,7 @@
     }
   });
 
-  function submitFleetBatch(actionURL, pinnedSHA, explicitIDs = null) {
+  function submitFleetBatch(actionURL, pinnedSHA, explicitIDs = null, totpCode = "") {
     const checked =
       explicitIDs ||
       [...document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]:checked')].map((cb) => cb.value);
@@ -2482,6 +2550,13 @@
     retInp.name = "return_to";
     retInp.value = window.location.pathname + window.location.search;
     form.appendChild(retInp);
+    if (totpCode) {
+      const codeInp = document.createElement("input");
+      codeInp.type = "hidden";
+      codeInp.name = "totp_code";
+      codeInp.value = totpCode;
+      form.appendChild(codeInp);
+    }
     checked.forEach((id) => {
       const inp = document.createElement("input");
       inp.type = "hidden";
@@ -2554,8 +2629,12 @@
     const gen = ++fleetInspGen;
     try {
       const res = await fetch(`/fleet/hosts/${encodeURIComponent(hostId)}/inspector?embed=rack&tab=${encodeURIComponent(curTab)}`, {
-        headers: { "HX-Request": "true" },
+        headers: { "HX-Request": "true", "X-Backplane-Passive": "1" },
       });
+      if (res.status === 423 || res.headers.get("X-Backplane-Locked") === "true") {
+        showLockOverlay("idle");
+        return;
+      }
       if (!res.ok) return;
       const html = await res.text();
       const latestEl = document.getElementById("rack-arcus-inspector");
@@ -2608,12 +2687,17 @@
     fleetRefreshInFlight = true;
     try {
       const qs = window.location.search || "";
+      const passive = { headers: { "X-Backplane-Passive": "1" } };
       const [sumRes, jobsRes, tblRes, appRes] = await Promise.all([
-        fetch("/fleet/summary-fragment" + qs),
-        fetch("/fleet/jobs/active-fragment"),
-        fetch("/fleet/table-fragment" + qs),
-        fetch("/fleet/approvals-fragment" + qs),
+        fetch("/fleet/summary-fragment" + qs, passive),
+        fetch("/fleet/jobs/active-fragment", passive),
+        fetch("/fleet/table-fragment" + qs, passive),
+        fetch("/fleet/approvals-fragment" + qs, passive),
       ]);
+      if ([sumRes, jobsRes, tblRes, appRes].some((r) => r.status === 423 || r.headers.get("X-Backplane-Locked") === "true")) {
+        showLockOverlay("idle");
+        return;
+      }
       if (sumRes.ok) {
         const html = await sumRes.text();
         const sumEl = document.getElementById("fleet-summary-strip");
@@ -2708,6 +2792,334 @@
     }
   }
 
+  // --- Auth Password Reveal, Segmented PIN Input & Server-Enforced Idle Lock ---
+  let sseController = null;
+  let idleLockTimer = null;
+  let lastUserActivityAt = Date.now();
+  let lastServerPingAt = Date.now();
+  let hasUnreportedActivity = false;
+
+  function isLockOverlayOpen() {
+    const ov = document.getElementById("bp-lock-overlay");
+    return Boolean(ov && !ov.hidden);
+  }
+
+  function setLockCardError(card, msg) {
+    if (!card) return;
+    const errEl = card.querySelector("[data-lock-error]");
+    if (!errEl) return;
+    errEl.textContent = msg || "";
+    errEl.hidden = !msg;
+  }
+
+  function shakeLockCard(card) {
+    if (!card) return;
+    card.classList.remove("bp-shake");
+    void card.offsetWidth;
+    card.classList.add("bp-shake");
+  }
+
+  function clearLockCardInputs(card) {
+    if (!card) return;
+    card.querySelectorAll("[data-pin-box]").forEach((inp) => {
+      inp.value = "";
+      inp.classList.remove("bp-pin-filled");
+    });
+    const combined = card.querySelector("[data-pin-combined]");
+    if (combined) combined.value = "";
+    card.querySelectorAll("[data-lock-input]").forEach((inp) => {
+      inp.value = "";
+    });
+  }
+
+  function focusActiveLockInput(card) {
+    if (!card) return;
+    const method = card.dataset.lockActiveMethod || card.dataset.lockDefaultMethod || "password";
+    if (method === "pin") {
+      const firstBox = card.querySelector('[data-pin-box="0"]');
+      if (firstBox) firstBox.focus();
+      return;
+    }
+    const inp = card.querySelector(`[data-lock-input="${method}"]`);
+    if (inp) inp.focus();
+  }
+
+  function switchLockCardMethod(card, method) {
+    if (!card) return;
+    if (card.dataset.lockRequireTotp === "true" && method !== "totp") {
+      method = "totp";
+    }
+    if (method === "pin" && (card.dataset.lockHasPin !== "true" || card.dataset.lockPinLocked === "true")) {
+      method = "password";
+    }
+    card.dataset.lockActiveMethod = method;
+    card.querySelectorAll("[data-lock-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.lockPanel !== method;
+    });
+    card.querySelectorAll("[data-lock-switch]").forEach((btn) => {
+      const m = btn.dataset.lockSwitch;
+      const unavailable =
+        (m === "pin" && (card.dataset.lockHasPin !== "true" || card.dataset.lockPinLocked === "true")) ||
+        (m === "totp" && card.dataset.lockHasTotp !== "true");
+      btn.hidden = m === method || unavailable;
+    });
+    clearLockCardInputs(card);
+    focusActiveLockInput(card);
+  }
+
+  function showLockOverlay(reason = "manual") {
+    const ov = document.getElementById("bp-lock-overlay");
+    if (!ov) return;
+    const card = ov.querySelector("[data-lock-card]");
+    const sub = card?.querySelector("[data-lock-subtitle]");
+    const idleMins = parseInt(document.body?.dataset?.idleLockMins || "0", 10);
+    if (sub) {
+      sub.textContent = reason === "idle" && idleMins > 0 ? `Locked after ${idleMins}m idle` : "Locked";
+    }
+    setLockCardError(card, "");
+    closeConfirmModal(false);
+    hidePortCard();
+    if (sseController) sseController.pause();
+    stopFleetJobPoller();
+    document.body.classList.add("bp-locked");
+    ov.hidden = false;
+    switchLockCardMethod(card, card?.dataset.lockDefaultMethod || "password");
+  }
+
+  function hideLockOverlay() {
+    const ov = document.getElementById("bp-lock-overlay");
+    if (!ov) return;
+    const card = ov.querySelector("[data-lock-card]");
+    setLockCardError(card, "");
+    clearLockCardInputs(card);
+    ov.hidden = true;
+    document.body.classList.remove("bp-locked");
+    lastUserActivityAt = Date.now();
+    lastServerPingAt = Date.now();
+    hasUnreportedActivity = false;
+    if (sseController) sseController.resume();
+    syncFleetJobPoller();
+  }
+
+  async function lockSessionNow(reason = "manual") {
+    showLockOverlay(reason);
+    try {
+      await fetch("/account/lock", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ reason }),
+      });
+    } catch {
+      // Overlay stays locked even if network momentarily blips.
+    }
+  }
+
+  function syncPINGroup(form) {
+    const boxes = [...form.querySelectorAll("[data-pin-box]")];
+    const combined = form.querySelector("[data-pin-combined]");
+    const val = boxes.map((b) => b.value).join("");
+    if (combined) combined.value = val;
+    boxes.forEach((b) => b.classList.toggle("bp-pin-filled", b.value.length > 0));
+    return { val, complete: boxes.length > 0 && val.length === boxes.length };
+  }
+
+  function initLockAndAuthControls() {
+    // Password reveal toggles on Sign-in / Setup pages
+    document.addEventListener("click", (e) => {
+      const toggleBtn = e.target.closest?.("[data-toggle-password]");
+      if (toggleBtn) {
+        const target = document.getElementById(toggleBtn.dataset.togglePassword);
+        if (target) {
+          target.type = target.type === "password" ? "text" : "password";
+          target.focus();
+        }
+        return;
+      }
+
+      const lockBtn = e.target.closest?.("[data-bp-lock-now]");
+      if (lockBtn) {
+        e.preventDefault();
+        lockSessionNow("manual");
+        return;
+      }
+
+      const switchBtn = e.target.closest?.("[data-lock-switch]");
+      if (switchBtn) {
+        const card = switchBtn.closest("[data-lock-card]");
+        setLockCardError(card, "");
+        switchLockCardMethod(card, switchBtn.dataset.lockSwitch);
+      }
+    });
+
+    // Segmented PIN digit box input, backspace, and paste
+    document.addEventListener("input", (e) => {
+      const box = e.target.closest?.("[data-pin-box]");
+      if (!box) return;
+      const form = box.closest('form[data-lock-form="pin"]');
+      if (!form) return;
+      const digits = (box.value || "").replace(/\D+/g, "");
+      const boxes = [...form.querySelectorAll("[data-pin-box]")];
+      const idx = boxes.indexOf(box);
+      if (digits.length > 1) {
+        for (let i = 0; i < digits.length && idx + i < boxes.length; i++) {
+          boxes[idx + i].value = digits[i];
+        }
+        const nextIdx = Math.min(idx + digits.length, boxes.length - 1);
+        boxes[nextIdx].focus();
+      } else {
+        box.value = digits.slice(0, 1);
+        if (box.value && idx < boxes.length - 1) {
+          boxes[idx + 1].focus();
+        }
+      }
+      const { complete } = syncPINGroup(form);
+      if (complete) {
+        form.requestSubmit();
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      const box = e.target.closest?.("[data-pin-box]");
+      if (!box) return;
+      const form = box.closest('form[data-lock-form="pin"]');
+      if (!form) return;
+      const boxes = [...form.querySelectorAll("[data-pin-box]")];
+      const idx = boxes.indexOf(box);
+      if (e.key === "Backspace" && !box.value && idx > 0) {
+        e.preventDefault();
+        boxes[idx - 1].value = "";
+        boxes[idx - 1].focus();
+        syncPINGroup(form);
+      } else if (e.key === "ArrowLeft" && idx > 0) {
+        e.preventDefault();
+        boxes[idx - 1].focus();
+      } else if (e.key === "ArrowRight" && idx < boxes.length - 1) {
+        e.preventDefault();
+        boxes[idx + 1].focus();
+      }
+    });
+
+    document.addEventListener("paste", (e) => {
+      const box = e.target.closest?.("[data-pin-box]");
+      if (!box) return;
+      const form = box.closest('form[data-lock-form="pin"]');
+      if (!form) return;
+      const text = (e.clipboardData?.getData("text") || "").replace(/\D+/g, "");
+      if (!text) return;
+      e.preventDefault();
+      const boxes = [...form.querySelectorAll("[data-pin-box]")];
+      for (let i = 0; i < boxes.length; i++) {
+        boxes[i].value = text[i] || "";
+      }
+      const { complete } = syncPINGroup(form);
+      if (complete) {
+        form.requestSubmit();
+      } else {
+        const nextEmpty = boxes.find((b) => !b.value) || boxes[boxes.length - 1];
+        nextEmpty.focus();
+      }
+    });
+
+    // Unlock form submission (AJAX in-place for overlay; normal POST redirect for standalone /lock page)
+    document.addEventListener("submit", async (e) => {
+      const form = e.target.closest?.("form[data-lock-form]");
+      if (!form) return;
+      const card = form.closest("[data-lock-card]");
+      if (form.dataset.lockForm === "pin") {
+        const { val, complete } = syncPINGroup(form);
+        if (!complete || val.length < 4) {
+          e.preventDefault();
+          setLockCardError(card, "Enter your full PIN.");
+          shakeLockCard(card);
+          return;
+        }
+      }
+      if (!card || card.dataset.lockOverlay !== "true") {
+        return; // Standalone /lock page submits natively and redirects back to nextURL.
+      }
+      e.preventDefault();
+      setLockCardError(card, "");
+      const body = new URLSearchParams(new FormData(form));
+      try {
+        const res = await fetch("/account/unlock", {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.unlocked) {
+          hideLockOverlay();
+          return;
+        }
+        setLockCardError(card, data.error || "Unlock failed.");
+        shakeLockCard(card);
+        if (data.pin_locked) {
+          card.dataset.lockPinLocked = "true";
+          switchLockCardMethod(card, "password");
+        } else {
+          clearLockCardInputs(card);
+          focusActiveLockInput(card);
+        }
+      } catch {
+        setLockCardError(card, "Network error — please try again.");
+        shakeLockCard(card);
+      }
+    });
+
+    // Focus standalone /lock page input immediately on load
+    const standaloneCard = document.querySelector('[data-lock-card][data-lock-overlay="false"]');
+    if (standaloneCard) {
+      focusActiveLockInput(standaloneCard);
+    }
+
+    // Idle auto-lock tracker (active ONLY on authenticated AppShell pages, never on /d/<slug> kiosks)
+    if (!document.body.hasAttribute("data-idle-lock-mins")) return;
+    const idleMins = parseInt(document.body.dataset.idleLockMins || "0", 10);
+    if (!idleMins || idleMins <= 0) return;
+
+    const idleMs = idleMins * 60 * 1000;
+    const markActivity = () => {
+      if (isLockOverlayOpen()) return;
+      lastUserActivityAt = Date.now();
+      hasUnreportedActivity = true;
+    };
+    ["pointerdown", "keydown", "wheel", "touchstart"].forEach((evt) => {
+      window.addEventListener(evt, markActivity, { passive: true });
+    });
+
+    const checkIdle = () => {
+      if (isLockOverlayOpen()) return;
+      const now = Date.now();
+      if (now - lastUserActivityAt >= idleMs) {
+        lockSessionNow("idle");
+        return;
+      }
+      if (hasUnreportedActivity && now - lastServerPingAt >= 60 * 1000) {
+        hasUnreportedActivity = false;
+        lastServerPingAt = now;
+        fetch("/account/activity", { method: "POST" }).then((res) => {
+          if (res.status === 423 || res.headers.get("X-Backplane-Locked") === "true") {
+            showLockOverlay("idle");
+          }
+        }).catch(() => {});
+      }
+    };
+
+    idleLockTimer = setInterval(checkIdle, 15000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) checkIdle();
+    });
+    window.addEventListener("beforeunload", () => {
+      if (idleLockTimer) clearInterval(idleLockTimer);
+    });
+  }
+
   // --- Live SSE Connection + Kiosk Fallback Timer ---
   let fallbackTimer = null;
 
@@ -2753,7 +3165,7 @@
     }
 
     function open() {
-      if (closedForNav) return;
+      if (closedForNav || isLockOverlayOpen()) return;
       if (activeES) {
         activeES.close();
         activeES = null;
@@ -2786,6 +3198,7 @@
       });
 
       const handleUpdate = (topic) => {
+        if (isLockOverlayOpen()) return;
         if (topic === "fleet") {
           if (document.getElementById("rack-studio")) {
             refreshRackArcusInspector();
@@ -2811,7 +3224,7 @@
       es.addEventListener("fleet", () => handleUpdate("fleet"));
 
       es.addEventListener("error", () => {
-        if (closedForNav || activeES !== es) return;
+        if (closedForNav || isLockOverlayOpen() || activeES !== es) return;
         if (dot) {
           dot.classList.remove("bg-good", "sse-live");
           dot.classList.add("bg-warn");
@@ -2825,12 +3238,20 @@
       });
     }
 
+    sseController = {
+      pause: closeSSE,
+      resume: () => {
+        closedForNav = false;
+        open();
+      },
+    };
+
     // Release the HTTP/1.1 SSE socket immediately on navigation so rapid multi-page browsing
     // never exhausts the browser's 6-connection-per-origin limit.
     window.addEventListener("beforeunload", closeSSE);
     window.addEventListener("pagehide", closeSSE);
     window.addEventListener("pageshow", (e) => {
-      if (e.persisted && closedForNav) {
+      if (e.persisted && closedForNav && !isLockOverlayOpen()) {
         closedForNav = false;
         open();
       }
@@ -2879,6 +3300,8 @@
     startClock();
     syncFleetJobPoller();
     syncFleetSelectionBar();
+    initLockAndAuthControls();
+    document.documentElement.dataset.bpReady = "1";
 
     // Auto-focus and inspect a port linked from /clients (?highlight_port=<id>).
     const studio = document.getElementById("rack-studio");
@@ -2992,7 +3415,12 @@
   });
 
   document.addEventListener("htmx:responseError", (e) => {
-    const msg = (e.detail?.xhr?.responseText || "").trim();
+    const xhr = e.detail?.xhr;
+    if (xhr && (xhr.status === 423 || xhr.getResponseHeader?.("X-Backplane-Locked") === "true")) {
+      showLockOverlay("idle");
+      return;
+    }
+    const msg = (xhr?.responseText || "").trim();
     showToast(msg || "Request failed — please try again", true);
   });
 

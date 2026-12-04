@@ -106,34 +106,43 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /login", s.handleLoginSubmit)
 	s.mux.HandleFunc("GET /login/2fa", s.handleLogin2FAForm)
 	s.mux.HandleFunc("POST /login/2fa", s.handleLogin2FASubmit)
-	s.mux.Handle("POST /logout", s.requireAuth(http.HandlerFunc(s.handleLogout)))
 
-	// Credential-free Public Kiosk Dashboards (strictly read-only GET).
+	// Authenticated routes allowed even while session is idle-locked.
+	authAllowLocked := func(pattern string, fn http.HandlerFunc) {
+		s.mux.Handle(pattern, s.requireAuthMode(fn, false))
+	}
+	// Standard authenticated routes (enforce unlocked session).
+	auth := func(pattern string, fn http.HandlerFunc) {
+		s.mux.Handle(pattern, s.requireAuthMode(fn, true))
+	}
+
+	authAllowLocked("POST /logout", s.handleLogout)
+	authAllowLocked("GET /lock", s.handleLockPage)
+	authAllowLocked("POST /account/lock", s.handleLockSession)
+	authAllowLocked("POST /account/unlock", s.handleUnlockSession)
+
+	// Credential-free Public Kiosk Dashboards (strictly read-only GET, never idle-locked).
 	s.mux.HandleFunc("GET /d/{slug}", s.handlePublicDashboard)
 	s.mux.HandleFunc("GET /d/{slug}/fragment", s.handlePublicDashboardFragment)
 	s.mux.HandleFunc("GET /d/{slug}/events", s.handlePublicDashboardEvents)
 	s.mux.HandleFunc("GET /d/{slug}/telemetry.json", s.handlePublicDashboardTelemetryJSON)
 
-	// Authenticated routes.
-	auth := func(pattern string, fn http.HandlerFunc) {
-		s.mux.Handle(pattern, s.requireAuth(fn))
-	}
-	elevated := func(pattern string, fn http.HandlerFunc) {
-		s.mux.Handle(pattern, s.requireAuth(s.requireElevated(fn)))
-	}
-
 	auth("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/racks", http.StatusSeeOther)
 	})
 	auth("GET /events", s.handleEvents)
+	auth("POST /account/activity", s.handleSessionActivity)
 	auth("GET /account", s.handleAccountPage)
 	auth("POST /account/password", s.handleChangePassword)
-	auth("POST /account/elevate", s.handleElevateSession)
-	auth("POST /account/lock", s.handleLockSession)
+	auth("POST /account/pin", s.handleSetPIN)
+	auth("POST /account/pin/remove", s.handleRemovePIN)
+	auth("POST /account/policies", s.handleUpdateAuthPolicies)
 	auth("POST /account/2fa/start", s.handleTOTPStart)
 	auth("POST /account/2fa/cancel", s.handleTOTPCancel)
 	auth("POST /account/2fa/confirm", s.handleTOTPConfirm)
-	auth("POST /account/2fa/disable", s.handleTOTPDisable)
+	auth("POST /account/2fa/toggle", s.handleTOTPToggle)
+	auth("POST /account/2fa/remove", s.handleTOTPRemove)
+	auth("POST /account/2fa/disable", s.handleTOTPRemove)
 	auth("POST /account/2fa/recovery", s.handleRecoveryRegenerate)
 	auth("POST /account/sessions/revoke", s.handleRevokeSession)
 	auth("POST /account/sessions/revoke-others", s.handleRevokeOtherSessions)
@@ -151,15 +160,15 @@ func (s *Server) routes() {
 	auth("POST /fleet/jobs/{id}/cancel", s.handleFleetCancelJob)
 	auth("POST /fleet/batch/check", s.handleFleetBatchCheck)
 	auth("POST /fleet/batch/fetch", s.handleFleetBatchFetch)
-	elevated("POST /fleet/hosts", s.handleFleetCreateHost)
-	elevated("POST /fleet/hosts/{id}/update", s.handleFleetUpdateHost)
-	elevated("POST /fleet/hosts/{id}/delete", s.handleFleetDeleteHost)
-	elevated("POST /fleet/hosts/{id}/reconcile", s.handleFleetReconcileHost)
-	elevated("POST /fleet/hosts/{id}/merge-plan", s.handleFleetMergePlanHost)
-	elevated("POST /fleet/jobs/{id}/apply", s.handleFleetApplyJob)
-	elevated("POST /fleet/jobs/{id}/detach", s.handleFleetDetachJob)
-	elevated("POST /fleet/batch/merge-plan", s.handleFleetBatchMergePlan)
-	elevated("POST /fleet/batch/apply", s.handleFleetBatchApply)
+	auth("POST /fleet/hosts", s.handleFleetCreateHost)
+	auth("POST /fleet/hosts/{id}/update", s.handleFleetUpdateHost)
+	auth("POST /fleet/hosts/{id}/delete", s.handleFleetDeleteHost)
+	auth("POST /fleet/hosts/{id}/reconcile", s.handleFleetReconcileHost)
+	auth("POST /fleet/hosts/{id}/merge-plan", s.handleFleetMergePlanHost)
+	auth("POST /fleet/jobs/{id}/apply", s.handleFleetApplyJob)
+	auth("POST /fleet/jobs/{id}/detach", s.handleFleetDetachJob)
+	auth("POST /fleet/batch/merge-plan", s.handleFleetBatchMergePlan)
+	auth("POST /fleet/batch/apply", s.handleFleetBatchApply)
 
 	// Sites, Racks & Custom Templates.
 	auth("POST /sites", s.handleCreateSite)
@@ -275,11 +284,11 @@ func (s *Server) routes() {
 	// Backups & Config Export/Import.
 	auth("GET /backups", s.handleBackupsPage)
 	auth("GET /backups/config.json", s.handleExportConfigJSON)
-	elevated("POST /backups/config/import", s.handleImportConfigJSON)
-	elevated("GET /backups/sqlite", s.handleDownloadSQLiteBackup)
-	elevated("POST /backups/snapshots", s.handleCreateSnapshot)
-	elevated("GET /backups/snapshots/{name}", s.handleDownloadSnapshot)
-	elevated("POST /backups/snapshots/{name}/delete", s.handleDeleteSnapshot)
+	auth("POST /backups/config/import", s.handleImportConfigJSON)
+	auth("GET /backups/sqlite", s.handleDownloadSQLiteBackup)
+	auth("POST /backups/snapshots", s.handleCreateSnapshot)
+	auth("GET /backups/snapshots/{name}", s.handleDownloadSnapshot)
+	auth("POST /backups/snapshots/{name}/delete", s.handleDeleteSnapshot)
 }
 
 func (s *Server) requestLogger(next http.Handler) http.Handler {
@@ -296,7 +305,7 @@ func (s *Server) requestLogger(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) requireAuth(next http.Handler) http.Handler {
+func (s *Server) requireAuthMode(next http.Handler, requireUnlocked bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		count, err := s.store.UserCount(r.Context())
 		if err != nil {
@@ -317,20 +326,49 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			s.redirectUnauthorized(w, r)
 			return
 		}
+		now := time.Now().UTC()
+		if requireUnlocked && sess.IsLocked(now) {
+			s.respondSessionLocked(w, r)
+			return
+		}
+		if requireUnlocked && !isPassiveBackgroundRequest(r) {
+			s.store.TouchSessionActivity(r.Context(), sess.TokenHash, now)
+		}
 		ctx := context.WithValue(r.Context(), ctxSessionKey, sess)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-func (s *Server) requireElevated(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sess := currentSession(r)
-		if !sess.IsElevated(time.Now().UTC()) {
-			http.Error(w, "elevated session required: unlock elevated mode on /account#elevate", http.StatusForbidden)
+func isPassiveBackgroundRequest(r *http.Request) bool {
+	if r.Header.Get("X-Backplane-Passive") == "1" {
+		return true
+	}
+	p := r.URL.Path
+	return p == "/events" ||
+		strings.HasSuffix(p, "/telemetry.json") ||
+		strings.HasSuffix(p, "/fragment") ||
+		strings.HasSuffix(p, "-fragment")
+}
+
+func (s *Server) respondSessionLocked(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Backplane-Locked", "true")
+	wantsJSON := strings.Contains(r.Header.Get("Accept"), "application/json")
+	if r.Method != http.MethodGet || r.Header.Get("HX-Request") == "true" || wantsJSON || r.URL.Path == "/events" {
+		if wantsJSON {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusLocked)
+			_, _ = w.Write([]byte(`{"locked":true,"error":"Session is locked"}` + "\n"))
 			return
 		}
-		next.ServeHTTP(w, r)
-	})
+		http.Error(w, "session is locked", http.StatusLocked)
+		return
+	}
+	dest := "/lock"
+	if cur := safeRelativeNext(r.URL.RequestURI()); cur != "" && cur != "/lock" {
+		dest = "/lock?next=" + url.QueryEscape(cur)
+	}
+	http.Redirect(w, r, dest, http.StatusSeeOther)
 }
 
 func (s *Server) redirectUnauthorized(w http.ResponseWriter, r *http.Request) {
@@ -356,16 +394,25 @@ func sessionFromContext(ctx context.Context) store.Session {
 func (s *Server) pageMeta(r *http.Request, title, active string) views.PageMeta {
 	sess := currentSession(r)
 	return views.PageMeta{
-		Title:              title,
-		Active:             active,
-		Username:           sess.Username,
-		Version:            s.version,
-		SSEURL:             "/events",
-		Flash:              r.URL.Query().Get("ok"),
-		FlashErr:           r.URL.Query().Get("err"),
-		TOTPEnabled:        sess.TOTPEnabled,
-		ElevatedUntil:      sess.ElevatedUntil,
-		InsecureLocalFleet: s.cfg.InsecureLocalFleet,
+		Title:               title,
+		Active:              active,
+		Username:            sess.Username,
+		Version:             s.version,
+		SSEURL:              "/events",
+		Flash:               r.URL.Query().Get("ok"),
+		FlashErr:            r.URL.Query().Get("err"),
+		TOTPConfigured:      sess.TOTPConfigured,
+		TOTPEnabled:         sess.TOTPEnabled,
+		TOTPOnLogin:         sess.TOTPOnLogin,
+		TOTPOnUnlock:        sess.TOTPOnUnlock,
+		TOTPOnFleet:         sess.TOTPOnFleet,
+		TOTPOnSensitive:     sess.TOTPOnSensitive,
+		HasPIN:              sess.HasPIN,
+		PINLen:              sess.PINLen,
+		PINLockedOut:        sess.PINLockedOut(),
+		IdleLockMinutes:     sess.IdleLockMinutes,
+		DefaultUnlockMethod: sess.DefaultUnlockMethod(),
+		InsecureLocalFleet:  s.cfg.InsecureLocalFleet,
 	}
 }
 
@@ -389,8 +436,8 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	tokenHash := currentSession(r).TokenHash
 	authCheck := func() bool {
-		ok, err := s.store.IsSessionValid(r.Context(), tokenHash)
-		return err == nil && ok
+		sess, err := s.store.GetSessionByHash(r.Context(), tokenHash)
+		return err == nil && !sess.IsLocked(time.Now().UTC())
 	}
 	s.streamSSE(w, r, nil, authCheck)
 }

@@ -778,27 +778,9 @@ func (s *Store) ClaimPreviewForApply(
 
 	now := time.Now().UTC()
 
-	// 1. Re-verify submitting session elevation and user 2FA status.
-	var elev sql.NullTime
-	var totpEnabled int
-	err = tx.QueryRowContext(ctx,
-		`SELECT s.elevated_until, u.totp_enabled
-		 FROM sessions s
-		 JOIN users u ON u.id = s.user_id
-		 WHERE s.token_hash = ? AND s.expires_at > ?`,
-		sessionTokenHash, now,
-	).Scan(&elev, &totpEnabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		return FleetJob{}, ErrInvalidCredentials
-	}
-	if err != nil {
-		return FleetJob{}, fmt.Errorf("check session elevation: %w", err)
-	}
-	if totpEnabled == 0 {
-		return FleetJob{}, ErrTOTPRequired
-	}
-	if !elev.Valid || !elev.Time.UTC().After(now) {
-		return FleetJob{}, ErrElevatedRequired
+	// 1. Re-verify submitting session is valid and unlocked.
+	if err := verifyUnlockedSessionTx(ctx, tx, sessionTokenHash, now); err != nil {
+		return FleetJob{}, err
 	}
 
 	// 2. Load preview job row.
@@ -1092,7 +1074,7 @@ func (s *Store) CreateMergePlanJob(
 	defer func() { _ = tx.Rollback() }()
 
 	now := time.Now().UTC()
-	if err := verifyElevated2FASessionTx(ctx, tx, sessionTokenHash, now); err != nil {
+	if err := verifyUnlockedSessionTx(ctx, tx, sessionTokenHash, now); err != nil {
 		return FleetJob{}, err
 	}
 	host, err := loadManagedHostTx(ctx, tx, hostID)
@@ -1193,7 +1175,7 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 		return FleetJob{}, ManagedHost{}, reason
 	}
 
-	if err := verifyElevated2FASessionTx(ctx, tx, job.SessionTokenHash, now); err != nil {
+	if err := verifyUnlockedSessionTx(ctx, tx, job.SessionTokenHash, now); err != nil {
 		return failTx(err)
 	}
 	host, err := loadManagedHostTx(ctx, tx, job.HostID)
@@ -1308,27 +1290,32 @@ func (s *Store) StartReadJob(ctx context.Context, jobID int64) (FleetJob, Manage
 	return job, host, nil
 }
 
-func verifyElevated2FASessionTx(ctx context.Context, tx *sql.Tx, sessionTokenHash string, now time.Time) error {
-	var elev sql.NullTime
-	var totpEnabled int
+func verifyUnlockedSessionTx(ctx context.Context, tx *sql.Tx, sessionTokenHash string, now time.Time) error {
+	var lockedAt, lastAct sql.NullTime
+	var createdAt time.Time
+	var idleMins int
 	err := tx.QueryRowContext(ctx,
-		`SELECT s.elevated_until, u.totp_enabled
+		`SELECT s.locked_at, s.last_activity_at, s.created_at, u.idle_lock_minutes
 		 FROM sessions s
 		 JOIN users u ON u.id = s.user_id
 		 WHERE s.token_hash = ? AND s.expires_at > ?`,
 		sessionTokenHash, now,
-	).Scan(&elev, &totpEnabled)
+	).Scan(&lockedAt, &lastAct, &createdAt, &idleMins)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrInvalidCredentials
 	}
 	if err != nil {
-		return fmt.Errorf("check session elevation: %w", err)
+		return fmt.Errorf("check session lock state: %w", err)
 	}
-	if totpEnabled == 0 {
-		return ErrTOTPRequired
+	if lockedAt.Valid {
+		return ErrSessionLocked
 	}
-	if !elev.Valid || !elev.Time.UTC().After(now) {
-		return ErrElevatedRequired
+	ref := createdAt.UTC()
+	if lastAct.Valid {
+		ref = lastAct.Time.UTC()
+	}
+	if idleMins > 0 && now.Sub(ref) >= time.Duration(idleMins)*time.Minute {
+		return ErrSessionLocked
 	}
 	return nil
 }

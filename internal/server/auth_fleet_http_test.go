@@ -253,16 +253,16 @@ func TestPasswordChangeDoesNotResetTOTPLimiter(t *testing.T) {
 	}
 	cookie := &http.Cookie{Name: sessionCookieName, Value: s2}
 
-	// Exhaust the per-user TOTP limiter (5 failed elevation attempts).
+	// Exhaust the per-user TOTP limiter (5 failed 2FA toggle attempts).
 	for i := range 5 {
-		form := url.Values{"password": {"password123"}, "totp_code": {"000000"}}
-		req := httptest.NewRequest(http.MethodPost, "/account/elevate", strings.NewReader(form.Encode()))
+		form := url.Values{"enable": {"0"}, "code": {"000000"}}
+		req := httptest.NewRequest(http.MethodPost, "/account/2fa/toggle", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.AddCookie(cookie)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
 		if rec.Code != http.StatusSeeOther {
-			t.Fatalf("elevate attempt %d: got %d", i+1, rec.Code)
+			t.Fatalf("2fa toggle attempt %d: got %d", i+1, rec.Code)
 		}
 	}
 
@@ -290,16 +290,16 @@ func TestPasswordChangeDoesNotResetTOTPLimiter(t *testing.T) {
 		t.Fatal("expected rotated session cookie after password change")
 	}
 
-	// Next elevation attempt MUST still be rate-limited (Retry-After: 300), even with a valid password + TOTP code.
+	// Next TOTP attempt MUST still be rate-limited (Retry-After: 300), even with a valid TOTP code.
 	c2, _ := store.TOTPCodeForStep(sec, time.Now().UTC().Unix()/30+1)
-	elevForm := url.Values{"password": {"newpassword456"}, "totp_code": {c2}}
-	elevReq := httptest.NewRequest(http.MethodPost, "/account/elevate", strings.NewReader(elevForm.Encode()))
-	elevReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	elevReq.AddCookie(rotatedCookie)
-	elevRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(elevRec, elevReq)
-	if elevRec.Header().Get("Retry-After") != "300" {
-		t.Fatalf("expected totpLimiter to stay exhausted after password change, Retry-After=%q loc=%q", elevRec.Header().Get("Retry-After"), elevRec.Header().Get("Location"))
+	togForm := url.Values{"enable": {"0"}, "code": {c2}}
+	togReq := httptest.NewRequest(http.MethodPost, "/account/2fa/toggle", strings.NewReader(togForm.Encode()))
+	togReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	togReq.AddCookie(rotatedCookie)
+	togRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(togRec, togReq)
+	if togRec.Header().Get("Retry-After") != "300" {
+		t.Fatalf("expected totpLimiter to stay exhausted after password change, Retry-After=%q loc=%q", togRec.Header().Get("Retry-After"), togRec.Header().Get("Location"))
 	}
 }
 
@@ -330,12 +330,7 @@ func TestHTTPFleetHTTPSGuardAndRackArcusTab(t *testing.T) {
 	srvInsecure, stInsecure, _ := newConfiguredTestServer(t, config.Config{SecureCookies: false, InsecureLocalFleet: false}, dialer)
 	u, _ := stInsecure.CreateInitialUser(ctx, "admin", "password123")
 	sess1, _ := stInsecure.CreateSession(ctx, u.ID, time.Hour, "ua", "127.0.0.1")
-	sec, _ := stInsecure.StartTOTPEnrollment(ctx, u.ID, "password123", sess1, "127.0.0.1", "ua")
-	c1, _ := store.TOTPCode(sec, time.Now().UTC())
-	sess2, _, _ := stInsecure.ConfirmTOTPEnrollment(ctx, u.ID, sess1, c1, time.Hour, "ua", "127.0.0.1")
-	c2, _ := store.TOTPCodeForStep(sec, time.Now().UTC().Unix()/30+1)
-	sess3, _, _ := stInsecure.ElevateSession(ctx, u.ID, sess2, "password123", c2, time.Hour, "ua", "127.0.0.1")
-	elevCookie := &http.Cookie{Name: sessionCookieName, Value: sess3}
+	elevCookie := &http.Cookie{Name: sessionCookieName, Value: sess1}
 
 	form := url.Values{
 		"name": {"app-01"}, "address": {"192.0.2.50"}, "ssh_user": {"ops"}, "ssh_port": {"22"},
@@ -351,16 +346,11 @@ func TestHTTPFleetHTTPSGuardAndRackArcusTab(t *testing.T) {
 		t.Fatalf("expected 403 Forbidden enabling allow_remote_apply without SecureCookies or InsecureLocalFleet (even on loopback), got %d", rec.Code)
 	}
 
-	// 2. With SecureCookies=true, creating host linked to a live rack device renders the Arcus tab in Rack Studio!
+	// 2. With SecureCookies=true, creating host linked to a live rack device succeeds (2FA optional!) and renders the Arcus tab in Rack Studio!
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, dialer)
 	u2, _ := st.CreateInitialUser(ctx, "admin", "password123")
 	sA, _ := st.CreateSession(ctx, u2.ID, time.Hour, "ua", "127.0.0.1")
-	sec2, _ := st.StartTOTPEnrollment(ctx, u2.ID, "password123", sA, "127.0.0.1", "ua")
-	t1, _ := store.TOTPCode(sec2, time.Now().UTC())
-	sB, _, _ := st.ConfirmTOTPEnrollment(ctx, u2.ID, sA, t1, time.Hour, "ua", "127.0.0.1")
-	t2, _ := store.TOTPCodeForStep(sec2, time.Now().UTC().Unix()/30+1)
-	sC, _, _ := st.ElevateSession(ctx, u2.ID, sB, "password123", t2, time.Hour, "ua", "127.0.0.1")
-	cookie := &http.Cookie{Name: sessionCookieName, Value: sC}
+	cookie := &http.Cookie{Name: sessionCookieName, Value: sA}
 
 	site, _ := st.CreateSite(ctx, "Lab", "lab", "")
 	rack, _ := st.CreateRack(ctx, store.Rack{SiteID: site.ID, Name: "Core", UHeight: 24, Mode: "live"})
@@ -577,5 +567,86 @@ func TestInspectorHidesStaleFetchLogAfterDotCommitAdvances(t *testing.T) {
 	}
 	if after.LatestFetchResult != nil {
 		t.Fatalf("expected stale fetch log suppressed after dot_commit advanced, got %+v", after.LatestFetchResult)
+	}
+}
+
+func TestHTTPIdleLockPINUnlockAndPublicDashboardExemption(t *testing.T) {
+	ctx := context.Background()
+	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
+	u, _ := st.CreateInitialUser(ctx, "admin", "password123")
+	rawSess, _ := st.CreateSession(ctx, u.ID, time.Hour, "ua", "127.0.0.1")
+	cookie := &http.Cookie{Name: sessionCookieName, Value: rawSess}
+
+	dash, err := st.CreateDashboard(ctx, store.Dashboard{Name: "Wall Display", Slug: "wall", IsPublic: true, RefreshSec: 15})
+	if err != nil {
+		t.Fatalf("CreateDashboard: %v", err)
+	}
+
+	// Set a 4-digit PIN via HTTP.
+	pinForm := url.Values{"pin": {"2580"}, "confirm_pin": {"2580"}, "credential": {"password123"}}
+	req := httptest.NewRequest(http.MethodPost, "/account/pin", strings.NewReader(pinForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=") {
+		t.Fatalf("POST /account/pin failed: %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// Lock session via JSON endpoint.
+	req = httptest.NewRequest(http.MethodPost, "/account/lock", strings.NewReader("reason=idle"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"locked":true`) {
+		t.Fatalf("POST /account/lock failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// While locked: GET /fleet redirects to /lock, POST returns 423 Locked, and public /d/<slug> stays 200 OK!
+	req = httptest.NewRequest(http.MethodGet, "/fleet", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/lock?next=%2Ffleet" {
+		t.Fatalf("expected locked GET /fleet to redirect to /lock, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/fleet/hosts", strings.NewReader("name=x"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusLocked || rec.Header().Get("X-Backplane-Locked") != "true" {
+		t.Fatalf("expected 423 Locked on POST while locked, got %d header=%q", rec.Code, rec.Header().Get("X-Backplane-Locked"))
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/d/"+dash.Slug, nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "data-idle-lock-mins") {
+		t.Fatalf("expected public dashboard 200 OK with no idle lock, got %d", rec.Code)
+	}
+
+	// Unlock via 4-digit PIN (JSON).
+	unlockForm := url.Values{"method": {"pin"}, "credential": {"2580"}}
+	req = httptest.NewRequest(http.MethodPost, "/account/unlock", strings.NewReader(unlockForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"unlocked":true`) {
+		t.Fatalf("POST /account/unlock pin failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// GET /fleet is accessible again.
+	req = httptest.NewRequest(http.MethodGet, "/fleet", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on /fleet after PIN unlock, got %d", rec.Code)
 	}
 }

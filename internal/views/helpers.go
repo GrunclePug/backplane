@@ -15,34 +15,41 @@ import (
 
 // PageMeta holds shared shell metadata for authenticated pages.
 type PageMeta struct {
-	Title              string
-	Active             string // racks, fleet, dashboards, integrations, ipam, probes, audit, account
-	Username           string
-	Version            string
-	SSEURL             string
-	Flash              string
-	FlashErr           string
-	FullBleed          bool
-	TOTPEnabled        bool
-	ElevatedUntil      *time.Time
-	InsecureLocalFleet bool
+	Title               string
+	Active              string // racks, fleet, dashboards, integrations, ipam, probes, audit, account
+	Username            string
+	Version             string
+	SSEURL              string
+	Flash               string
+	FlashErr            string
+	FullBleed           bool
+	TOTPConfigured      bool
+	TOTPEnabled         bool
+	TOTPOnLogin         bool
+	TOTPOnUnlock        bool
+	TOTPOnFleet         bool
+	TOTPOnSensitive     bool
+	HasPIN              bool
+	PINLen              int
+	PINLockedOut        bool
+	IdleLockMinutes     int
+	DefaultUnlockMethod string
+	InsecureLocalFleet  bool
 }
 
-// IsElevated reports whether the current session holds an active elevated-action window.
-func (m PageMeta) IsElevated() bool {
-	return m.ElevatedUntil != nil && m.ElevatedUntil.After(time.Now().UTC())
+// Effective2FAOnUnlock reports whether 2FA is active and required on idle unlock.
+func (m PageMeta) Effective2FAOnUnlock() bool {
+	return m.TOTPConfigured && m.TOTPEnabled && m.TOTPOnUnlock
 }
 
-// ElevatedRemaining formats the remaining elevated-action duration for display pills.
-func (m PageMeta) ElevatedRemaining() string {
-	if !m.IsElevated() {
-		return ""
-	}
-	rem := time.Until(*m.ElevatedUntil).Round(time.Minute)
-	if rem < time.Minute {
-		return "<1m left"
-	}
-	return fmt.Sprintf("%dm left", int(rem.Minutes()))
+// Effective2FAOnFleet reports whether 2FA is active and required for remote fleet mutations.
+func (m PageMeta) Effective2FAOnFleet() bool {
+	return m.TOTPConfigured && m.TOTPEnabled && m.TOTPOnFleet
+}
+
+// Effective2FAOnSensitive reports whether 2FA is active and required for sensitive security changes.
+func (m PageMeta) Effective2FAOnSensitive() bool {
+	return m.TOTPConfigured && m.TOTPEnabled && m.TOTPOnSensitive
 }
 
 // RackRow represents either a mounted device span or an empty 1U slot in render order.

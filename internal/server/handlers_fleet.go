@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/grunclepug/backplane/internal/fleet"
 	"github.com/grunclepug/backplane/internal/store"
@@ -106,8 +105,9 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		FleetConfigured:     s.fleet.Configured(),
 		TransportAllowed:    s.cfg.FleetMutationTransportAllowed(),
 		InsecureLocalFleet:  s.cfg.InsecureLocalFleet,
+		TOTPConfigured:      sess.TOTPConfigured,
 		TOTPEnabled:         sess.TOTPEnabled,
-		Elevated:            sess.IsElevated(time.Now().UTC()),
+		Require2FAOnFleet:   sess.Effective2FAOnFleet(),
 		EmbedInRack:         embedInRack,
 		ActiveSubTab:        subTab,
 	}, nil
@@ -139,9 +139,9 @@ func (s *Server) buildFleetPageData(r *http.Request) (views.FleetPageData, error
 		FleetConfigured:    s.fleet.Configured(),
 		TransportAllowed:   s.cfg.FleetMutationTransportAllowed(),
 		InsecureLocalFleet: s.cfg.InsecureLocalFleet,
+		TOTPConfigured:     sess.TOTPConfigured,
 		TOTPEnabled:        sess.TOTPEnabled,
-		Elevated:           sess.IsElevated(time.Now().UTC()),
-		ElevatedRemaining:  s.pageMeta(r, "", "").ElevatedRemaining(),
+		Require2FAOnFleet:  sess.Effective2FAOnFleet(),
 		FilterQuery:        r.URL.Query().Get("q"),
 		FilterTag:          tagFilter,
 	}
@@ -273,14 +273,13 @@ func (s *Server) handleFleetSummaryFragment(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleFleetActiveJobsFragment(w http.ResponseWriter, r *http.Request) {
-	sess := currentSession(r)
 	jobs, err := s.store.ListActiveFleetJobs(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("X-Fleet-Active-Count", strconv.Itoa(len(jobs)))
-	s.render(w, r, http.StatusOK, views.FleetActiveJobsBanner(jobs, sess.IsElevated(time.Now().UTC())))
+	s.render(w, r, http.StatusOK, views.FleetActiveJobsBanner(jobs))
 }
 
 func (s *Server) handleFleetTableFragment(w http.ResponseWriter, r *http.Request) {
@@ -342,10 +341,6 @@ func (s *Server) handleFleetCreateHost(w http.ResponseWriter, r *http.Request) {
 	}
 	allowApply := r.FormValue("allow_remote_apply") == "1"
 	if allowApply {
-		if !sess.TOTPEnabled {
-			http.Error(w, "enabling allow_remote_apply requires two-factor authentication on /account", http.StatusForbidden)
-			return
-		}
 		if !s.cfg.FleetMutationTransportAllowed() {
 			http.Error(w, fleet.ErrInsecureTransport.Error(), http.StatusForbidden)
 			return
@@ -421,10 +416,6 @@ func (s *Server) handleFleetUpdateHost(w http.ResponseWriter, r *http.Request) {
 		allowApply = false
 	}
 	if allowApply {
-		if !sess.TOTPEnabled {
-			http.Error(w, "allow_remote_apply requires two-factor authentication on /account", http.StatusForbidden)
-			return
-		}
 		if !s.cfg.FleetMutationTransportAllowed() {
 			http.Error(w, fleet.ErrInsecureTransport.Error(), http.StatusForbidden)
 			return
@@ -593,6 +584,9 @@ func (s *Server) handleFleetMergePlanHost(w http.ResponseWriter, r *http.Request
 		return
 	}
 	dest := fleetReturnDest(r, hostID)
+	if !s.verifyOptionalFleet2FA(w, r, sess, dest) {
+		return
+	}
 	pinnedSHA := strings.TrimSpace(r.FormValue("pinned_sha"))
 	job, err := s.fleet.EnqueueMergePlan(r.Context(), hostID, sess.Username, sess.TokenHash, "", pinnedSHA)
 	if err != nil {
@@ -615,6 +609,13 @@ func (s *Server) handleFleetApplyJob(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = r.ParseForm()
 	retTo := safeRelativeNext(r.FormValue("return_to"))
+	errDest := "/fleet"
+	if retTo != "" {
+		errDest = retTo
+	}
+	if !s.verifyOptionalFleet2FA(w, r, sess, errDest) {
+		return
+	}
 	job, err := s.fleet.EnqueueApplyPreview(r.Context(), previewJobID, sess.Username, sess.TokenHash, "")
 	if err != nil {
 		if fleetErrStatus(err) == http.StatusForbidden {
@@ -738,14 +739,21 @@ func (s *Server) handleFleetBatchMergePlan(w http.ResponseWriter, r *http.Reques
 		redirectWithMsg(w, r, "/fleet", "err", "Invalid form submission")
 		return
 	}
+	dest := "/fleet"
+	if ret := safeRelativeNext(r.FormValue("return_to")); ret != "" {
+		dest = ret
+	}
+	if !s.verifyOptionalFleet2FA(w, r, sess, dest) {
+		return
+	}
 	pinnedSHA := strings.TrimSpace(r.FormValue("pinned_sha"))
 	if err := store.ValidateHexSHA(pinnedSHA, 40); err != nil {
-		redirectWithMsg(w, r, "/fleet", "err", "Enter a valid 40-char lowercase hex commit SHA to merge")
+		redirectWithMsg(w, r, dest, "err", "Enter a valid 40-char lowercase hex commit SHA to merge")
 		return
 	}
 	ids := parseIDSlice(r.Form["host_ids"])
 	if len(ids) == 0 {
-		redirectWithMsg(w, r, "/fleet", "err", "Select at least one host")
+		redirectWithMsg(w, r, dest, "err", "Select at least one host")
 		return
 	}
 	batchID := newBatchID()
@@ -757,10 +765,6 @@ func (s *Server) handleFleetBatchMergePlan(w http.ResponseWriter, r *http.Reques
 			continue
 		}
 		queued++
-	}
-	dest := "/fleet"
-	if ret := safeRelativeNext(r.FormValue("return_to")); ret != "" {
-		dest = ret
 	}
 	if queued == 0 && lastErr != nil {
 		if fleetErrStatus(lastErr) == http.StatusForbidden {
@@ -777,6 +781,9 @@ func (s *Server) handleFleetBatchApply(w http.ResponseWriter, r *http.Request) {
 	sess := currentSession(r)
 	if err := r.ParseForm(); err != nil {
 		redirectWithMsg(w, r, "/fleet", "err", "Invalid form submission")
+		return
+	}
+	if !s.verifyOptionalFleet2FA(w, r, sess, "/fleet") {
 		return
 	}
 	previewIDs := parseIDSlice(r.Form["preview_job_ids"])
@@ -812,8 +819,32 @@ func fleetReturnDest(r *http.Request, hostID int64) string {
 	return fmt.Sprintf("/fleet?host=%d", hostID)
 }
 
+func (s *Server) verifyOptionalFleet2FA(w http.ResponseWriter, r *http.Request, sess store.Session, errDest string) bool {
+	if !sess.Effective2FAOnFleet() {
+		return true
+	}
+	userKey := fmt.Sprintf("user:%d", sess.UserID)
+	if allowed, _ := s.totpLimiter.Allow(userKey); !allowed {
+		w.Header().Set("Retry-After", "300")
+		redirectWithMsg(w, r, errDest, "err", "Too many failed 2FA attempts. Wait a few minutes and try again.")
+		return false
+	}
+	code := strings.TrimSpace(r.FormValue("totp_code"))
+	if code == "" {
+		redirectWithMsg(w, r, errDest, "err", "Enter your 6-digit 2FA code to confirm this remote Fleet action.")
+		return false
+	}
+	if err := s.store.VerifyUserTOTPOnly(r.Context(), sess.UserID, code, true); err != nil {
+		s.recordAuditBestEffort(r.Context(), sess.Username, "fleet_2fa", "fleet", sess.Username, err.Error(), "denied")
+		redirectWithMsg(w, r, errDest, "err", "Invalid 2FA verification code.")
+		return false
+	}
+	s.totpLimiter.Reset(userKey)
+	return true
+}
+
 func fleetErrStatus(err error) int {
-	if errors.Is(err, store.ErrTOTPRequired) || errors.Is(err, store.ErrElevatedRequired) || errors.Is(err, fleet.ErrInsecureTransport) {
+	if errors.Is(err, store.ErrTOTPRequired) || errors.Is(err, store.ErrSessionLocked) || errors.Is(err, fleet.ErrInsecureTransport) {
 		return http.StatusForbidden
 	}
 	return http.StatusBadRequest

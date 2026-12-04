@@ -43,21 +43,7 @@ func openFleetTestEnv(t *testing.T, dialer bpssh.Dialer) (*store.Store, *Coordin
 		t.Fatalf("create user: %v", err)
 	}
 	sess1, _ := st.CreateSession(ctx, u.ID, time.Hour, "test", "127.0.0.1")
-	secret, err := st.StartTOTPEnrollment(ctx, u.ID, "password-123", sess1, "127.0.0.1", "test")
-	if err != nil {
-		t.Fatalf("start enroll: %v", err)
-	}
-	code1, _ := store.TOTPCode(secret, time.Now().UTC())
-	sess2, _, err := st.ConfirmTOTPEnrollment(ctx, u.ID, sess1, code1, time.Hour, "test", "127.0.0.1")
-	if err != nil {
-		t.Fatalf("confirm enroll: %v", err)
-	}
-	code2, _ := store.TOTPCodeForStep(secret, time.Now().UTC().Unix()/30+1)
-	sess3, _, err := st.ElevateSession(ctx, u.ID, sess2, "password-123", code2, time.Hour, "test", "127.0.0.1")
-	if err != nil {
-		t.Fatalf("elevate: %v", err)
-	}
-	sessObj, err := st.GetSession(ctx, sess3)
+	sessObj, err := st.GetSession(ctx, sess1)
 	if err != nil {
 		t.Fatalf("get session: %v", err)
 	}
@@ -71,7 +57,7 @@ func openFleetTestEnv(t *testing.T, dialer bpssh.Dialer) (*store.Store, *Coordin
 	t.Cleanup(broker.Close)
 	coord := NewCoordinator(cfg, st, dialer, broker, nil)
 	t.Cleanup(coord.Shutdown)
-	return st, coord, sessObj, sess3
+	return st, coord, sessObj, sess1
 }
 
 func waitJobTerminal(t *testing.T, st *store.Store, jobID int64) store.FleetJob {
@@ -480,12 +466,7 @@ func TestInterruptedStartCancelsRealJobID(t *testing.T) {
 		t.Fatalf("CreateInitialUser: %v", err)
 	}
 	s1, _ := st.CreateSession(ctx, u.ID, time.Hour, "test", "127.0.0.1")
-	sec, _ := st.StartTOTPEnrollment(ctx, u.ID, "password-123", s1, "127.0.0.1", "test")
-	c1, _ := store.TOTPCode(sec, time.Now().UTC())
-	s2, _, _ := st.ConfirmTOTPEnrollment(ctx, u.ID, s1, c1, time.Hour, "test", "127.0.0.1")
-	c2, _ := store.TOTPCodeForStep(sec, time.Now().UTC().Unix()/30+1)
-	s3, _, _ := st.ElevateSession(ctx, u.ID, s2, "password-123", c2, time.Hour, "test", "127.0.0.1")
-	sess, _ := st.GetSession(ctx, s3)
+	sess, _ := st.GetSession(ctx, s1)
 
 	var sshCalled atomic.Bool
 	dialer := &fakeDialer{fn: func(_ context.Context, _ bpssh.Target, _ string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {

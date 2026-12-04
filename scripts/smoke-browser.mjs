@@ -611,21 +611,42 @@ async function main() {
     for (const p of ["/dashboards/1", "/probes", "/integrations", "/templates", "/fleet", "/account"]) {
       await navigate(p);
     }
-    // Verify /account security UI (Elevated Mode + 2FA section) and unlock elevated mode before snapshot test.
+    // Verify /account security UI (Idle Lock, Quick-Unlock PIN, Optional 2FA QR) + blurred Lock Overlay!
     await waitForCondition(
       cdp,
-      `document.body?.textContent?.includes("Two-factor authentication (TOTP)") && !!document.querySelector('form[action="/account/elevate"]')`,
+      `document.body?.textContent?.includes("Two-factor authentication (TOTP)") && !!document.querySelector('form[action="/account/pin"]')`,
       "account security UI loaded"
     );
     await cdp.eval(`(() => {
-      const form = document.querySelector('form[action="/account/elevate"]');
-      form.querySelector('input[name="password"]').value = "smokepass123";
+      const form = document.querySelector('form[action="/account/pin"]');
+      form.querySelector('input[name="pin"]').value = "4242";
+      form.querySelector('input[name="confirm_pin"]').value = "4242";
+      form.querySelector('input[name="credential"]').value = "smokepass123";
       form.querySelector('button[type="submit"]').click();
     })()`);
     await waitForCondition(
       cdp,
-      `document.body?.textContent?.includes("Unlocked")`,
-      "elevated mode unlocked on /account"
+      `document.documentElement?.dataset?.bpReady === "1" && document.body?.textContent?.includes("PIN · 4 digits")`,
+      "4-digit quick-unlock PIN configured"
+    );
+    // Test manual lock -> blurred overlay -> 4-digit segmented PIN auto-unlock!
+    await cdp.eval(`document.querySelector('[data-bp-lock-now]').click()`);
+    await waitForCondition(
+      cdp,
+      `!document.getElementById("bp-lock-overlay")?.hidden && document.querySelectorAll('#bp-lock-overlay [data-pin-box]').length === 4`,
+      "blurred lock overlay opened with 4 PIN boxes"
+    );
+    await cdp.eval(`(() => {
+      const boxes = [...document.querySelectorAll('#bp-lock-overlay [data-pin-box]')];
+      "4242".split("").forEach((d, i) => {
+        boxes[i].value = d;
+        boxes[i].dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    })()`);
+    await waitForCondition(
+      cdp,
+      `document.getElementById("bp-lock-overlay")?.hidden === true`,
+      "lock overlay unlocked in-place via 4-digit PIN"
     );
     await cdp.eval(`(() => {
       const form = document.querySelector('form[action="/account/2fa/start"]');
@@ -649,7 +670,7 @@ async function main() {
       `!document.querySelector('svg[data-totp-qr="true"]') && !!document.querySelector('form[action="/account/2fa/start"]')`,
       "TOTP setup cancelled cleanly"
     );
-    console.log("PASS: Account security UI rendered scannable 2FA QR SVG & unlocked 15-minute elevated mode");
+    console.log("PASS: Account security UI set 4-digit PIN, unlocked blurred Lock Overlay in-place, and rendered 2FA QR SVG");
 
     // Verify /fleet UI renders cleanly and can add a plan-only host while elevated.
     await navigate("/fleet");
@@ -912,6 +933,7 @@ async function main() {
       // ignore
     }
     if (bodySnippet) console.error("PAGE:", JSON.stringify(bodySnippet));
+    if (consoleErrors.length) console.error("CONSOLE:\n" + consoleErrors.join("\n"));
     if (netLog.length) console.error("NET:\n" + netLog.slice(-15).join("\n"));
     if (appLog.trim()) console.error("SERVER:\n" + appLog.trim().slice(-600));
     throw err;

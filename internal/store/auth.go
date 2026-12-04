@@ -21,25 +21,29 @@ const (
 	pbkdf2SaltLen       = 16
 	loginChallengeTTL   = 5 * time.Minute
 	enrollChallengeTTL  = 15 * time.Minute
-	elevatedSessionTTL  = 15 * time.Minute
 	maxChallengeAttempt = 5
+	activityTouchWindow = 30 * time.Second
 	// dummyHash is verified when a username is not found so login latency stays constant.
 	dummyHash = "pbkdf2-sha256$210000$000102030405060708090a0b0c0d0e0f$0000000000000000000000000000000000000000000000000000000000000000"
 )
 
 var (
-	// ErrInvalidCredentials is returned when username/password authentication fails.
+	// ErrInvalidCredentials is returned when username/password/PIN verification fails.
 	ErrInvalidCredentials = errors.New("invalid credentials")
-	// ErrTOTPRequired is returned when a user must enable TOTP 2FA before performing an action.
-	ErrTOTPRequired = errors.New("two-factor authentication is required")
+	// ErrTOTPRequired is returned when an action requires a TOTP 2FA verification code.
+	ErrTOTPRequired = errors.New("two-factor verification code required")
+	// ErrTOTPNotConfigured is returned when toggling or removing 2FA without an enrolled secret.
+	ErrTOTPNotConfigured = errors.New("two-factor authentication is not set up")
 	// ErrTOTPInvalid is returned when a TOTP or recovery code is invalid or already used.
 	ErrTOTPInvalid = errors.New("invalid verification code")
 	// ErrChallengeExpired is returned when a 2FA login or enrollment challenge does not exist or expired.
 	ErrChallengeExpired = errors.New("verification challenge expired")
 	// ErrChallengeExhausted is returned when a 2FA challenge exceeded its attempt limit.
 	ErrChallengeExhausted = errors.New("too many failed verification attempts")
-	// ErrElevatedRequired is returned when an action requires an active elevated session.
-	ErrElevatedRequired = errors.New("elevated session required")
+	// ErrSessionLocked is returned when an operation requires an unlocked session.
+	ErrSessionLocked = errors.New("session is locked")
+	// ErrPINLockedOut is returned after too many failed PIN unlock attempts; password or 2FA is required.
+	ErrPINLockedOut = errors.New("too many failed PIN attempts; unlock with password or 2FA")
 	// ErrConflict is returned when an operation conflicts with current state (e.g. duplicate or running job).
 	ErrConflict = errors.New("conflict")
 	// ErrNotFound is returned when a requested record does not exist.
@@ -57,18 +61,43 @@ func HashPassword(password string) (string, error) {
 	if len(password) < 8 {
 		return "", errors.New("password must be at least 8 characters")
 	}
+	return derivePBKDF2Hash(password)
+}
+
+// ValidatePINFormat validates a 4 to 8 ASCII digit quick-unlock PIN.
+func ValidatePINFormat(pin string) error {
+	if len(pin) < 4 || len(pin) > 8 {
+		return errors.New("PIN must be 4 to 8 digits")
+	}
+	for i := range len(pin) {
+		if pin[i] < '0' || pin[i] > '9' {
+			return errors.New("PIN must contain digits 0-9 only")
+		}
+	}
+	return nil
+}
+
+// HashPIN derives a salted PBKDF2-SHA256 hash for a 4 to 8 digit quick-unlock PIN.
+func HashPIN(pin string) (string, error) {
+	if err := ValidatePINFormat(pin); err != nil {
+		return "", err
+	}
+	return derivePBKDF2Hash(pin)
+}
+
+func derivePBKDF2Hash(secret string) (string, error) {
 	salt := make([]byte, pbkdf2SaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("generate salt: %w", err)
 	}
-	dk, err := pbkdf2.Key(sha256.New, password, salt, pbkdf2Iterations, pbkdf2KeyLen)
+	dk, err := pbkdf2.Key(sha256.New, secret, salt, pbkdf2Iterations, pbkdf2KeyLen)
 	if err != nil {
 		return "", fmt.Errorf("derive key: %w", err)
 	}
 	return fmt.Sprintf("pbkdf2-sha256$%d$%s$%s", pbkdf2Iterations, hex.EncodeToString(salt), hex.EncodeToString(dk)), nil
 }
 
-// VerifyPassword checks password against a stored HashPassword string in constant time.
+// VerifyPassword checks password or PIN against a stored PBKDF2-SHA256 hash string in constant time.
 func VerifyPassword(password, stored string) bool {
 	parts := strings.Split(stored, "$")
 	if len(parts) != 4 || parts[0] != "pbkdf2-sha256" {
@@ -93,6 +122,72 @@ func VerifyPassword(password, stored string) bool {
 	return subtle.ConstantTimeCompare(dk, expected) == 1
 }
 
+const selectUserCols = `
+	id, username, password_hash, totp_secret, totp_configured, totp_enabled, totp_last_step,
+	totp_on_login, totp_on_unlock, totp_on_fleet, totp_on_sensitive,
+	pin_hash, pin_len, idle_lock_minutes, created_at, updated_at`
+
+func scanUser(scanner interface{ Scan(...any) error }) (User, error) {
+	var u User
+	var totpCfg, totpEn, onLogin, onUnlock, onFleet, onSens int
+	if err := scanner.Scan(
+		&u.ID, &u.Username, &u.PasswordHash, &u.TOTPSecret, &totpCfg, &totpEn, &u.TOTPLastStep,
+		&onLogin, &onUnlock, &onFleet, &onSens,
+		&u.PINHash, &u.PINLen, &u.IdleLockMinutes, &u.CreatedAt, &u.UpdatedAt,
+	); err != nil {
+		return User{}, err
+	}
+	u.TOTPConfigured = totpCfg != 0 || u.TOTPSecret != ""
+	u.TOTPEnabled = totpEn != 0 && u.TOTPConfigured
+	u.TOTPOnLogin = onLogin != 0
+	u.TOTPOnUnlock = onUnlock != 0
+	u.TOTPOnFleet = onFleet != 0
+	u.TOTPOnSensitive = onSens != 0
+	return u, nil
+}
+
+const selectSessionCols = `
+	s.token_hash, s.user_id, u.username,
+	u.totp_configured, u.totp_enabled, u.totp_secret,
+	u.totp_on_login, u.totp_on_unlock, u.totp_on_fleet, u.totp_on_sensitive,
+	u.pin_hash, u.pin_len, u.idle_lock_minutes,
+	s.last_activity_at, s.locked_at, s.pin_failed_attempts,
+	s.expires_at, s.created_at, s.user_agent, s.remote_addr`
+
+func scanSession(scanner interface{ Scan(...any) error }) (Session, error) {
+	var sess Session
+	var totpCfg, totpEn, onLogin, onUnlock, onFleet, onSens int
+	var totpSecret, pinHash string
+	var lastAct, lockedAt sql.NullTime
+	if err := scanner.Scan(
+		&sess.TokenHash, &sess.UserID, &sess.Username,
+		&totpCfg, &totpEn, &totpSecret,
+		&onLogin, &onUnlock, &onFleet, &onSens,
+		&pinHash, &sess.PINLen, &sess.IdleLockMinutes,
+		&lastAct, &lockedAt, &sess.PINFailedAttempts,
+		&sess.ExpiresAt, &sess.CreatedAt, &sess.UserAgent, &sess.RemoteAddr,
+	); err != nil {
+		return Session{}, err
+	}
+	sess.TOTPConfigured = totpCfg != 0 || totpSecret != ""
+	sess.TOTPEnabled = totpEn != 0 && sess.TOTPConfigured
+	sess.TOTPOnLogin = onLogin != 0
+	sess.TOTPOnUnlock = onUnlock != 0
+	sess.TOTPOnFleet = onFleet != 0
+	sess.TOTPOnSensitive = onSens != 0
+	sess.HasPIN = pinHash != "" && sess.PINLen >= 4
+	if lastAct.Valid {
+		sess.LastActivityAt = lastAct.Time.UTC()
+	} else {
+		sess.LastActivityAt = sess.CreatedAt.UTC()
+	}
+	if lockedAt.Valid {
+		t := lockedAt.Time.UTC()
+		sess.LockedAt = &t
+	}
+	return sess, nil
+}
+
 // UserCount returns how many administrator accounts exist.
 func (s *Store) UserCount(ctx context.Context) (int, error) {
 	var n int
@@ -104,20 +199,13 @@ func (s *Store) UserCount(ctx context.Context) (int, error) {
 
 // GetUserByID loads an administrator account by ID.
 func (s *Store) GetUserByID(ctx context.Context, userID int64) (User, error) {
-	var u User
-	var totpEnabled int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, totp_secret, totp_enabled, totp_last_step, created_at, updated_at
-		 FROM users WHERE id = ?`,
-		userID,
-	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.TOTPSecret, &totpEnabled, &u.TOTPLastStep, &u.CreatedAt, &u.UpdatedAt)
+	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+selectUserCols+` FROM users WHERE id = ?`, userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
 	if err != nil {
 		return User{}, fmt.Errorf("query user %d: %w", userID, err)
 	}
-	u.TOTPEnabled = totpEnabled != 0
 	return u, nil
 }
 
@@ -159,7 +247,16 @@ func (s *Store) CreateInitialUser(ctx context.Context, username, password string
 		return User{}, fmt.Errorf("commit initial user: %w", err)
 	}
 	now := time.Now().UTC()
-	return User{ID: id, Username: username, PasswordHash: hash, CreatedAt: now, UpdatedAt: now}, nil
+	return User{
+		ID:              id,
+		Username:        username,
+		PasswordHash:    hash,
+		TOTPOnLogin:     true,
+		TOTPOnSensitive: true,
+		IdleLockMinutes: 15,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}, nil
 }
 
 // CreateUser creates an admin user with a hashed password.
@@ -180,24 +277,22 @@ func (s *Store) CreateUser(ctx context.Context, username, password string) (User
 		return User{}, fmt.Errorf("insert user: %w", err)
 	}
 	id, _ := res.LastInsertId()
+	now := time.Now().UTC()
 	return User{
-		ID:           id,
-		Username:     username,
-		PasswordHash: hash,
-		CreatedAt:    time.Now().UTC(),
-		UpdatedAt:    time.Now().UTC(),
+		ID:              id,
+		Username:        username,
+		PasswordHash:    hash,
+		TOTPOnLogin:     true,
+		TOTPOnSensitive: true,
+		IdleLockMinutes: 15,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}, nil
 }
 
 // AuthenticateUser verifies username and password in constant time even when the username is unknown.
 func (s *Store) AuthenticateUser(ctx context.Context, username, password string) (User, error) {
-	var u User
-	var totpEnabled int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, totp_secret, totp_enabled, totp_last_step, created_at, updated_at
-		 FROM users WHERE username = ?`,
-		strings.TrimSpace(username),
-	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.TOTPSecret, &totpEnabled, &u.TOTPLastStep, &u.CreatedAt, &u.UpdatedAt)
+	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+selectUserCols+` FROM users WHERE username = ?`, strings.TrimSpace(username)))
 	if errors.Is(err, sql.ErrNoRows) {
 		_ = VerifyPassword(password, dummyHash)
 		return User{}, ErrInvalidCredentials
@@ -205,7 +300,6 @@ func (s *Store) AuthenticateUser(ctx context.Context, username, password string)
 	if err != nil {
 		return User{}, fmt.Errorf("query user: %w", err)
 	}
-	u.TOTPEnabled = totpEnabled != 0
 	if !VerifyPassword(password, u.PasswordHash) {
 		return User{}, ErrInvalidCredentials
 	}
@@ -213,8 +307,8 @@ func (s *Store) AuthenticateUser(ctx context.Context, username, password string)
 }
 
 // BeginLogin verifies username+password outside a write transaction, then atomically re-verifies
-// (id, password_hash, totp_enabled) inside BEGIN IMMEDIATE before issuing either a session
-// (when TOTP is disabled) or a 5-minute login_2fa challenge (when TOTP is enabled).
+// user auth state inside BEGIN IMMEDIATE before issuing either a session (when 2FA on login is inactive)
+// or a 5-minute login_2fa challenge.
 func (s *Store) BeginLogin(ctx context.Context, username, password string, ttl time.Duration, userAgent, remoteAddr string) (LoginResult, error) {
 	u, err := s.AuthenticateUser(ctx, username, password)
 	if err != nil {
@@ -232,55 +326,51 @@ func (s *Store) BeginLogin(ctx context.Context, username, password string, ttl t
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var curHash string
-	var curTOTPEnabled int
-	err = tx.QueryRowContext(ctx,
-		`SELECT password_hash, totp_enabled FROM users WHERE id = ?`,
-		u.ID,
-	).Scan(&curHash, &curTOTPEnabled)
-	if errors.Is(err, sql.ErrNoRows) {
+	cur, err := loadUserTx(ctx, tx, u.ID)
+	if errors.Is(err, ErrNotFound) {
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("recheck user state: %w", err)
 	}
-	if curHash != u.PasswordHash || (curTOTPEnabled != 0) != u.TOTPEnabled {
+	if cur.PasswordHash != u.PasswordHash || cur.Effective2FAOnLogin() != u.Effective2FAOnLogin() {
 		return LoginResult{}, ErrInvalidCredentials
 	}
 
 	now := time.Now().UTC()
-	if !u.TOTPEnabled {
+	if !cur.Effective2FAOnLogin() {
 		_, _ = tx.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now)
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, remote_addr) VALUES (?, ?, ?, ?, ?)`,
-			hashToken(rawToken), u.ID, now.Add(ttl), userAgent, remoteAddr,
+			`INSERT INTO sessions (token_hash, user_id, expires_at, last_activity_at, user_agent, remote_addr)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			hashToken(rawToken), cur.ID, now.Add(ttl), now, userAgent, remoteAddr,
 		); err != nil {
 			return LoginResult{}, fmt.Errorf("insert session: %w", err)
 		}
 		if err := tx.Commit(); err != nil {
 			return LoginResult{}, fmt.Errorf("commit login session: %w", err)
 		}
-		return LoginResult{User: u, SessionToken: rawToken}, nil
+		return LoginResult{User: cur, SessionToken: rawToken}, nil
 	}
 
 	_, _ = tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE expires_at <= ?`, now)
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM auth_challenges WHERE user_id = ? AND purpose = 'login_2fa'`,
-		u.ID,
+		cur.ID,
 	); err != nil {
 		return LoginResult{}, fmt.Errorf("clear prior 2fa challenges: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO auth_challenges (token_hash, user_id, purpose, expires_at, remote_addr, user_agent)
 		 VALUES (?, ?, 'login_2fa', ?, ?, ?)`,
-		hashToken(rawToken), u.ID, now.Add(loginChallengeTTL), remoteAddr, userAgent,
+		hashToken(rawToken), cur.ID, now.Add(loginChallengeTTL), remoteAddr, userAgent,
 	); err != nil {
 		return LoginResult{}, fmt.Errorf("insert 2fa challenge: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return LoginResult{}, fmt.Errorf("commit 2fa challenge: %w", err)
 	}
-	return LoginResult{User: u, ChallengeToken: rawToken, Requires2FA: true}, nil
+	return LoginResult{User: cur, ChallengeToken: rawToken, Requires2FA: true}, nil
 }
 
 // PeekLoginChallenge loads an active, unexpired login_2fa challenge and its username.
@@ -316,7 +406,6 @@ func (s *Store) PeekLoginChallenge(ctx context.Context, rawChallenge string) (Au
 
 // CompleteLogin2FA atomically validates a login_2fa challenge with either a live TOTP code
 // (advancing totp_last_step) or a single-use recovery code, deletes the challenge, and creates a session.
-// Returns (user, rawSessionToken, method "totp"|"recovery", err).
 func (s *Store) CompleteLogin2FA(ctx context.Context, rawChallenge, code string, ttl time.Duration, userAgent, remoteAddr string) (User, string, string, error) {
 	if strings.TrimSpace(rawChallenge) == "" {
 		return User{}, "", "", ErrChallengeExpired
@@ -362,14 +451,8 @@ func (s *Store) CompleteLogin2FA(ctx context.Context, rawChallenge, code string,
 	}
 	nextAttempts := ch.Attempts + 1
 
-	var u User
-	var totpEnabled int
-	err = tx.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, totp_secret, totp_enabled, totp_last_step, created_at, updated_at
-		 FROM users WHERE id = ?`,
-		ch.UserID,
-	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.TOTPSecret, &totpEnabled, &u.TOTPLastStep, &u.CreatedAt, &u.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) || totpEnabled == 0 {
+	u, err := loadUserTx(ctx, tx, ch.UserID)
+	if errors.Is(err, ErrNotFound) || !u.Effective2FAOnLogin() {
 		_, _ = tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE token_hash = ?`, chHash)
 		_ = tx.Commit()
 		return User{}, "", "", ErrInvalidCredentials
@@ -377,7 +460,6 @@ func (s *Store) CompleteLogin2FA(ctx context.Context, rawChallenge, code string,
 	if err != nil {
 		return User{}, "", "", fmt.Errorf("load user for 2fa: %w", err)
 	}
-	u.TOTPEnabled = true
 
 	method, err := verifyTOTPOrRecoveryTx(ctx, tx, u, code, now, true)
 	if err != nil {
@@ -402,8 +484,9 @@ func (s *Store) CompleteLogin2FA(ctx context.Context, rawChallenge, code string,
 	}
 	_, _ = tx.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now)
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, remote_addr) VALUES (?, ?, ?, ?, ?)`,
-		hashToken(rawSession), u.ID, now.Add(ttl), userAgent, remoteAddr,
+		`INSERT INTO sessions (token_hash, user_id, expires_at, last_activity_at, user_agent, remote_addr)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		hashToken(rawSession), u.ID, now.Add(ttl), now, userAgent, remoteAddr,
 	); err != nil {
 		return User{}, "", "", fmt.Errorf("insert session after 2fa: %w", err)
 	}
@@ -422,7 +505,7 @@ func (s *Store) StartTOTPEnrollment(ctx context.Context, userID int64, currentPa
 	if !VerifyPassword(currentPassword, u.PasswordHash) {
 		return "", ErrInvalidCredentials
 	}
-	if u.TOTPEnabled {
+	if u.TOTPConfigured {
 		return "", ErrConflict
 	}
 
@@ -441,15 +524,14 @@ func (s *Store) StartTOTPEnrollment(ctx context.Context, userID int64, currentPa
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var curHash string
-	var curEnabled int
-	if err := tx.QueryRowContext(ctx, `SELECT password_hash, totp_enabled FROM users WHERE id = ?`, userID).Scan(&curHash, &curEnabled); err != nil {
+	cur, err := loadUserTx(ctx, tx, userID)
+	if err != nil {
 		return "", fmt.Errorf("recheck user for enrollment: %w", err)
 	}
-	if curHash != u.PasswordHash {
+	if cur.PasswordHash != u.PasswordHash {
 		return "", ErrInvalidCredentials
 	}
-	if curEnabled != 0 {
+	if cur.TOTPConfigured {
 		return "", ErrConflict
 	}
 
@@ -457,7 +539,7 @@ func (s *Store) StartTOTPEnrollment(ctx context.Context, userID int64, currentPa
 	sessHash := hashToken(currentSessionRaw)
 	var sessOK int
 	err = tx.QueryRowContext(ctx,
-		`SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > ?`,
+		`SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > ? AND locked_at IS NULL`,
 		sessHash, userID, now,
 	).Scan(&sessOK)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -519,7 +601,7 @@ func (s *Store) CancelTOTPEnrollment(ctx context.Context, userID int64, currentS
 }
 
 // ConfirmTOTPEnrollment verifies a live TOTP code against the session's pending secret, enables TOTP,
-// generates 8 recovery codes, revokes all other sessions, clears elevated_until, and rotates the current session.
+// generates 8 recovery codes, revokes all other sessions, and rotates the current session.
 func (s *Store) ConfirmTOTPEnrollment(ctx context.Context, userID int64, currentSessionRaw, code string, ttl time.Duration, userAgent, remoteAddr string) (string, []string, error) {
 	plainCodes, codeHashes, err := GenerateRecoveryCodes(recoveryCodeCount)
 	if err != nil {
@@ -584,8 +666,9 @@ func (s *Store) ConfirmTOTPEnrollment(ctx context.Context, userID int64, current
 	}
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE users SET totp_secret = ?, totp_enabled = 1, totp_last_step = ?, updated_at = CURRENT_TIMESTAMP
-		 WHERE id = ? AND totp_enabled = 0`,
+		`UPDATE users
+		 SET totp_secret = ?, totp_configured = 1, totp_enabled = 1, totp_last_step = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ? AND totp_configured = 0`,
 		pendingSecret, step, userID,
 	)
 	if err != nil {
@@ -601,7 +684,7 @@ func (s *Store) ConfirmTOTPEnrollment(ctx context.Context, userID int64, current
 	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE user_id = ?`, userID); err != nil {
 		return "", nil, fmt.Errorf("clear auth challenges: %w", err)
 	}
-	if err := revokeOthersAndRotateSessionTx(ctx, tx, userID, oldSessHash, hashToken(newSessionRaw), now.Add(ttl), nil, userAgent, remoteAddr); err != nil {
+	if err := revokeOthersAndRotateSessionTx(ctx, tx, userID, oldSessHash, hashToken(newSessionRaw), now, now.Add(ttl), userAgent, remoteAddr); err != nil {
 		return "", nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -610,20 +693,64 @@ func (s *Store) ConfirmTOTPEnrollment(ctx context.Context, userID int64, current
 	return newSessionRaw, plainCodes, nil
 }
 
-// DisableTOTP requires current password AND a live TOTP code (or single-use recovery code),
-// disables 2FA, clears recovery codes and challenges, revokes all other sessions, clears elevated_until,
-// and rotates the current session atomically.
-func (s *Store) DisableTOTP(ctx context.Context, userID int64, currentSessionRaw, currentPassword, code string, ttl time.Duration, userAgent, remoteAddr string) (string, error) {
+// SetTOTPEnabled pauses (enable=false) or resumes (enable=true) an already-configured 2FA secret.
+// Paused 2FA preserves totp_secret and recovery codes so it can be toggled back on without re-enrolling.
+// Single-factor verification: requires only a TOTP code (or recovery code when pausing), never password+2FA.
+func (s *Store) SetTOTPEnabled(ctx context.Context, userID int64, enable bool, code string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin toggle totp tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cur, err := loadUserTx(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if !cur.TOTPConfigured {
+		return ErrTOTPNotConfigured
+	}
+	if cur.TOTPEnabled == enable {
+		return nil
+	}
+
+	now := time.Now().UTC()
+	// When resuming, require a live TOTP code (not a recovery code) to prove the authenticator app still matches.
+	if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, code, now, !enable); err != nil {
+		return err
+	}
+
+	val := 0
+	if enable {
+		val = 1
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET totp_enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		val, userID,
+	); err != nil {
+		return fmt.Errorf("toggle totp_enabled: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("clear auth challenges: %w", err)
+	}
+	return tx.Commit()
+}
+
+// RemoveTOTP permanently removes the stored 2FA secret and recovery codes.
+// Single-factor verification: when 2FA is active, verifies only a TOTP/recovery code;
+// when 2FA is paused, verifies only current password.
+func (s *Store) RemoveTOTP(ctx context.Context, userID int64, currentSessionRaw, credential string, ttl time.Duration, userAgent, remoteAddr string) (string, error) {
 	u, err := s.GetUserByID(ctx, userID)
 	if err != nil {
 		return "", err
 	}
-	if !VerifyPassword(currentPassword, u.PasswordHash) {
+	if !u.TOTPConfigured {
+		return "", ErrTOTPNotConfigured
+	}
+	if !u.TOTPEnabled && !VerifyPassword(credential, u.PasswordHash) {
 		return "", ErrInvalidCredentials
 	}
-	if !u.TOTPEnabled {
-		return "", ErrNotFound
-	}
+
 	newSessionRaw, err := newOpaqueToken()
 	if err != nil {
 		return "", err
@@ -631,7 +758,7 @@ func (s *Store) DisableTOTP(ctx context.Context, userID int64, currentSessionRaw
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", fmt.Errorf("begin disable totp tx: %w", err)
+		return "", fmt.Errorf("begin remove totp tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -639,22 +766,26 @@ func (s *Store) DisableTOTP(ctx context.Context, userID int64, currentSessionRaw
 	if err != nil {
 		return "", err
 	}
-	if cur.PasswordHash != u.PasswordHash {
+	if !cur.TOTPConfigured {
+		return "", ErrTOTPNotConfigured
+	}
+	if cur.TOTPEnabled != u.TOTPEnabled || (!cur.TOTPEnabled && cur.PasswordHash != u.PasswordHash) {
 		return "", ErrInvalidCredentials
 	}
-	if !cur.TOTPEnabled {
-		return "", ErrNotFound
-	}
 	now := time.Now().UTC()
-	if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, code, now, true); err != nil {
-		return "", err
+	if cur.TOTPEnabled {
+		if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, credential, now, true); err != nil {
+			return "", err
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET totp_secret = '', totp_enabled = 0, totp_last_step = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		`UPDATE users
+		 SET totp_secret = '', totp_configured = 0, totp_enabled = 0, totp_last_step = 0, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ?`,
 		userID,
 	); err != nil {
-		return "", fmt.Errorf("disable totp: %w", err)
+		return "", fmt.Errorf("remove totp: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, userID); err != nil {
 		return "", fmt.Errorf("delete recovery codes: %w", err)
@@ -662,28 +793,18 @@ func (s *Store) DisableTOTP(ctx context.Context, userID int64, currentSessionRaw
 	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE user_id = ?`, userID); err != nil {
 		return "", fmt.Errorf("delete auth challenges: %w", err)
 	}
-	if err := revokeOthersAndRotateSessionTx(ctx, tx, userID, hashToken(currentSessionRaw), hashToken(newSessionRaw), now.Add(ttl), nil, userAgent, remoteAddr); err != nil {
+	if err := revokeOthersAndRotateSessionTx(ctx, tx, userID, hashToken(currentSessionRaw), hashToken(newSessionRaw), now, now.Add(ttl), userAgent, remoteAddr); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
-		return "", fmt.Errorf("commit disable totp: %w", err)
+		return "", fmt.Errorf("commit remove totp: %w", err)
 	}
 	return newSessionRaw, nil
 }
 
-// RegenerateRecoveryCodes requires current password AND a live TOTP code (or single-use recovery code),
-// replaces all recovery codes, revokes other sessions, clears elevated_until, and rotates the current session.
-func (s *Store) RegenerateRecoveryCodes(ctx context.Context, userID int64, currentSessionRaw, currentPassword, code string, ttl time.Duration, userAgent, remoteAddr string) (string, []string, error) {
-	u, err := s.GetUserByID(ctx, userID)
-	if err != nil {
-		return "", nil, err
-	}
-	if !VerifyPassword(currentPassword, u.PasswordHash) {
-		return "", nil, ErrInvalidCredentials
-	}
-	if !u.TOTPEnabled {
-		return "", nil, ErrTOTPRequired
-	}
+// RegenerateRecoveryCodes verifies only a live TOTP or recovery code (single-factor),
+// replaces all 8 recovery codes, revokes other sessions, and rotates the current session.
+func (s *Store) RegenerateRecoveryCodes(ctx context.Context, userID int64, currentSessionRaw, code string, ttl time.Duration, userAgent, remoteAddr string) (string, []string, error) {
 	plainCodes, codeHashes, err := GenerateRecoveryCodes(recoveryCodeCount)
 	if err != nil {
 		return "", nil, err
@@ -703,11 +824,8 @@ func (s *Store) RegenerateRecoveryCodes(ctx context.Context, userID int64, curre
 	if err != nil {
 		return "", nil, err
 	}
-	if cur.PasswordHash != u.PasswordHash {
-		return "", nil, ErrInvalidCredentials
-	}
-	if !cur.TOTPEnabled {
-		return "", nil, ErrTOTPRequired
+	if !cur.TOTPConfigured {
+		return "", nil, ErrTOTPNotConfigured
 	}
 	now := time.Now().UTC()
 	if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, code, now, true); err != nil {
@@ -720,13 +838,183 @@ func (s *Store) RegenerateRecoveryCodes(ctx context.Context, userID int64, curre
 	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE user_id = ?`, userID); err != nil {
 		return "", nil, fmt.Errorf("clear auth challenges: %w", err)
 	}
-	if err := revokeOthersAndRotateSessionTx(ctx, tx, userID, hashToken(currentSessionRaw), hashToken(newSessionRaw), now.Add(ttl), nil, userAgent, remoteAddr); err != nil {
+	if err := revokeOthersAndRotateSessionTx(ctx, tx, userID, hashToken(currentSessionRaw), hashToken(newSessionRaw), now, now.Add(ttl), userAgent, remoteAddr); err != nil {
 		return "", nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return "", nil, fmt.Errorf("commit regenerate recovery codes: %w", err)
 	}
 	return newSessionRaw, plainCodes, nil
+}
+
+// VerifyUserTOTPOnly atomically checks a single TOTP (or optional recovery) code for gated actions.
+func (s *Store) VerifyUserTOTPOnly(ctx context.Context, userID int64, code string, allowRecovery bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin verify totp tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cur, err := loadUserTx(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if !cur.TOTPConfigured || !cur.TOTPEnabled {
+		return ErrTOTPNotConfigured
+	}
+	if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, code, time.Now().UTC(), allowRecovery); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ValidIdleLockMinutes reports whether mins is a supported idle-lock duration (0 = Never).
+func ValidIdleLockMinutes(mins int) bool {
+	switch mins {
+	case 0, 5, 15, 30, 60:
+		return true
+	default:
+		return false
+	}
+}
+
+// UpdateAuthPolicies saves the user's granular 2FA scope toggles and idle-lock timeout.
+// When 2FA for sensitive actions is active and any protection is relaxed, a single TOTP/recovery code is required.
+func (s *Store) UpdateAuthPolicies(ctx context.Context, userID int64, p AuthPolicyUpdate, totpCode string) error {
+	if !ValidIdleLockMinutes(p.IdleLockMinutes) {
+		return errors.New("invalid idle lock timeout")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin update auth policies tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cur, err := loadUserTx(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+
+	relaxing := (cur.TOTPOnLogin && !p.TOTPOnLogin) ||
+		(cur.TOTPOnUnlock && !p.TOTPOnUnlock) ||
+		(cur.TOTPOnFleet && !p.TOTPOnFleet) ||
+		(cur.TOTPOnSensitive && !p.TOTPOnSensitive) ||
+		(cur.IdleLockMinutes > 0 && (p.IdleLockMinutes == 0 || p.IdleLockMinutes > cur.IdleLockMinutes))
+
+	if cur.Effective2FAOnSensitive() && relaxing {
+		if strings.TrimSpace(totpCode) == "" {
+			return ErrTOTPRequired
+		}
+		if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, totpCode, time.Now().UTC(), true); err != nil {
+			return err
+		}
+	}
+
+	boolInt := func(b bool) int {
+		if b {
+			return 1
+		}
+		return 0
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users
+		 SET totp_on_login = ?, totp_on_unlock = ?, totp_on_fleet = ?, totp_on_sensitive = ?,
+		     idle_lock_minutes = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ?`,
+		boolInt(p.TOTPOnLogin), boolInt(p.TOTPOnUnlock), boolInt(p.TOTPOnFleet), boolInt(p.TOTPOnSensitive),
+		p.IdleLockMinutes, userID,
+	); err != nil {
+		return fmt.Errorf("update auth policies: %w", err)
+	}
+	return tx.Commit()
+}
+
+// SetUserPIN configures or updates the user's 4-8 digit quick-unlock PIN.
+// Single-factor verification: uses TOTP code if 2FA for sensitive actions is active, otherwise current password.
+func (s *Store) SetUserPIN(ctx context.Context, userID int64, pin, credential string) error {
+	if err := ValidatePINFormat(pin); err != nil {
+		return err
+	}
+	u, err := s.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	useTOTP := u.Effective2FAOnSensitive()
+	if !useTOTP && !VerifyPassword(credential, u.PasswordHash) {
+		return ErrInvalidCredentials
+	}
+	pinHash, err := HashPIN(pin)
+	if err != nil {
+		return err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin set pin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cur, err := loadUserTx(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if cur.Effective2FAOnSensitive() != useTOTP || (!useTOTP && cur.PasswordHash != u.PasswordHash) {
+		return ErrInvalidCredentials
+	}
+	if useTOTP {
+		if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, credential, time.Now().UTC(), true); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET pin_hash = ?, pin_len = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		pinHash, len(pin), userID,
+	); err != nil {
+		return fmt.Errorf("update user pin: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET pin_failed_attempts = 0 WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("reset pin attempts: %w", err)
+	}
+	return tx.Commit()
+}
+
+// RemoveUserPIN removes the user's quick-unlock PIN.
+// Single-factor verification: uses TOTP code if 2FA for sensitive actions is active, otherwise current password.
+func (s *Store) RemoveUserPIN(ctx context.Context, userID int64, credential string) error {
+	u, err := s.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	useTOTP := u.Effective2FAOnSensitive()
+	if !useTOTP && !VerifyPassword(credential, u.PasswordHash) {
+		return ErrInvalidCredentials
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin remove pin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cur, err := loadUserTx(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if cur.Effective2FAOnSensitive() != useTOTP || (!useTOTP && cur.PasswordHash != u.PasswordHash) {
+		return ErrInvalidCredentials
+	}
+	if useTOTP {
+		if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, credential, time.Now().UTC(), true); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET pin_hash = '', pin_len = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		userID,
+	); err != nil {
+		return fmt.Errorf("clear user pin: %w", err)
+	}
+	return tx.Commit()
 }
 
 // UpdatePassword updates the password hash and revokes all sessions and pending auth challenges atomically.
@@ -802,8 +1090,7 @@ func (s *Store) ChangePassword(ctx context.Context, userID int64, currentPasswor
 }
 
 // ChangePasswordAndRotate atomically verifies currentPassword, updates the password hash,
-// clears pending auth challenges, revokes all other sessions, clears elevated_until,
-// and rotates the current session token.
+// clears pending auth challenges, revokes all other sessions, and rotates the current session token.
 func (s *Store) ChangePasswordAndRotate(ctx context.Context, userID int64, currentSessionRaw, currentPassword, newPassword string, ttl time.Duration, userAgent, remoteAddr string) (string, error) {
 	u, err := s.GetUserByID(ctx, userID)
 	if err != nil {
@@ -844,7 +1131,7 @@ func (s *Store) ChangePasswordAndRotate(ctx context.Context, userID int64, curre
 		return "", fmt.Errorf("clear auth challenges: %w", err)
 	}
 	now := time.Now().UTC()
-	if err := revokeOthersAndRotateSessionTx(ctx, tx, userID, hashToken(currentSessionRaw), hashToken(newSessionRaw), now.Add(ttl), nil, userAgent, remoteAddr); err != nil {
+	if err := revokeOthersAndRotateSessionTx(ctx, tx, userID, hashToken(currentSessionRaw), hashToken(newSessionRaw), now, now.Add(ttl), userAgent, remoteAddr); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -853,86 +1140,155 @@ func (s *Store) ChangePasswordAndRotate(ctx context.Context, userID int64, curre
 	return newSessionRaw, nil
 }
 
-// ElevateSession re-authenticates the user (password + live TOTP when TOTP is enabled; password otherwise),
-// rotates the current session token (preserving cascaded auth_challenges and rewriting queued fleet_jobs),
-// and grants a 15-minute elevated-action window.
-func (s *Store) ElevateSession(ctx context.Context, userID int64, currentSessionRaw, password, totpCode string, ttl time.Duration, userAgent, remoteAddr string) (string, time.Time, error) {
-	u, err := s.GetUserByID(ctx, userID)
-	if err != nil {
-		return "", time.Time{}, err
+// TouchSessionActivity refreshes last_activity_at on an active, unlocked session (debounced to 30s).
+func (s *Store) TouchSessionActivity(ctx context.Context, tokenHash string, now time.Time) {
+	if tokenHash == "" {
+		return
 	}
-	if !VerifyPassword(password, u.PasswordHash) {
-		return "", time.Time{}, ErrInvalidCredentials
-	}
-	newSessionRaw, err := newOpaqueToken()
-	if err != nil {
-		return "", time.Time{}, err
-	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("begin elevate tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	cur, err := loadUserTx(ctx, tx, userID)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	if cur.PasswordHash != u.PasswordHash {
-		return "", time.Time{}, ErrInvalidCredentials
-	}
-
-	now := time.Now().UTC()
-	if cur.TOTPEnabled {
-		if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, totpCode, now, false); err != nil {
-			return "", time.Time{}, err
-		}
-	}
-
-	oldSessHash := hashToken(currentSessionRaw)
-	newSessHash := hashToken(newSessionRaw)
-	elevatedUntil := now.Add(elevatedSessionTTL)
-
-	res, err := tx.ExecContext(ctx,
+	cutoff := now.Add(-activityTouchWindow)
+	_, _ = s.db.ExecContext(ctx,
 		`UPDATE sessions
-		 SET token_hash = ?, elevated_until = ?, expires_at = ?, user_agent = ?, remote_addr = ?
-		 WHERE token_hash = ? AND user_id = ? AND expires_at > ?`,
-		newSessHash, elevatedUntil, now.Add(ttl), userAgent, remoteAddr, oldSessHash, userID, now,
+		 SET last_activity_at = ?
+		 WHERE token_hash = ? AND locked_at IS NULL AND expires_at > ?
+		   AND (last_activity_at IS NULL OR last_activity_at < ?)`,
+		now, tokenHash, now, cutoff,
 	)
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("rotate elevated session: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return "", time.Time{}, ErrNotFound
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE fleet_jobs SET session_token_hash = ? WHERE session_token_hash = ? AND status = 'queued'`,
-		newSessHash, oldSessHash,
-	); err != nil {
-		return "", time.Time{}, fmt.Errorf("rewrite queued fleet jobs session: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return "", time.Time{}, fmt.Errorf("commit elevate session: %w", err)
-	}
-	return newSessionRaw, elevatedUntil, nil
 }
 
-// LockSession immediately clears elevated_until on the current session.
-// Returns (true, nil) when the session row was found and updated, or (false, nil) if the token was stale/rotated.
+// LockSession immediately marks the current session locked on the server.
 func (s *Store) LockSession(ctx context.Context, currentSessionRaw string) (bool, error) {
 	if currentSessionRaw == "" {
 		return false, nil
 	}
+	now := time.Now().UTC()
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE sessions SET elevated_until = NULL WHERE token_hash = ? AND expires_at > ?`,
-		hashToken(currentSessionRaw), time.Now().UTC(),
+		`UPDATE sessions SET locked_at = ? WHERE token_hash = ? AND expires_at > ?`,
+		now, hashToken(currentSessionRaw), now,
 	)
 	if err != nil {
 		return false, fmt.Errorf("lock session: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	return n == 1, nil
+}
+
+// UnlockSession verifies a PIN, password, or TOTP/recovery code and unlocks the session atomically.
+// When method=="pin" fails, pin_failed_attempts is incremented and remaining attempts are returned;
+// after MaxPINLockAttempts failures, PIN unlock returns ErrPINLockedOut until unlocked by password or 2FA.
+func (s *Store) UnlockSession(ctx context.Context, currentSessionRaw, method, credential string) (int, error) {
+	if currentSessionRaw == "" {
+		return 0, ErrInvalidCredentials
+	}
+	sess, err := s.GetSession(ctx, currentSessionRaw)
+	if err != nil {
+		return 0, ErrInvalidCredentials
+	}
+	u, err := s.GetUserByID(ctx, sess.UserID)
+	if err != nil {
+		return 0, ErrInvalidCredentials
+	}
+
+	method = strings.ToLower(strings.TrimSpace(method))
+	if u.Effective2FAOnUnlock() && method != "totp" {
+		return 0, ErrTOTPRequired
+	}
+
+	var pinMatched, passMatched bool
+	switch method {
+	case "pin":
+		if !u.HasPIN() {
+			return 0, ErrInvalidCredentials
+		}
+		if sess.PINLockedOut() {
+			return 0, ErrPINLockedOut
+		}
+		pinMatched = VerifyPassword(strings.TrimSpace(credential), u.PINHash)
+	case "password":
+		passMatched = VerifyPassword(credential, u.PasswordHash)
+		if !passMatched {
+			return 0, ErrInvalidCredentials
+		}
+	case "totp":
+		if !u.TOTPConfigured {
+			return 0, ErrTOTPNotConfigured
+		}
+	default:
+		return 0, ErrInvalidCredentials
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin unlock tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	sessHash := hashToken(currentSessionRaw)
+	var failedAttempts int
+	err = tx.QueryRowContext(ctx,
+		`SELECT pin_failed_attempts FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > ?`,
+		sessHash, u.ID, now,
+	).Scan(&failedAttempts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrInvalidCredentials
+	}
+	if err != nil {
+		return 0, fmt.Errorf("load session for unlock: %w", err)
+	}
+
+	cur, err := loadUserTx(ctx, tx, u.ID)
+	if err != nil {
+		return 0, err
+	}
+	if cur.Effective2FAOnUnlock() && method != "totp" {
+		return 0, ErrTOTPRequired
+	}
+
+	switch method {
+	case "pin":
+		if failedAttempts >= MaxPINLockAttempts {
+			return 0, ErrPINLockedOut
+		}
+		if !pinMatched || cur.PINHash != u.PINHash {
+			nextAttempts := failedAttempts + 1
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE sessions SET pin_failed_attempts = ?, locked_at = COALESCE(locked_at, ?) WHERE token_hash = ?`,
+				nextAttempts, now, sessHash,
+			); err != nil {
+				return 0, fmt.Errorf("increment pin attempts: %w", err)
+			}
+			if err := tx.Commit(); err != nil {
+				return 0, fmt.Errorf("commit pin attempt: %w", err)
+			}
+			rem := MaxPINLockAttempts - nextAttempts
+			if rem <= 0 {
+				return 0, ErrPINLockedOut
+			}
+			return rem, ErrInvalidCredentials
+		}
+	case "password":
+		if cur.PasswordHash != u.PasswordHash {
+			return 0, ErrInvalidCredentials
+		}
+	case "totp":
+		if !cur.TOTPConfigured {
+			return 0, ErrTOTPNotConfigured
+		}
+		if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, credential, now, true); err != nil {
+			return 0, err
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE sessions SET locked_at = NULL, last_activity_at = ?, pin_failed_attempts = 0 WHERE token_hash = ?`,
+		now, sessHash,
+	); err != nil {
+		return 0, fmt.Errorf("unlock session: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit unlock session: %w", err)
+	}
+	return MaxPINLockAttempts, nil
 }
 
 // ListUserSessions returns all unexpired sessions for userID, marking the current session.
@@ -943,7 +1299,7 @@ func (s *Store) ListUserSessions(ctx context.Context, userID int64, currentSessi
 		curHash = hashToken(currentSessionRaw)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT s.token_hash, s.user_id, u.username, u.totp_enabled, s.elevated_until, s.expires_at, s.created_at, s.user_agent, s.remote_addr
+		`SELECT `+selectSessionCols+`
 		 FROM sessions s
 		 JOIN users u ON u.id = s.user_id
 		 WHERE s.user_id = ? AND s.expires_at > ?
@@ -957,16 +1313,9 @@ func (s *Store) ListUserSessions(ctx context.Context, userID int64, currentSessi
 
 	var out []Session
 	for rows.Next() {
-		var sess Session
-		var totpEnabled int
-		var elev sql.NullTime
-		if err := rows.Scan(&sess.TokenHash, &sess.UserID, &sess.Username, &totpEnabled, &elev, &sess.ExpiresAt, &sess.CreatedAt, &sess.UserAgent, &sess.RemoteAddr); err != nil {
+		sess, err := scanSession(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan user session: %w", err)
-		}
-		sess.TOTPEnabled = totpEnabled != 0
-		if elev.Valid {
-			t := elev.Time.UTC()
-			sess.ElevatedUntil = &t
 		}
 		sess.IsCurrent = curHash != "" && sess.TokenHash == curHash
 		out = append(out, sess)
@@ -1009,7 +1358,7 @@ func (s *Store) CountUnusedRecoveryCodes(ctx context.Context, userID int64) (int
 	return n, nil
 }
 
-// ResetUser2FA disables TOTP 2FA and revokes all recovery codes, challenges, and sessions for username.
+// ResetUser2FA disables TOTP 2FA and revokes all recovery codes, PIN, challenges, and sessions for username.
 // Intended for local CLI lockout recovery (-reset-2fa <username>).
 func (s *Store) ResetUser2FA(ctx context.Context, username string) error {
 	username = strings.TrimSpace(username)
@@ -1032,7 +1381,10 @@ func (s *Store) ResetUser2FA(ctx context.Context, username string) error {
 	}
 
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET totp_secret = '', totp_enabled = 0, totp_last_step = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		`UPDATE users
+		 SET totp_secret = '', totp_configured = 0, totp_enabled = 0, totp_last_step = 0,
+		     pin_hash = '', pin_len = 0, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ?`,
 		userID,
 	); err != nil {
 		return fmt.Errorf("clear totp: %w", err)
@@ -1048,7 +1400,7 @@ func (s *Store) ResetUser2FA(ctx context.Context, username string) error {
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO audit_log (actor, action, target_type, target_name, detail, status)
-		 VALUES ('cli', 'reset_2fa', 'user', ?, '2FA disabled and all sessions revoked via -reset-2fa', 'ok')`,
+		 VALUES ('cli', 'reset_2fa', 'user', ?, '2FA/PIN reset and all sessions revoked via -reset-2fa', 'ok')`,
 		username,
 	); err != nil {
 		return fmt.Errorf("audit reset 2fa: %w", err)
@@ -1081,8 +1433,9 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, ttl time.Durati
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now)
 
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, remote_addr) VALUES (?, ?, ?, ?, ?)`,
-		hashToken(raw), userID, expires, userAgent, remoteAddr,
+		`INSERT INTO sessions (token_hash, user_id, expires_at, last_activity_at, user_agent, remote_addr)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		hashToken(raw), userID, expires, now, userAgent, remoteAddr,
 	); err != nil {
 		return "", fmt.Errorf("insert session: %w", err)
 	}
@@ -1102,26 +1455,18 @@ func (s *Store) GetSessionByHash(ctx context.Context, tokenHash string) (Session
 	if tokenHash == "" {
 		return Session{}, ErrNotFound
 	}
-	var sess Session
-	var totpEnabled int
-	var elev sql.NullTime
-	err := s.db.QueryRowContext(ctx,
-		`SELECT s.token_hash, s.user_id, u.username, u.totp_enabled, s.elevated_until, s.expires_at, s.created_at, s.user_agent, s.remote_addr
+	sess, err := scanSession(s.db.QueryRowContext(ctx,
+		`SELECT `+selectSessionCols+`
 		 FROM sessions s
 		 JOIN users u ON u.id = s.user_id
 		 WHERE s.token_hash = ? AND s.expires_at > ?`,
 		tokenHash, time.Now().UTC(),
-	).Scan(&sess.TokenHash, &sess.UserID, &sess.Username, &totpEnabled, &elev, &sess.ExpiresAt, &sess.CreatedAt, &sess.UserAgent, &sess.RemoteAddr)
+	))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound
 	}
 	if err != nil {
 		return Session{}, fmt.Errorf("query session: %w", err)
-	}
-	sess.TOTPEnabled = totpEnabled != 0
-	if elev.Valid {
-		t := elev.Time.UTC()
-		sess.ElevatedUntil = &t
 	}
 	return sess, nil
 }
@@ -1157,20 +1502,13 @@ func (s *Store) DeleteSession(ctx context.Context, rawToken string) error {
 }
 
 func loadUserTx(ctx context.Context, tx *sql.Tx, userID int64) (User, error) {
-	var u User
-	var totpEnabled int
-	err := tx.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, totp_secret, totp_enabled, totp_last_step, created_at, updated_at
-		 FROM users WHERE id = ?`,
-		userID,
-	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.TOTPSecret, &totpEnabled, &u.TOTPLastStep, &u.CreatedAt, &u.UpdatedAt)
+	u, err := scanUser(tx.QueryRowContext(ctx, `SELECT `+selectUserCols+` FROM users WHERE id = ?`, userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
 	if err != nil {
 		return User{}, fmt.Errorf("load user tx: %w", err)
 	}
-	u.TOTPEnabled = totpEnabled != 0
 	return u, nil
 }
 
@@ -1215,22 +1553,18 @@ func replaceRecoveryCodesTx(ctx context.Context, tx *sql.Tx, userID int64, hashe
 	return nil
 }
 
-func revokeOthersAndRotateSessionTx(ctx context.Context, tx *sql.Tx, userID int64, oldSessHash, newSessHash string, expiresAt time.Time, elevatedUntil *time.Time, userAgent, remoteAddr string) error {
+func revokeOthersAndRotateSessionTx(ctx context.Context, tx *sql.Tx, userID int64, oldSessHash, newSessHash string, now, expiresAt time.Time, userAgent, remoteAddr string) error {
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`,
 		userID, oldSessHash,
 	); err != nil {
 		return fmt.Errorf("revoke other sessions: %w", err)
 	}
-	var elev any
-	if elevatedUntil != nil {
-		elev = *elevatedUntil
-	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE sessions
-		 SET token_hash = ?, elevated_until = ?, expires_at = ?, user_agent = ?, remote_addr = ?
+		 SET token_hash = ?, expires_at = ?, last_activity_at = ?, locked_at = NULL, pin_failed_attempts = 0, user_agent = ?, remote_addr = ?
 		 WHERE token_hash = ? AND user_id = ?`,
-		newSessHash, elev, expiresAt, userAgent, remoteAddr, oldSessHash, userID,
+		newSessHash, expiresAt, now, userAgent, remoteAddr, oldSessHash, userID,
 	)
 	if err != nil {
 		return fmt.Errorf("rotate current session: %w", err)

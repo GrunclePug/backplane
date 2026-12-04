@@ -119,7 +119,7 @@ func TestAuth2FAEnrollmentLoginElevationAndRotation(t *testing.T) {
 		t.Fatalf("expected other sessB revoked, got %v", err)
 	}
 	loadedA2, err := st.GetSession(ctx, sessA2)
-	if err != nil || !loadedA2.TOTPEnabled || loadedA2.IsElevated(time.Now().UTC()) {
+	if err != nil || !loadedA2.TOTPConfigured || !loadedA2.TOTPEnabled || loadedA2.IsLocked(time.Now().UTC()) {
 		t.Fatalf("unexpected sessA2: %+v err=%v", loadedA2, err)
 	}
 
@@ -148,67 +148,183 @@ func TestAuth2FAEnrollmentLoginElevationAndRotation(t *testing.T) {
 		t.Fatalf("expected consumed recovery code to fail, got %v", err)
 	}
 
-	// Elevate session with next TOTP step (+1 within skew window) and verify queued fleet_jobs session_token_hash rewrite!
-	host, err := st.CreateManagedHost(ctx, ManagedHost{
-		Name: "host-a", Address: "192.0.2.10", SSHPort: 22, SSHUser: "arcus", Enabled: true, AllowRemoteApply: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateManagedHost: %v", err)
-	}
-	queuedJob, err := st.CreateFleetJob(ctx, FleetJob{
-		HostID:           host.ID,
-		Kind:             "apply",
-		Actor:            "admin",
-		SessionTokenHash: loadedA2.TokenHash,
-		Status:           "queued",
-	})
-	if err != nil {
-		t.Fatalf("CreateFleetJob: %v", err)
+	// Set a 4-digit quick-unlock PIN using single-factor 2FA code (no password needed!).
+	stepNow := time.Now().UTC().Unix() / 30
+	pinCode, _ := TOTPCodeForStep(secret, stepNow+1)
+	if err := st.SetUserPIN(ctx, u.ID, "4242", pinCode); err != nil {
+		t.Fatalf("SetUserPIN: %v", err)
 	}
 
-	nextCode, _ := TOTPCodeForStep(secret, time.Now().UTC().Unix()/30+1)
-	sessA3, elevUntil, err := st.ElevateSession(ctx, u.ID, sessA2, "initial-pass-123", nextCode, time.Hour, "browser-A", "127.0.0.1")
-	if err != nil {
-		t.Fatalf("ElevateSession: %v", err)
-	}
-	if !elevUntil.After(time.Now().UTC().Add(14 * time.Minute)) {
-		t.Fatalf("expected ~15m elevation window, got %v", elevUntil)
-	}
-	loadedA3, err := st.GetSession(ctx, sessA3)
-	if err != nil || !loadedA3.IsElevated(time.Now().UTC()) {
-		t.Fatalf("expected rotated elevated session, got %+v err=%v", loadedA3, err)
-	}
-	reloadedJob, err := st.GetFleetJob(ctx, queuedJob.ID)
-	if err != nil {
-		t.Fatalf("GetFleetJob: %v", err)
-	}
-	if reloadedJob.SessionTokenHash != loadedA3.TokenHash {
-		t.Fatalf("expected queued job session_token_hash to be rewritten to %s, got %s", loadedA3.TokenHash, reloadedJob.SessionTokenHash)
-	}
-
-	// Lock clears elevation and reports affected row.
-	if lockedOK, err := st.LockSession(ctx, sessA3); err != nil || !lockedOK {
+	// Lock session and test 5-attempt PIN lockout falling back to password unlock!
+	if lockedOK, err := st.LockSession(ctx, sessA2); err != nil || !lockedOK {
 		t.Fatalf("LockSession: ok=%v err=%v", lockedOK, err)
 	}
-	locked, _ := st.GetSession(ctx, sessA3)
-	if locked.IsElevated(time.Now().UTC()) {
-		t.Fatal("expected LockSession to clear elevated_until")
+	locked, _ := st.GetSession(ctx, sessA2)
+	if !locked.IsLocked(time.Now().UTC()) || !locked.HasPIN || locked.PINLen != 4 {
+		t.Fatalf("expected locked session with 4-digit PIN, got %+v", locked)
 	}
-	// Stale/rotated session token returns ok=false instead of silently succeeding.
-	if lockedOK, err := st.LockSession(ctx, sessA2); err != nil || lockedOK {
+	for i := range MaxPINLockAttempts - 1 {
+		rem, err := st.UnlockSession(ctx, sessA2, "pin", "0000")
+		if !errors.Is(err, ErrInvalidCredentials) || rem != MaxPINLockAttempts-(i+1) {
+			t.Fatalf("bad pin attempt %d: rem=%d err=%v", i+1, rem, err)
+		}
+	}
+	// 5th bad PIN triggers ErrPINLockedOut, blocking even the correct PIN until password/2FA unlock.
+	if _, err := st.UnlockSession(ctx, sessA2, "pin", "0000"); !errors.Is(err, ErrPINLockedOut) {
+		t.Fatalf("expected ErrPINLockedOut on 5th bad PIN, got %v", err)
+	}
+	if _, err := st.UnlockSession(ctx, sessA2, "pin", "4242"); !errors.Is(err, ErrPINLockedOut) {
+		t.Fatalf("expected correct PIN rejected while PIN locked out, got %v", err)
+	}
+	// Unlocking with password succeeds and resets PIN lockout!
+	if _, err := st.UnlockSession(ctx, sessA2, "password", "initial-pass-123"); err != nil {
+		t.Fatalf("password unlock after PIN lockout: %v", err)
+	}
+	unlocked, _ := st.GetSession(ctx, sessA2)
+	if unlocked.IsLocked(time.Now().UTC()) || unlocked.PINLockedOut() {
+		t.Fatalf("expected unlocked session with reset PIN attempts, got %+v", unlocked)
+	}
+
+	// Lock again and unlock cleanly via 4-digit PIN.
+	_, _ = st.LockSession(ctx, sessA2)
+	if _, err := st.UnlockSession(ctx, sessA2, "pin", "4242"); err != nil {
+		t.Fatalf("valid PIN unlock failed: %v", err)
+	}
+
+	// Toggle 2FA OFF (pause) using single recovery code: keeps setup & recovery codes, skips login 2FA!
+	if err := st.SetTOTPEnabled(ctx, u.ID, false, recoveryCodes[1]); err != nil {
+		t.Fatalf("SetTOTPEnabled(false): %v", err)
+	}
+	uPaused, _ := st.GetUserByID(ctx, u.ID)
+	if !uPaused.TOTPConfigured || uPaused.TOTPEnabled || uPaused.TOTPSecret == "" {
+		t.Fatalf("expected paused 2FA to keep configured secret, got %+v", uPaused)
+	}
+	loginPaused, err := st.BeginLogin(ctx, "admin", "initial-pass-123", time.Hour, "browser-E", "127.0.0.1")
+	if err != nil || loginPaused.Requires2FA || loginPaused.SessionToken == "" {
+		t.Fatalf("expected paused 2FA to allow password-only login, got %+v err=%v", loginPaused, err)
+	}
+
+	// Stale/unknown session LockSession returns (false, nil).
+	if lockedOK, err := st.LockSession(ctx, sessA); err != nil || lockedOK {
 		t.Fatalf("expected stale LockSession to return (false, nil), got (%v, %v)", lockedOK, err)
 	}
 
-	// CLI -reset-2fa disables TOTP and revokes all sessions.
+	// CLI -reset-2fa disables TOTP, clears PIN, and revokes all sessions.
 	if err := st.ResetUser2FA(ctx, "admin"); err != nil {
 		t.Fatalf("ResetUser2FA: %v", err)
 	}
 	uAfter, _ := st.GetUserByID(ctx, u.ID)
-	if uAfter.TOTPEnabled || uAfter.TOTPSecret != "" {
-		t.Fatalf("expected TOTP cleared after ResetUser2FA, got %+v", uAfter)
+	if uAfter.TOTPConfigured || uAfter.TOTPEnabled || uAfter.TOTPSecret != "" || uAfter.HasPIN() {
+		t.Fatalf("expected TOTP and PIN cleared after ResetUser2FA, got %+v", uAfter)
 	}
-	if _, err := st.GetSession(ctx, sessA3); !errors.Is(err, ErrNotFound) {
+	if _, err := st.GetSession(ctx, sessA2); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected all sessions revoked after ResetUser2FA, got %v", err)
+	}
+}
+
+func TestAuthPoliciesResumeAndRemoveTOTP(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	u, err := st.CreateInitialUser(ctx, "admin", "initial-pass-123")
+	if err != nil {
+		t.Fatalf("CreateInitialUser: %v", err)
+	}
+	sess, err := st.CreateSession(ctx, u.ID, time.Hour, "ua", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Enroll 2FA using step-1 so step+0 and step+1 remain unused for later checks.
+	secret, err := st.StartTOTPEnrollment(ctx, u.ID, "initial-pass-123", sess, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("StartTOTPEnrollment: %v", err)
+	}
+	stepNow := time.Now().UTC().Unix() / 30
+	enrollCode, _ := TOTPCodeForStep(secret, stepNow-1)
+	sess2, recoveryCodes, err := st.ConfirmTOTPEnrollment(ctx, u.ID, sess, enrollCode, time.Hour, "ua", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("ConfirmTOTPEnrollment: %v", err)
+	}
+
+	// Set a 4-digit PIN using a recovery code (single-factor).
+	if err := st.SetUserPIN(ctx, u.ID, "1357", recoveryCodes[0]); err != nil {
+		t.Fatalf("SetUserPIN: %v", err)
+	}
+
+	// Tightening policies (enabling TOTPOnUnlock & TOTPOnFleet, shortening idle timeout) needs no code.
+	if err := st.UpdateAuthPolicies(ctx, u.ID, AuthPolicyUpdate{
+		TOTPOnLogin:     true,
+		TOTPOnUnlock:    true,
+		TOTPOnFleet:     true,
+		TOTPOnSensitive: true,
+		IdleLockMinutes: 5,
+	}, ""); err != nil {
+		t.Fatalf("tighten UpdateAuthPolicies: %v", err)
+	}
+
+	// While TOTPOnUnlock is active, PIN and password unlock must be rejected, and 2FA code succeeds.
+	if _, err := st.LockSession(ctx, sess2); err != nil {
+		t.Fatalf("LockSession: %v", err)
+	}
+	if _, err := st.UnlockSession(ctx, sess2, "pin", "1357"); !errors.Is(err, ErrTOTPRequired) {
+		t.Fatalf("expected ErrTOTPRequired for PIN when totp_on_unlock=true, got %v", err)
+	}
+	if _, err := st.UnlockSession(ctx, sess2, "password", "initial-pass-123"); !errors.Is(err, ErrTOTPRequired) {
+		t.Fatalf("expected ErrTOTPRequired for password when totp_on_unlock=true, got %v", err)
+	}
+	if _, err := st.UnlockSession(ctx, sess2, "totp", recoveryCodes[1]); err != nil {
+		t.Fatalf("totp unlock failed: %v", err)
+	}
+
+	// Relaxing any policy while TOTPOnSensitive=true must fail without a code, then succeed with one.
+	relaxed := AuthPolicyUpdate{
+		TOTPOnLogin:     true,
+		TOTPOnUnlock:    false,
+		TOTPOnFleet:     false,
+		TOTPOnSensitive: true,
+		IdleLockMinutes: 15,
+	}
+	if err := st.UpdateAuthPolicies(ctx, u.ID, relaxed, ""); !errors.Is(err, ErrTOTPRequired) {
+		t.Fatalf("expected ErrTOTPRequired when relaxing policies without code, got %v", err)
+	}
+	if err := st.UpdateAuthPolicies(ctx, u.ID, relaxed, recoveryCodes[2]); err != nil {
+		t.Fatalf("relax UpdateAuthPolicies with code: %v", err)
+	}
+
+	// Pause 2FA (recovery code allowed when pausing), then resume with a live TOTP code (recovery code rejected on resume).
+	if err := st.SetTOTPEnabled(ctx, u.ID, false, recoveryCodes[3]); err != nil {
+		t.Fatalf("pause 2FA: %v", err)
+	}
+	if err := st.SetTOTPEnabled(ctx, u.ID, true, recoveryCodes[4]); !errors.Is(err, ErrTOTPInvalid) {
+		t.Fatalf("expected recovery code rejected when resuming 2FA, got %v", err)
+	}
+	resumeCode, _ := TOTPCodeForStep(secret, stepNow)
+	if err := st.SetTOTPEnabled(ctx, u.ID, true, resumeCode); err != nil {
+		t.Fatalf("resume 2FA with live code: %v", err)
+	}
+	uResumed, _ := st.GetUserByID(ctx, u.ID)
+	if !uResumed.TOTPConfigured || !uResumed.TOTPEnabled || uResumed.TOTPSecret != secret {
+		t.Fatalf("expected resumed 2FA with original secret preserved, got %+v", uResumed)
+	}
+
+	// Pause again and permanently remove 2FA using only current password (single-factor while paused).
+	if err := st.SetTOTPEnabled(ctx, u.ID, false, recoveryCodes[4]); err != nil {
+		t.Fatalf("second pause 2FA: %v", err)
+	}
+	if _, err := st.RemoveTOTP(ctx, u.ID, sess2, "wrong-pass", time.Hour, "ua", "127.0.0.1"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials removing paused 2FA with wrong password, got %v", err)
+	}
+	sess3, err := st.RemoveTOTP(ctx, u.ID, sess2, "initial-pass-123", time.Hour, "ua", "127.0.0.1")
+	if err != nil || sess3 == "" {
+		t.Fatalf("RemoveTOTP while paused failed: sess=%q err=%v", sess3, err)
+	}
+	uRemoved, _ := st.GetUserByID(ctx, u.ID)
+	if uRemoved.TOTPConfigured || uRemoved.TOTPEnabled || uRemoved.TOTPSecret != "" {
+		t.Fatalf("expected 2FA cleared after RemoveTOTP, got %+v", uRemoved)
+	}
+	if n, _ := st.CountUnusedRecoveryCodes(ctx, u.ID); n != 0 {
+		t.Fatalf("expected 0 recovery codes after RemoveTOTP, got %d", n)
 	}
 }
 
@@ -327,23 +443,8 @@ func TestFleetDeviceDeleteTriggersAndPreviewConsumption(t *testing.T) {
 
 	// Preview consumption stored on preview.consumed_at survives pruning of apply rows!
 	u, _ := st.CreateInitialUser(ctx, "admin", "password-123")
-	secret, _ := GenerateTOTPSecret()
 	sessRaw, _ := st.CreateSession(ctx, u.ID, time.Hour, "ua", "127.0.0.1")
-	_, _ = st.StartTOTPEnrollment(ctx, u.ID, "password-123", sessRaw, "127.0.0.1", "ua")
-	c1, _ := TOTPCodeForStep(secret, time.Now().UTC().Unix()/30)
-	_ = c1
-	pending, _ := st.GetPendingTOTPEnrollment(ctx, u.ID, sessRaw)
-	cEnroll, _ := TOTPCode(pending, time.Now().UTC())
-	sessRaw2, _, err := st.ConfirmTOTPEnrollment(ctx, u.ID, sessRaw, cEnroll, time.Hour, "ua", "127.0.0.1")
-	if err != nil {
-		t.Fatalf("ConfirmTOTPEnrollment: %v", err)
-	}
-	cElev, _ := TOTPCodeForStep(pending, time.Now().UTC().Unix()/30+1)
-	sessRaw3, _, err := st.ElevateSession(ctx, u.ID, sessRaw2, "password-123", cElev, time.Hour, "ua", "127.0.0.1")
-	if err != nil {
-		t.Fatalf("ElevateSession: %v", err)
-	}
-	sess3, _ := st.GetSession(ctx, sessRaw3)
+	sess3, _ := st.GetSession(ctx, sessRaw)
 
 	h1Cur, _ := st.GetManagedHost(ctx, h1.ID)
 	h1Cur.AllowRemoteApply = true

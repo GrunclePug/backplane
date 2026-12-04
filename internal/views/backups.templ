@@ -35,41 +35,35 @@ templ BackupsPage(meta PageMeta, data BackupsViewData) {
 				>Download SQLite (.db)</a>
 			</div>
 		</div>
-		if !meta.IsElevated() {
-			<div class="mb-6 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-3">
-				<span>Elevated mode is locked. Unlock a 15-minute elevated session before downloading raw SQLite backups, managing snapshots, or importing configuration.</span>
-				<a href="/account?next=/backups#elevate" class="rounded bg-amber-500/20 border border-amber-400/50 px-3 py-1 font-medium text-amber-100 hover:bg-amber-500/30">Unlock elevated mode</a>
-			</div>
-		}
 		<!-- Current Configuration Inventory Summary -->
 		<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 mb-6">
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
 				<div class="text-[11px] text-mute">Sites / Racks</div>
-				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Sites, data.Counts.Racks) }</div>
+				<div class="font-mono text-[15px] font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Sites, data.Counts.Racks) }</div>
 			</div>
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
 				<div class="text-[11px] text-mute">Devices / Cables</div>
-				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Devices, data.Counts.Cables) }</div>
+				<div class="font-mono text-[15px] font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Devices, data.Counts.Cables) }</div>
 			</div>
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
 				<div class="text-[11px] text-mute">Fleet Hosts</div>
-				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ strconv.Itoa(data.Counts.ManagedHosts) }</div>
+				<div class="font-mono text-[15px] font-semibold text-ink tabular mt-0.5">{ strconv.Itoa(data.Counts.ManagedHosts) }</div>
 			</div>
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
 				<div class="text-[11px] text-mute">Networks / IPs</div>
-				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Networks, data.Counts.Allocations) }</div>
+				<div class="font-mono text-[15px] font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Networks, data.Counts.Allocations) }</div>
 			</div>
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
 				<div class="text-[11px] text-mute">Monitors</div>
-				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ strconv.Itoa(data.Counts.Probes) }</div>
+				<div class="font-mono text-[15px] font-semibold text-ink tabular mt-0.5">{ strconv.Itoa(data.Counts.Probes) }</div>
 			</div>
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
 				<div class="text-[11px] text-mute">Dashboards / Widgets</div>
-				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Dashboards, data.Counts.Widgets) }</div>
+				<div class="font-mono text-[15px] font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Dashboards, data.Counts.Widgets) }</div>
 			</div>
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
 				<div class="text-[11px] text-mute">Custom Templates</div>
-				<div class="font-mono text-base font-semibold text-ink tabular mt-0.5">{ strconv.Itoa(data.Counts.Templates) }</div>
+				<div class="font-mono text-[15px] font-semibold text-ink tabular mt-0.5">{ strconv.Itoa(data.Counts.Templates) }</div>
 			</div>
 		</div>
 		<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">

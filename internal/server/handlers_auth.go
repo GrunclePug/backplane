@@ -1,10 +1,12 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,7 +73,11 @@ func (s *Server) handleLoginForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
-		if _, err := s.store.GetSession(r.Context(), c.Value); err == nil {
+		if sess, err := s.store.GetSession(r.Context(), c.Value); err == nil {
+			if sess.IsLocked(time.Now().UTC()) {
+				http.Redirect(w, r, "/lock", http.StatusSeeOther)
+				return
+			}
 			http.Redirect(w, r, "/racks", http.StatusSeeOther)
 			return
 		}
@@ -207,12 +213,157 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
+func (s *Server) handleLockPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	sess := currentSession(r)
+	nextURL := safeRelativeNext(r.URL.Query().Get("next"))
+	if nextURL == "" || nextURL == "/lock" {
+		nextURL = "/racks"
+	}
+	if !sess.IsLocked(time.Now().UTC()) {
+		http.Redirect(w, r, nextURL, http.StatusSeeOther)
+		return
+	}
+	s.render(w, r, http.StatusOK, views.LockPage(views.LockViewData{
+		Username:        sess.Username,
+		Version:         s.version,
+		NextURL:         nextURL,
+		HasPIN:          sess.HasPIN,
+		PINLen:          sess.PINLen,
+		PINLockedOut:    sess.PINLockedOut(),
+		TOTPConfigured:  sess.TOTPConfigured,
+		Require2FAOnly:  sess.Effective2FAOnUnlock(),
+		DefaultMethod:   sess.DefaultUnlockMethod(),
+		IdleLockMinutes: sess.IdleLockMinutes,
+		ErrMsg:          r.URL.Query().Get("err"),
+	}))
+}
+
+func (s *Server) handleLockSession(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	sess := currentSession(r)
+	rawTok := sessionCookieValue(r)
+	_ = r.ParseForm()
+	locked, err := s.store.LockSession(r.Context(), rawTok)
+	if err != nil {
+		if wantsJSONResponse(r) {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"locked": false, "error": err.Error()})
+			return
+		}
+		redirectWithMsg(w, r, "/racks", "err", "Could not lock session: "+err.Error())
+		return
+	}
+	if locked {
+		s.publishSessionRevoked(sess.UserID)
+		reason := strings.TrimSpace(r.FormValue("reason"))
+		if reason == "" {
+			reason = "manual lock"
+		}
+		s.recordAuditBestEffort(r.Context(), sess.Username, "lock_session", "auth", sess.Username, reason, "ok")
+	}
+	if wantsJSONResponse(r) {
+		writeJSON(w, http.StatusOK, map[string]any{"locked": true})
+		return
+	}
+	nextURL := safeRelativeNext(r.FormValue("next"))
+	dest := "/lock"
+	if nextURL != "" && nextURL != "/lock" {
+		dest = "/lock?next=" + url.QueryEscape(nextURL)
+	}
+	http.Redirect(w, r, dest, http.StatusSeeOther)
+}
+
+func (s *Server) handleUnlockSession(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	sess := currentSession(r)
+	rawTok := sessionCookieValue(r)
+	_ = r.ParseForm()
+	nextURL := safeRelativeNext(r.FormValue("next"))
+	if nextURL == "" || nextURL == "/lock" {
+		nextURL = "/racks"
+	}
+	method := strings.ToLower(strings.TrimSpace(r.FormValue("method")))
+	if method == "" {
+		method = sess.DefaultUnlockMethod()
+	}
+	credential := r.FormValue("credential")
+
+	userKey := fmt.Sprintf("user:%d", sess.UserID)
+	limiter := s.passwordLimiter
+	if method == "totp" {
+		limiter = s.totpLimiter
+	}
+	// PIN has its own strict per-lock 5-attempt lockout in SQLite; password and TOTP use rate limiters.
+	if method != "pin" {
+		if allowed, _ := limiter.Allow(userKey); !allowed {
+			w.Header().Set("Retry-After", "300")
+			msg := "Too many failed unlock attempts. Wait a few minutes and try again."
+			if wantsJSONResponse(r) {
+				writeJSON(w, http.StatusTooManyRequests, map[string]any{"unlocked": false, "error": msg})
+				return
+			}
+			redirectWithMsg(w, r, "/lock?next="+url.QueryEscape(nextURL), "err", msg)
+			return
+		}
+	}
+
+	remPIN, err := s.store.UnlockSession(r.Context(), rawTok, method, credential)
+	if err != nil {
+		s.recordAuditBestEffort(r.Context(), sess.Username, "unlock_session", "auth", sess.Username, method+": "+err.Error(), "denied")
+		var msg string
+		pinLockedOut := false
+		switch {
+		case errors.Is(err, store.ErrPINLockedOut):
+			pinLockedOut = true
+			msg = "Too many failed PIN attempts. Unlock with your password"
+			if sess.TOTPConfigured {
+				msg += " or 2FA code"
+			}
+			msg += "."
+		case errors.Is(err, store.ErrTOTPRequired):
+			msg = "Your security policy requires a 2FA code to unlock."
+		case errors.Is(err, store.ErrTOTPInvalid):
+			msg = "Invalid 2FA or recovery code."
+		case method == "pin":
+			msg = fmt.Sprintf("Incorrect PIN (%d attempt%s remaining).", remPIN, pluralS(remPIN))
+		default:
+			msg = "Incorrect password."
+		}
+		if wantsJSONResponse(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"unlocked":      false,
+				"error":         msg,
+				"pin_locked":    pinLockedOut,
+				"pin_remaining": remPIN,
+			})
+			return
+		}
+		redirectWithMsg(w, r, "/lock?next="+url.QueryEscape(nextURL), "err", msg)
+		return
+	}
+
+	if method == "totp" {
+		s.totpLimiter.Reset(userKey)
+	} else if method == "password" {
+		s.passwordLimiter.Reset(userKey)
+	}
+	s.recordAuditBestEffort(r.Context(), sess.Username, "unlock_session", "auth", sess.Username, "unlocked via "+method, "ok")
+	if wantsJSONResponse(r) {
+		writeJSON(w, http.StatusOK, map[string]any{"unlocked": true})
+		return
+	}
+	http.Redirect(w, r, nextURL, http.StatusSeeOther)
+}
+
+func (s *Server) handleSessionActivity(w http.ResponseWriter, r *http.Request) {
+	sess := currentSession(r)
+	s.store.TouchSessionActivity(r.Context(), sess.TokenHash, time.Now().UTC())
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) buildAccountView(r *http.Request, freshCodes []string) (views.AccountViewData, error) {
 	sess := currentSession(r)
-	rawTok := ""
-	if c, err := r.Cookie(sessionCookieName); err == nil {
-		rawTok = c.Value
-	}
+	rawTok := sessionCookieValue(r)
 	u, err := s.store.GetUserByID(r.Context(), sess.UserID)
 	if err != nil {
 		return views.AccountViewData{}, err
@@ -239,7 +390,15 @@ func (s *Server) buildAccountView(r *http.Request, freshCodes []string) (views.A
 		}
 	}
 	return views.AccountViewData{
+		TOTPConfigured:      u.TOTPConfigured,
 		TOTPEnabled:         u.TOTPEnabled,
+		TOTPOnLogin:         u.TOTPOnLogin,
+		TOTPOnUnlock:        u.TOTPOnUnlock,
+		TOTPOnFleet:         u.TOTPOnFleet,
+		TOTPOnSensitive:     u.TOTPOnSensitive,
+		HasPIN:              u.HasPIN(),
+		PINLen:              u.PINLen,
+		IdleLockMinutes:     u.IdleLockMinutes,
 		UnusedRecoveryCodes: unused,
 		PendingSecret:       pendingSecret,
 		PendingOTPAuthURI:   otpURI,
@@ -300,61 +459,123 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	redirectWithMsg(w, r, "/account", "ok", "Password updated and other sessions signed out")
 }
 
-func (s *Server) handleElevateSession(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSetPIN(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	sess := currentSession(r)
-	rawTok := sessionCookieValue(r)
 	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/account#elevate", "err", "Invalid form submission")
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "Invalid form submission")
+		return
+	}
+	pin := strings.TrimSpace(r.FormValue("pin"))
+	confirm := strings.TrimSpace(r.FormValue("confirm_pin"))
+	if pin != confirm {
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "PIN entries do not match")
 		return
 	}
 	userKey := fmt.Sprintf("user:%d", sess.UserID)
-	if allowed, _ := s.totpLimiter.Allow(userKey); !allowed {
+	limiter := s.passwordLimiter
+	if sess.Effective2FAOnSensitive() {
+		limiter = s.totpLimiter
+	}
+	if allowed, _ := limiter.Allow(userKey); !allowed {
 		w.Header().Set("Retry-After", "300")
-		s.recordAuditBestEffort(r.Context(), sess.Username, "elevate_session", "auth", sess.Username, "rate limited", "denied")
-		redirectWithMsg(w, r, "/account#elevate", "err", "Too many failed verification attempts. Wait a few minutes and try again.")
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "Too many failed verification attempts. Wait a few minutes and try again.")
 		return
 	}
-
-	password := r.FormValue("password")
-	totpCode := r.FormValue("totp_code")
-	nextURL := safeRelativeNext(r.FormValue("next"))
-	if nextURL == "" {
-		nextURL = "/account"
-	}
-
-	newRaw, _, err := s.store.ElevateSession(r.Context(), sess.UserID, rawTok, password, totpCode, s.cfg.SessionTTL, r.UserAgent(), r.RemoteAddr)
-	if err != nil {
-		s.recordAuditBestEffort(r.Context(), sess.Username, "elevate_session", "auth", sess.Username, err.Error(), "denied")
-		redirectWithMsg(w, r, "/account#elevate", "err", "Re-authentication failed: "+err.Error())
+	if err := s.store.SetUserPIN(r.Context(), sess.UserID, pin, r.FormValue("credential")); err != nil {
+		s.recordAuditBestEffort(r.Context(), sess.Username, "set_pin", "user", sess.Username, err.Error(), "denied")
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "Could not save PIN: "+err.Error())
 		return
 	}
-
-	s.totpLimiter.Reset(userKey)
-	s.setSessionCookie(w, newRaw)
-	s.recordAuditBestEffort(r.Context(), sess.Username, "elevate_session", "auth", sess.Username, "15m elevated window granted", "ok")
-	redirectWithMsg(w, r, nextURL, "ok", "Elevated mode unlocked for 15 minutes")
+	limiter.Reset(userKey)
+	s.recordAuditBestEffort(r.Context(), sess.Username, "set_pin", "user", sess.Username, fmt.Sprintf("%d-digit quick-unlock PIN updated", len(pin)), "ok")
+	redirectWithMsg(w, r, "/account#lock-settings", "ok", "Quick-unlock PIN saved")
 }
 
-func (s *Server) handleLockSession(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleRemovePIN(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	sess := currentSession(r)
-	rawTok := sessionCookieValue(r)
-	_ = r.ParseForm()
-	nextURL := safeRelativeNext(r.FormValue("next"))
-	if nextURL == "" {
-		nextURL = "/account"
-	}
-	locked, err := s.store.LockSession(r.Context(), rawTok)
-	if err != nil {
-		redirectWithMsg(w, r, nextURL, "err", "Could not lock elevated mode: "+err.Error())
+	if err := r.ParseForm(); err != nil {
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "Invalid form submission")
 		return
 	}
-	if !locked {
-		redirectWithMsg(w, r, nextURL, "err", "Session changed concurrently; refresh and verify elevated mode is locked")
+	userKey := fmt.Sprintf("user:%d", sess.UserID)
+	limiter := s.passwordLimiter
+	if sess.Effective2FAOnSensitive() {
+		limiter = s.totpLimiter
+	}
+	if allowed, _ := limiter.Allow(userKey); !allowed {
+		w.Header().Set("Retry-After", "300")
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "Too many failed verification attempts. Wait a few minutes and try again.")
 		return
 	}
-	s.recordAuditBestEffort(r.Context(), sess.Username, "lock_session", "auth", sess.Username, "elevated mode locked", "ok")
-	redirectWithMsg(w, r, nextURL, "ok", "Elevated mode locked")
+	if err := s.store.RemoveUserPIN(r.Context(), sess.UserID, r.FormValue("credential")); err != nil {
+		s.recordAuditBestEffort(r.Context(), sess.Username, "remove_pin", "user", sess.Username, err.Error(), "denied")
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "Could not remove PIN: "+err.Error())
+		return
+	}
+	limiter.Reset(userKey)
+	s.recordAuditBestEffort(r.Context(), sess.Username, "remove_pin", "user", sess.Username, "quick-unlock PIN removed", "ok")
+	redirectWithMsg(w, r, "/account#lock-settings", "ok", "Quick-unlock PIN removed")
+}
+
+func (s *Server) handleUpdateAuthPolicies(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	sess := currentSession(r)
+	if err := r.ParseForm(); err != nil {
+		redirectWithMsg(w, r, "/account", "err", "Invalid form submission")
+		return
+	}
+	idleMins := sess.IdleLockMinutes
+	if rawIdle := strings.TrimSpace(r.FormValue("idle_lock_minutes")); rawIdle != "" {
+		v, err := strconv.Atoi(rawIdle)
+		if err != nil {
+			redirectWithMsg(w, r, "/account", "err", "Invalid idle lock duration")
+			return
+		}
+		idleMins = v
+	}
+
+	update := store.AuthPolicyUpdate{
+		TOTPOnLogin:     sess.TOTPOnLogin,
+		TOTPOnUnlock:    sess.TOTPOnUnlock,
+		TOTPOnFleet:     sess.TOTPOnFleet,
+		TOTPOnSensitive: sess.TOTPOnSensitive,
+		IdleLockMinutes: idleMins,
+	}
+	// Only overwrite 2FA scope checkboxes when the 2FA policy form submitted them.
+	if r.FormValue("policy_scope") == "2fa" {
+		update.TOTPOnLogin = r.FormValue("totp_on_login") == "1"
+		update.TOTPOnUnlock = r.FormValue("totp_on_unlock") == "1"
+		update.TOTPOnFleet = r.FormValue("totp_on_fleet") == "1"
+		update.TOTPOnSensitive = r.FormValue("totp_on_sensitive") == "1"
+	}
+
+	code := strings.TrimSpace(r.FormValue("totp_code"))
+	userKey := fmt.Sprintf("user:%d", sess.UserID)
+	if code != "" {
+		if allowed, _ := s.totpLimiter.Allow(userKey); !allowed {
+			w.Header().Set("Retry-After", "300")
+			redirectWithMsg(w, r, "/account", "err", "Too many failed 2FA attempts. Wait a few minutes and try again.")
+			return
+		}
+	}
+
+	if err := s.store.UpdateAuthPolicies(r.Context(), sess.UserID, update, code); err != nil {
+		s.recordAuditBestEffort(r.Context(), sess.Username, "update_auth_policy", "user", sess.Username, err.Error(), "denied")
+		if errors.Is(err, store.ErrTOTPRequired) {
+			redirectWithMsg(w, r, "/account", "err", "Enter your 6-digit 2FA code to relax an active security setting.")
+			return
+		}
+		redirectWithMsg(w, r, "/account", "err", "Could not update security preferences: "+err.Error())
+		return
+	}
+	if code != "" {
+		s.totpLimiter.Reset(userKey)
+	}
+	s.recordAuditBestEffort(r.Context(), sess.Username, "update_auth_policy", "user", sess.Username,
+		fmt.Sprintf("idle=%dm login=%v unlock=%v fleet=%v sensitive=%v", update.IdleLockMinutes, update.TOTPOnLogin, update.TOTPOnUnlock, update.TOTPOnFleet, update.TOTPOnSensitive), "ok")
+	redirectWithMsg(w, r, "/account", "ok", "Security preferences saved")
 }
 
 func (s *Server) handleTOTPStart(w http.ResponseWriter, r *http.Request) {
@@ -378,7 +599,7 @@ func (s *Server) handleTOTPStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.passwordLimiter.Reset(userKey)
-	redirectWithMsg(w, r, "/account#totp", "ok", "Add the secret to your authenticator app and enter a 6-digit code to confirm")
+	redirectWithMsg(w, r, "/account#totp", "ok", "Scan the QR code in your authenticator app and enter a 6-digit code to finish")
 }
 
 func (s *Server) handleTOTPCancel(w http.ResponseWriter, r *http.Request) {
@@ -414,24 +635,31 @@ func (s *Server) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
 	s.publishSessionRevoked(sess.UserID)
 	s.recordAuditBestEffort(r.Context(), sess.Username, "totp_enabled", "user", sess.Username, "2FA enabled and other sessions revoked", "ok")
 
-	// Render directly with Cache-Control: no-store so the 8 recovery codes are displayed once without URL leakage.
 	sessions, _ := s.store.ListUserSessions(r.Context(), sess.UserID, newRaw)
+	u, _ := s.store.GetUserByID(r.Context(), sess.UserID)
 	meta := s.pageMeta(r, "Account", "account")
+	meta.TOTPConfigured = true
 	meta.TOTPEnabled = true
-	meta.ElevatedUntil = nil
 	meta.Flash = "Two-factor authentication enabled. Save your recovery codes below."
 	s.render(w, r, http.StatusOK, views.AccountPage(meta, views.AccountViewData{
+		TOTPConfigured:      true,
 		TOTPEnabled:         true,
+		TOTPOnLogin:         u.TOTPOnLogin,
+		TOTPOnUnlock:        u.TOTPOnUnlock,
+		TOTPOnFleet:         u.TOTPOnFleet,
+		TOTPOnSensitive:     u.TOTPOnSensitive,
+		HasPIN:              u.HasPIN(),
+		PINLen:              u.PINLen,
+		IdleLockMinutes:     u.IdleLockMinutes,
 		UnusedRecoveryCodes: len(recoveryCodes),
 		FreshRecoveryCodes:  recoveryCodes,
 		Sessions:            sessions,
 	}))
 }
 
-func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleTOTPToggle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	sess := currentSession(r)
-	rawTok := sessionCookieValue(r)
 	userKey := fmt.Sprintf("user:%d", sess.UserID)
 	if allowed, _ := s.totpLimiter.Allow(userKey); !allowed {
 		w.Header().Set("Retry-After", "300")
@@ -442,17 +670,61 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/account#totp", "err", "Invalid form submission")
 		return
 	}
-	newRaw, err := s.store.DisableTOTP(r.Context(), sess.UserID, rawTok, r.FormValue("current_password"), r.FormValue("code"), s.cfg.SessionTTL, r.UserAgent(), r.RemoteAddr)
-	if err != nil {
-		s.recordAuditBestEffort(r.Context(), sess.Username, "totp_disable", "user", sess.Username, err.Error(), "denied")
-		redirectWithMsg(w, r, "/account#totp", "err", "Could not disable 2FA: "+err.Error())
+	enable := r.FormValue("enable") == "1"
+	code := strings.TrimSpace(r.FormValue("code"))
+	if err := s.store.SetTOTPEnabled(r.Context(), sess.UserID, enable, code); err != nil {
+		s.recordAuditBestEffort(r.Context(), sess.Username, "totp_toggle", "user", sess.Username, err.Error(), "denied")
+		redirectWithMsg(w, r, "/account#totp", "err", "Could not update 2FA: "+err.Error())
 		return
 	}
 	s.totpLimiter.Reset(userKey)
+	if enable {
+		s.recordAuditBestEffort(r.Context(), sess.Username, "totp_resumed", "user", sess.Username, "2FA toggled back on", "ok")
+		redirectWithMsg(w, r, "/account#totp", "ok", "Two-factor authentication turned back on")
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), sess.Username, "totp_paused", "user", sess.Username, "2FA toggled off (setup preserved)", "ok")
+	redirectWithMsg(w, r, "/account#totp", "ok", "Two-factor authentication toggled off (your setup is kept so you can re-enable it anytime)")
+}
+
+func (s *Server) handleTOTPRemove(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	sess := currentSession(r)
+	rawTok := sessionCookieValue(r)
+	userKey := fmt.Sprintf("user:%d", sess.UserID)
+	limiter := s.passwordLimiter
+	if sess.TOTPEnabled {
+		limiter = s.totpLimiter
+	}
+	if allowed, _ := limiter.Allow(userKey); !allowed {
+		w.Header().Set("Retry-After", "300")
+		redirectWithMsg(w, r, "/account#totp", "err", "Too many failed attempts. Wait a few minutes and try again.")
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		redirectWithMsg(w, r, "/account#totp", "err", "Invalid form submission")
+		return
+	}
+	cred := r.FormValue("credential")
+	if cred == "" {
+		// Backward-compatible form field fallback.
+		if sess.TOTPEnabled {
+			cred = r.FormValue("code")
+		} else {
+			cred = r.FormValue("current_password")
+		}
+	}
+	newRaw, err := s.store.RemoveTOTP(r.Context(), sess.UserID, rawTok, cred, s.cfg.SessionTTL, r.UserAgent(), r.RemoteAddr)
+	if err != nil {
+		s.recordAuditBestEffort(r.Context(), sess.Username, "totp_remove", "user", sess.Username, err.Error(), "denied")
+		redirectWithMsg(w, r, "/account#totp", "err", "Could not remove 2FA: "+err.Error())
+		return
+	}
+	limiter.Reset(userKey)
 	s.setSessionCookie(w, newRaw)
 	s.publishSessionRevoked(sess.UserID)
-	s.recordAuditBestEffort(r.Context(), sess.Username, "totp_disabled", "user", sess.Username, "2FA disabled and other sessions revoked", "ok")
-	redirectWithMsg(w, r, "/account#totp", "ok", "Two-factor authentication disabled")
+	s.recordAuditBestEffort(r.Context(), sess.Username, "totp_removed", "user", sess.Username, "2FA permanently removed and other sessions revoked", "ok")
+	redirectWithMsg(w, r, "/account#totp", "ok", "Two-factor authentication removed")
 }
 
 func (s *Server) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Request) {
@@ -469,7 +741,7 @@ func (s *Server) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Request
 		redirectWithMsg(w, r, "/account#totp", "err", "Invalid form submission")
 		return
 	}
-	newRaw, codes, err := s.store.RegenerateRecoveryCodes(r.Context(), sess.UserID, rawTok, r.FormValue("current_password"), r.FormValue("code"), s.cfg.SessionTTL, r.UserAgent(), r.RemoteAddr)
+	newRaw, codes, err := s.store.RegenerateRecoveryCodes(r.Context(), sess.UserID, rawTok, r.FormValue("code"), s.cfg.SessionTTL, r.UserAgent(), r.RemoteAddr)
 	if err != nil {
 		s.recordAuditBestEffort(r.Context(), sess.Username, "recovery_regen", "user", sess.Username, err.Error(), "denied")
 		redirectWithMsg(w, r, "/account#totp", "err", "Could not regenerate recovery codes: "+err.Error())
@@ -481,12 +753,19 @@ func (s *Server) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Request
 	s.recordAuditBestEffort(r.Context(), sess.Username, "recovery_regen", "user", sess.Username, "recovery codes regenerated and other sessions revoked", "ok")
 
 	sessions, _ := s.store.ListUserSessions(r.Context(), sess.UserID, newRaw)
+	u, _ := s.store.GetUserByID(r.Context(), sess.UserID)
 	meta := s.pageMeta(r, "Account", "account")
-	meta.TOTPEnabled = true
-	meta.ElevatedUntil = nil
 	meta.Flash = "Generated 8 new single-use recovery codes. Save them below."
 	s.render(w, r, http.StatusOK, views.AccountPage(meta, views.AccountViewData{
-		TOTPEnabled:         true,
+		TOTPConfigured:      u.TOTPConfigured,
+		TOTPEnabled:         u.TOTPEnabled,
+		TOTPOnLogin:         u.TOTPOnLogin,
+		TOTPOnUnlock:        u.TOTPOnUnlock,
+		TOTPOnFleet:         u.TOTPOnFleet,
+		TOTPOnSensitive:     u.TOTPOnSensitive,
+		HasPIN:              u.HasPIN(),
+		PINLen:              u.PINLen,
+		IdleLockMinutes:     u.IdleLockMinutes,
 		UnusedRecoveryCodes: len(codes),
 		FreshRecoveryCodes:  codes,
 		Sessions:            sessions,
@@ -584,6 +863,23 @@ func sessionCookieValue(r *http.Request) string {
 		return c.Value
 	}
 	return ""
+}
+
+func wantsJSONResponse(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept"), "application/json")
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func pluralS(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }
 
 func safeRelativeNext(raw string) string {

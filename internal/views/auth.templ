@@ -8,9 +8,33 @@ import (
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-// AccountViewData supplies 2FA, elevated-mode, and active-session state for /account.
+// LockViewData supplies state for both the full-screen /lock page and the in-app blurred lock overlay.
+type LockViewData struct {
+	Username        string
+	Version         string
+	NextURL         string
+	HasPIN          bool
+	PINLen          int
+	PINLockedOut    bool
+	TOTPConfigured  bool
+	Require2FAOnly  bool
+	DefaultMethod   string // pin | password | totp
+	IdleLockMinutes int
+	ErrMsg          string
+	IsOverlay       bool
+}
+
+// AccountViewData supplies 2FA, PIN, idle-lock policy, and active-session state for /account.
 type AccountViewData struct {
+	TOTPConfigured      bool
 	TOTPEnabled         bool
+	TOTPOnLogin         bool
+	TOTPOnUnlock        bool
+	TOTPOnFleet         bool
+	TOTPOnSensitive     bool
+	HasPIN              bool
+	PINLen              int
+	IdleLockMinutes     int
 	UnusedRecoveryCodes int
 	PendingSecret       string
 	PendingOTPAuthURI   string
@@ -19,6 +43,159 @@ type AccountViewData struct {
 	FreshRecoveryCodes  []string
 	Sessions            []store.Session
 	NextURL             string
+}
+
+templ AuthSchematicHero(version string) {
+	<div class="bp-auth-hero hidden lg:flex lg:col-span-7 flex-col justify-between p-9 border-r border-line relative overflow-hidden select-none">
+		<!-- Top brand strip -->
+		<div class="flex items-center justify-between gap-3">
+			<div class="flex items-center gap-2.5">
+				@BackplaneLogoSVG()
+				<span class="text-[15px] font-semibold tracking-tight text-ink">backplane</span>
+			</div>
+			<span class="rounded border border-line bg-well/80 px-2 py-0.5 font-mono text-[11px] text-mute">v{ version }</span>
+		</div>
+		<!-- Center architectural headline + live rack/fleet schematic -->
+		<div class="space-y-6 my-6">
+			<div class="space-y-2">
+				<h2 class="text-[24px] font-semibold tracking-tight text-ink leading-snug">Infrastructure control plane.</h2>
+				<p class="text-[13px] text-mute leading-relaxed max-w-md">
+					Physical rack elevations, live telemetry, IPAM, and <code class="font-mono text-ink/90">arcus</code> fleet orchestration in one workbench.
+				</p>
+			</div>
+			<!-- Precision Rack-to-Fleet Schematic SVG -->
+			<div class="rounded-lg border border-line/90 bg-well/75 p-4 relative overflow-hidden">
+				<svg viewBox="0 0 460 228" fill="none" xmlns="http://www.w3.org/2000/svg" class="w-full h-auto block" role="img" aria-label="Backplane rack elevation and fleet topology schematic">
+					<!-- Subtle cabinet outer frame -->
+					<rect x="8" y="10" width="212" height="208" rx="6" fill="#0b0d11" stroke="#2d3442" stroke-width="1.2"></rect>
+					<!-- Left & right EIA-310 rails -->
+					<rect x="13" y="16" width="8" height="196" rx="1.5" fill="#1a1f28" stroke="#2c3444" stroke-width="0.8"></rect>
+					<rect x="207" y="16" width="8" height="196" rx="1.5" fill="#1a1f28" stroke="#2c3444" stroke-width="0.8"></rect>
+					<!-- Rail cage-nut dots -->
+					<g fill="#0a0c10">
+						<circle cx="17" cy="30" r="1.4"></circle><circle cx="17" cy="52" r="1.4"></circle><circle cx="17" cy="78" r="1.4"></circle><circle cx="17" cy="100" r="1.4"></circle><circle cx="17" cy="134" r="1.4"></circle><circle cx="17" cy="176" r="1.4"></circle>
+						<circle cx="211" cy="30" r="1.4"></circle><circle cx="211" cy="52" r="1.4"></circle><circle cx="211" cy="78" r="1.4"></circle><circle cx="211" cy="100" r="1.4"></circle><circle cx="211" cy="134" r="1.4"></circle><circle cx="211" cy="176" r="1.4"></circle>
+					</g>
+					<!-- U4: Gateway / Router (machined silver faceplate) -->
+					<rect x="24" y="20" width="180" height="32" rx="3" fill="url(#bp-silver)" stroke="#8b96a8" stroke-width="0.8"></rect>
+					<rect x="30" y="26" width="22" height="20" rx="2" fill="#0b172a" stroke="#3b4c68" stroke-width="0.8"></rect>
+					<rect x="34" y="31" width="14" height="3" rx="1" fill="#60a5fa"></rect>
+					<rect x="34" y="37" width="9" height="2" rx="1" fill="#38bdf8" opacity="0.7"></rect>
+					<text x="59" y="34" fill="#131923" font-family="IBM Plex Mono, monospace" font-size="7.5" font-weight="600">GW-CORE</text>
+					<text x="59" y="44" fill="#475569" font-family="IBM Plex Mono, monospace" font-size="6.5">10G UPLINK</text>
+					<rect x="148" y="27" width="48" height="18" rx="2" fill="#141922" stroke="#64748b" stroke-width="0.7"></rect>
+					<rect x="152" y="31" width="8" height="10" rx="1" fill="#1e293b" stroke="#22c55e" stroke-width="0.9"></rect>
+					<rect x="163" y="31" width="8" height="10" rx="1" fill="#1e293b" stroke="#2f7cf6" stroke-width="0.9"></rect>
+					<rect x="174" y="31" width="8" height="10" rx="1" fill="#1e293b" stroke="#14b8a6" stroke-width="0.9"></rect>
+					<rect x="185" y="31" width="7" height="10" rx="1" fill="#1e293b" stroke="#334155" stroke-width="0.8"></rect>
+					<!-- U3: Core Switch (24-port + SFP+) -->
+					<rect x="24" y="58" width="180" height="36" rx="3" fill="url(#bp-silver)" stroke="#8b96a8" stroke-width="0.8"></rect>
+					<rect x="30" y="65" width="18" height="22" rx="2" fill="#0b172a" stroke="#3b4c68" stroke-width="0.8"></rect>
+					<circle cx="39" cy="76" r="4" fill="#2f7cf6" opacity="0.85" class="sse-live"></circle>
+					<!-- Switch port bank -->
+					<rect x="54" y="65" width="96" height="22" rx="2" fill="#11161f" stroke="#536075" stroke-width="0.7"></rect>
+					<g fill="#1d2432" stroke="#334155" stroke-width="0.6">
+						<rect x="58" y="68" width="7" height="6" rx="1"></rect><rect x="67" y="68" width="7" height="6" rx="1"></rect><rect x="76" y="68" width="7" height="6" rx="1"></rect><rect x="85" y="68" width="7" height="6" rx="1"></rect><rect x="94" y="68" width="7" height="6" rx="1"></rect><rect x="103" y="68" width="7" height="6" rx="1"></rect><rect x="112" y="68" width="7" height="6" rx="1"></rect><rect x="121" y="68" width="7" height="6" rx="1"></rect><rect x="130" y="68" width="7" height="6" rx="1"></rect><rect x="139" y="68" width="7" height="6" rx="1"></rect>
+						<rect x="58" y="77" width="7" height="6" rx="1"></rect><rect x="67" y="77" width="7" height="6" rx="1"></rect><rect x="76" y="77" width="7" height="6" rx="1"></rect><rect x="85" y="77" width="7" height="6" rx="1"></rect><rect x="94" y="77" width="7" height="6" rx="1"></rect><rect x="103" y="77" width="7" height="6" rx="1"></rect><rect x="112" y="77" width="7" height="6" rx="1"></rect><rect x="121" y="77" width="7" height="6" rx="1"></rect><rect x="130" y="77" width="7" height="6" rx="1"></rect><rect x="139" y="77" width="7" height="6" rx="1"></rect>
+					</g>
+					<!-- Active port LEDs -->
+					<g>
+						<circle cx="61.5" cy="71" r="1.4" fill="#22c55e"></circle>
+						<circle cx="70.5" cy="71" r="1.4" fill="#22c55e"></circle>
+						<circle cx="79.5" cy="71" r="1.4" fill="#f59e0b"></circle>
+						<circle cx="97.5" cy="71" r="1.4" fill="#2f7cf6"></circle>
+						<circle cx="106.5" cy="71" r="1.4" fill="#2f7cf6"></circle>
+						<circle cx="61.5" cy="80" r="1.4" fill="#22c55e"></circle>
+						<circle cx="88.5" cy="80" r="1.4" fill="#22c55e"></circle>
+						<circle cx="115.5" cy="80" r="1.4" fill="#2f7cf6"></circle>
+					</g>
+					<!-- SFP+ 10G cage -->
+					<rect x="155" y="65" width="43" height="22" rx="2" fill="#11161f" stroke="#14b8a6" stroke-width="0.9"></rect>
+					<rect x="160" y="69" width="14" height="14" rx="1.5" fill="#0d2326" stroke="#14b8a6" stroke-width="0.8"></rect>
+					<rect x="179" y="69" width="14" height="14" rx="1.5" fill="#111e34" stroke="#2f7cf6" stroke-width="0.8"></rect>
+					<!-- U2: Compute Node (dark chassis + NVMe bays) -->
+					<rect x="24" y="102" width="180" height="48" rx="3" fill="#171b22" stroke="#313948" stroke-width="1"></rect>
+					<circle cx="34" cy="115" r="2.2" fill="#22c55e"></circle>
+					<text x="42" y="118" fill="#eef1f5" font-family="IBM Plex Mono, monospace" font-size="8" font-weight="500">COMPUTE-01</text>
+					<text x="160" y="118" fill="#60a5fa" font-family="IBM Plex Mono, monospace" font-size="7">34% CPU</text>
+					<rect x="31" y="126" width="38" height="15" rx="2" fill="#0e1116" stroke="#2c3442"></rect>
+					<rect x="74" y="126" width="38" height="15" rx="2" fill="#0e1116" stroke="#2c3442"></rect>
+					<rect x="117" y="126" width="38" height="15" rx="2" fill="#0e1116" stroke="#2c3442"></rect>
+					<rect x="160" y="126" width="37" height="15" rx="2" fill="#0e1116" stroke="#2c3442"></rect>
+					<circle cx="37" cy="133.5" r="1.5" fill="#2f7cf6"></circle>
+					<circle cx="80" cy="133.5" r="1.5" fill="#2f7cf6"></circle>
+					<circle cx="123" cy="133.5" r="1.5" fill="#14b8a6"></circle>
+					<circle cx="166" cy="133.5" r="1.5" fill="#14b8a6"></circle>
+					<!-- U1: Storage NAS (dark chassis + 6 drive bays) -->
+					<rect x="24" y="158" width="180" height="50" rx="3" fill="#151920" stroke="#313948" stroke-width="1"></rect>
+					<circle cx="34" cy="171" r="2.2" fill="#22c55e"></circle>
+					<text x="42" y="174" fill="#eef1f5" font-family="IBM Plex Mono, monospace" font-size="8" font-weight="500">NAS-01</text>
+					<text x="162" y="174" fill="#14b8a6" font-family="IBM Plex Mono, monospace" font-size="7">2 POOLS</text>
+					<g fill="#0d1015" stroke="#29303d">
+						<rect x="31" y="182" width="25" height="17" rx="2"></rect>
+						<rect x="60" y="182" width="25" height="17" rx="2"></rect>
+						<rect x="89" y="182" width="25" height="17" rx="2"></rect>
+						<rect x="118" y="182" width="25" height="17" rx="2"></rect>
+						<rect x="147" y="182" width="25" height="17" rx="2"></rect>
+						<rect x="176" y="182" width="21" height="17" rx="2"></rect>
+					</g>
+					<g fill="#22c55e">
+						<circle cx="36" cy="190.5" r="1.3"></circle>
+						<circle cx="65" cy="190.5" r="1.3"></circle>
+						<circle cx="94" cy="190.5" r="1.3"></circle>
+						<circle cx="123" cy="190.5" r="1.3"></circle>
+						<circle cx="152" cy="190.5" r="1.3"></circle>
+						<circle cx="181" cy="190.5" r="1.3"></circle>
+					</g>
+					<!-- Fiber patch uplinks from Switch SFP+ to Arcus Fleet Nodes -->
+					<path d="M 193 76 C 242 76, 238 46, 286 46" stroke="#2f7cf6" stroke-opacity="0.32" stroke-width="2"></path>
+					<path d="M 193 76 C 242 76, 238 46, 286 46" stroke="#60a5fa" stroke-width="1.6" class="bp-schematic-flow"></path>
+					<path d="M 193 76 C 244 76, 240 114, 286 114" stroke="#14b8a6" stroke-opacity="0.32" stroke-width="2"></path>
+					<path d="M 193 76 C 244 76, 240 114, 286 114" stroke="#2dd4bf" stroke-width="1.6" class="bp-schematic-flow"></path>
+					<path d="M 193 76 C 244 76, 238 182, 286 182" stroke="#2f7cf6" stroke-opacity="0.28" stroke-width="2"></path>
+					<path d="M 193 76 C 244 76, 238 182, 286 182" stroke="#60a5fa" stroke-width="1.4" class="bp-schematic-flow"></path>
+					<!-- Fleet / Arcus Node Cards (Right side) -->
+					<text x="286" y="20" fill="#8c95a3" font-family="IBM Plex Mono, monospace" font-size="8" letter-spacing="1.2">FLEET / ARCUS</text>
+					<!-- Node 1 -->
+					<rect x="286" y="28" width="164" height="46" rx="5" fill="#151921" stroke="#2f7cf6" stroke-opacity="0.55" stroke-width="1"></rect>
+					<circle cx="299" cy="44" r="2.8" fill="#22c55e"></circle>
+					<text x="308" y="47" fill="#eef1f5" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="600">node-01</text>
+					<rect x="404" y="37" width="38" height="14" rx="3" fill="#0f291c" stroke="#22c55e" stroke-opacity="0.4"></rect>
+					<text x="411" y="47" fill="#4ade80" font-family="IBM Plex Mono, monospace" font-size="7.5">sync</text>
+					<text x="299" y="63" fill="#8c95a3" font-family="IBM Plex Mono, monospace" font-size="7.5">dot: 9f3c2a1 · 0 steps</text>
+					<!-- Node 2 -->
+					<rect x="286" y="92" width="164" height="46" rx="5" fill="#151921" stroke="#2c3442" stroke-width="1"></rect>
+					<circle cx="299" cy="108" r="2.8" fill="#f59e0b"></circle>
+					<text x="308" y="111" fill="#eef1f5" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="600">node-02</text>
+					<rect x="394" y="101" width="48" height="14" rx="3" fill="#2a200d" stroke="#f59e0b" stroke-opacity="0.45"></rect>
+					<text x="401" y="111" fill="#fcd34d" font-family="IBM Plex Mono, monospace" font-size="7.5">↓2 dot</text>
+					<text x="299" y="127" fill="#8c95a3" font-family="IBM Plex Mono, monospace" font-size="7.5">plan ready · reviewed</text>
+					<!-- Node 3 -->
+					<rect x="286" y="156" width="164" height="46" rx="5" fill="#151921" stroke="#2c3442" stroke-width="1"></rect>
+					<circle cx="299" cy="172" r="2.8" fill="#22c55e"></circle>
+					<text x="308" y="175" fill="#eef1f5" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="600">workstation</text>
+					<rect x="404" y="165" width="38" height="14" rx="3" fill="#0f291c" stroke="#22c55e" stroke-opacity="0.4"></rect>
+					<text x="411" y="175" fill="#4ade80" font-family="IBM Plex Mono, monospace" font-size="7.5">sync</text>
+					<text x="299" y="191" fill="#8c95a3" font-family="IBM Plex Mono, monospace" font-size="7.5">dot: 9f3c2a1 · ssh ok</text>
+					<defs>
+						<linearGradient id="bp-silver" x1="0" y1="0" x2="0" y2="1">
+							<stop offset="0%" stop-color="#dfe4eb"></stop>
+							<stop offset="100%" stop-color="#bcc5d1"></stop>
+						</linearGradient>
+					</defs>
+				</svg>
+			</div>
+		</div>
+		<!-- Bottom capability strip -->
+		<div class="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-line/70 text-[11px] font-mono text-mute">
+			<div class="flex items-center gap-3">
+				<span class="inline-flex items-center gap-1.5"><span class="h-1.5 w-1.5 rounded-full bg-accent"></span>Rack Studio</span>
+				<span class="inline-flex items-center gap-1.5"><span class="h-1.5 w-1.5 rounded-full bg-fast"></span>Telemetry</span>
+				<span class="inline-flex items-center gap-1.5"><span class="h-1.5 w-1.5 rounded-full bg-good"></span>Arcus Fleet</span>
+			</div>
+			<span class="text-faint">/d/&lt;slug&gt; kiosk displays stay public</span>
+		</div>
+	</div>
 }
 
 templ AuthPage(mode string, errMsg string, version string) {
@@ -34,81 +211,137 @@ templ AuthPage(mode string, errMsg string, version string) {
 				<title>Sign in — backplane</title>
 			}
 			<link rel="stylesheet" href="/assets/app.css"/>
+			<script src="/assets/app.js" defer></script>
 		</head>
-		<body class="min-h-screen bench-grid text-ink flex items-center justify-center p-4">
-			<div class="w-full max-w-[380px] rounded-md border border-line-strong bg-panel shadow-2xl overflow-hidden">
-				<div class="border-b border-line bg-well/70 px-6 py-4 flex items-center justify-between">
-					<div class="flex items-center gap-2.5">
-						<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-							<rect x="1" y="1" width="16" height="16" rx="2" stroke="#8C95A3" stroke-width="1.25"></rect>
-							<rect x="3.5" y="4" width="11" height="2.6" rx="0.6" fill="#D5DAE0"></rect>
-							<rect x="3.5" y="8" width="11" height="2.6" rx="0.6" fill="#2F7CF6"></rect>
-							<rect x="3.5" y="12" width="7" height="2.2" rx="0.6" fill="#596270"></rect>
-						</svg>
-						<span class="text-sm font-semibold tracking-tight">backplane</span>
+		<body class="min-h-screen bp-auth-backdrop text-ink antialiased flex items-center justify-center p-4 sm:p-6">
+			<div class="w-full max-w-[960px] rounded-xl bp-auth-shell overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+				@AuthSchematicHero(version)
+				<!-- Right Auth Surface -->
+				<div class="lg:col-span-5 p-7 sm:p-9 flex flex-col justify-between bg-panel/95">
+					<!-- Mobile brand bar -->
+					<div class="flex lg:hidden items-center justify-between pb-5 mb-5 border-b border-line">
+						<div class="flex items-center gap-2.5">
+							@BackplaneLogoSVG()
+							<span class="text-sm font-semibold tracking-tight text-ink">backplane</span>
+						</div>
+						<span class="font-mono text-[11px] text-mute">v{ version }</span>
 					</div>
-					<span class="font-mono text-[11px] text-faint">v{ version }</span>
-				</div>
-				<div class="p-6">
-					if mode == "setup" {
-						<h1 class="text-base font-semibold tracking-tight mb-1">Create administrator account</h1>
-						<p class="text-xs text-mute mb-5 leading-relaxed">Set the login used for rack editing and live device controls.</p>
-					} else {
-						<h1 class="text-base font-semibold tracking-tight mb-1">Sign in</h1>
-						<p class="text-xs text-mute mb-5 leading-relaxed">Public displays under <code class="font-mono text-ink">/d/&lt;slug&gt;</code> remain available without signing in.</p>
-					}
-					if errMsg != "" {
-						<div class="mb-4 rounded border border-bad/50 bg-bad/15 px-3 py-2 text-xs text-red-200">
-							{ errMsg }
+					<div class="my-auto space-y-6">
+						<div class="space-y-1.5">
+							if mode == "setup" {
+								<span class="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-accent">
+									<span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
+									First-run setup
+								</span>
+								<h1 class="text-[22px] font-semibold tracking-tight text-ink">Create admin account</h1>
+								<p class="text-xs text-mute leading-relaxed">Configure your administrator login for rack management, live telemetry, and fleet control.</p>
+							} else {
+								<span class="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-mute">
+									<span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
+									Control plane access
+								</span>
+								<h1 class="text-[22px] font-semibold tracking-tight text-ink">Sign in</h1>
+								<p class="text-xs text-mute leading-relaxed">Enter your administrator credentials to open Backplane.</p>
+							}
 						</div>
-					}
-					<form method="POST" action={ templ.SafeURL("/" + mode) } class="space-y-4">
-						<div>
-							<label class="block text-xs text-mute mb-1.5">Username</label>
-							<input
-								type="text"
-								name="username"
-								required
-								autofocus
-								autocomplete="username"
-								class="w-full rounded border border-line bg-well px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
-							/>
-						</div>
-						<div>
-							<label class="block text-xs text-mute mb-1.5">Password</label>
-							<input
-								type="password"
-								name="password"
-								required
-								minlength="8"
-								autocomplete={ authAutocomplete(mode) }
-								class="w-full rounded border border-line bg-well px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
-							/>
-						</div>
-						if mode == "setup" {
-							<div>
-								<label class="block text-xs text-mute mb-1.5">Confirm password</label>
-								<input
-									type="password"
-									name="confirm_password"
-									required
-									minlength="8"
-									autocomplete="new-password"
-									class="w-full rounded border border-line bg-well px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
-								/>
+						if errMsg != "" {
+							<div class="rounded-md border border-bad/50 bg-bad/15 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2">
+								<span class="h-1.5 w-1.5 rounded-full bg-bad mt-1.5 shrink-0"></span>
+								<span>{ errMsg }</span>
 							</div>
 						}
-						<button
-							type="submit"
-							class="w-full rounded bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover transition-colors cursor-pointer"
-						>
+						<form method="POST" action={ templ.SafeURL("/" + mode) } class="space-y-4">
+							<div>
+								<label for="auth-username" class="block text-xs font-medium text-mute mb-1.5">Username</label>
+								<div class="relative">
+									<span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-faint">
+										<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+											<circle cx="12" cy="8.5" r="3.5"></circle>
+											<path d="M5 19.5a7 7 0 0 1 14 0"></path>
+										</svg>
+									</span>
+									<input
+										id="auth-username"
+										type="text"
+										name="username"
+										required
+										autofocus
+										autocomplete="username"
+										placeholder="admin"
+										class="w-full rounded-md border border-line-strong bg-well pl-9 pr-3 py-2.5 text-sm text-ink placeholder:text-faint focus:border-accent focus:outline-none transition-colors"
+									/>
+								</div>
+							</div>
+							<div>
+								<label for="auth-password" class="block text-xs font-medium text-mute mb-1.5">Password</label>
+								<div class="relative">
+									<span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-faint">
+										<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+											<rect x="4.5" y="11" width="15" height="9.5" rx="2"></rect>
+											<path d="M8 11V7.5a4 4 0 0 1 8 0V11"></path>
+										</svg>
+									</span>
+									<input
+										id="auth-password"
+										type="password"
+										name="password"
+										required
+										minlength="8"
+										autocomplete={ authAutocomplete(mode) }
+										placeholder="••••••••••••"
+										class="w-full rounded-md border border-line-strong bg-well pl-9 pr-10 py-2.5 text-sm text-ink placeholder:text-faint focus:border-accent focus:outline-none transition-colors"
+									/>
+									<button
+										type="button"
+										data-toggle-password="auth-password"
+										class="absolute inset-y-0 right-2.5 flex items-center text-faint hover:text-ink cursor-pointer"
+										aria-label="Toggle password visibility"
+									>
+										<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+											<path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"></path>
+											<circle cx="12" cy="12" r="2.8"></circle>
+										</svg>
+									</button>
+								</div>
+							</div>
 							if mode == "setup" {
-								Create account
-							} else {
-								Sign in
+								<div>
+									<label for="auth-confirm-password" class="block text-xs font-medium text-mute mb-1.5">Confirm password</label>
+									<div class="relative">
+										<span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-faint">
+											<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+												<polyline points="20 6 9 17 4 12"></polyline>
+											</svg>
+										</span>
+										<input
+											id="auth-confirm-password"
+											type="password"
+											name="confirm_password"
+											required
+											minlength="8"
+											autocomplete="new-password"
+											placeholder="Repeat password"
+											class="w-full rounded-md border border-line-strong bg-well pl-9 pr-3 py-2.5 text-sm text-ink placeholder:text-faint focus:border-accent focus:outline-none transition-colors"
+										/>
+									</div>
+								</div>
 							}
-						</button>
-					</form>
+							<button
+								type="submit"
+								class="w-full rounded-md bg-accent px-4 py-2.5 text-sm font-medium text-white hover:bg-accent-hover transition-colors cursor-pointer shadow-sm"
+							>
+								if mode == "setup" {
+									Create administrator account
+								} else {
+									Sign in
+								}
+							</button>
+						</form>
+					</div>
+					<div class="pt-6 mt-6 border-t border-line/70 flex items-center justify-between text-[11px] text-faint font-mono">
+						<span>Auto-locks after idle</span>
+						<span>Self-hosted · Local SQLite</span>
+					</div>
 				</div>
 			</div>
 		</body>
@@ -121,49 +354,247 @@ templ Auth2FAPage(username string, errMsg string, version string) {
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect x='1' y='1' width='16' height='16' rx='2' fill='%23181b20' stroke='%238C95A3'/%3E%3Crect x='3.5' y='4' width='11' height='2.6' rx='0.6' fill='%23D5DAE0'/%3E%3Crect x='3.5' y='8' width='11' height='2.6' rx='0.6' fill='%232F7CF6'/%3E%3Crect x='3.5' y='12' width='7' height='2.2' rx='0.6' fill='%23596270'/%3E%3C/svg%3E"/>
 			<title>Two-factor verification — backplane</title>
 			<link rel="stylesheet" href="/assets/app.css"/>
 		</head>
-		<body class="min-h-screen bench-grid text-ink flex items-center justify-center p-4">
-			<div class="w-full max-w-[380px] rounded-md border border-line-strong bg-panel shadow-2xl overflow-hidden">
-				<div class="border-b border-line bg-well/70 px-6 py-4 flex items-center justify-between">
-					<span class="text-sm font-semibold tracking-tight">backplane</span>
-					<span class="font-mono text-[11px] text-faint">v{ version }</span>
-				</div>
-				<div class="p-6">
-					<h1 class="text-base font-semibold tracking-tight mb-1">Two-factor verification</h1>
-					<p class="text-xs text-mute mb-5 leading-relaxed">
-						Enter the 6-digit authenticator code (or a single-use recovery code) for <span class="font-mono text-ink">{ username }</span>.
-					</p>
-					if errMsg != "" {
-						<div class="mb-4 rounded border border-bad/50 bg-bad/15 px-3 py-2 text-xs text-red-200">
-							{ errMsg }
+		<body class="min-h-screen bp-auth-backdrop text-ink antialiased flex items-center justify-center p-4 sm:p-6">
+			<div class="w-full max-w-[960px] rounded-xl bp-auth-shell overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+				@AuthSchematicHero(version)
+				<div class="lg:col-span-5 p-7 sm:p-9 flex flex-col justify-between bg-panel/95">
+					<div class="my-auto space-y-6">
+						<div class="space-y-3">
+							<div class="h-11 w-11 rounded-xl bp-lock-emblem flex items-center justify-center text-accent">
+								<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+									<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+									<polyline points="9 12 11 14 15 10"></polyline>
+								</svg>
+							</div>
+							<div class="space-y-1">
+								<h1 class="text-[22px] font-semibold tracking-tight text-ink">Two-factor verification</h1>
+								<p class="text-xs text-mute leading-relaxed">
+									Enter the 6-digit authenticator code or a single-use recovery code for <span class="font-mono text-ink">{ username }</span>.
+								</p>
+							</div>
 						</div>
-					}
-					<form method="POST" action="/login/2fa" class="space-y-4">
-						<div>
-							<label class="block text-xs text-mute mb-1.5">Verification or recovery code</label>
-							<input
-								type="text"
-								name="code"
-								required
-								autofocus
-								autocomplete="one-time-code"
-								placeholder="123456 or XXXX-XXXX-XXXX-XXXX"
-								class="w-full rounded border border-line bg-well px-3 py-2 font-mono text-sm text-ink focus:border-accent focus:outline-none"
-							/>
-						</div>
-						<button type="submit" class="w-full rounded bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover transition-colors cursor-pointer">
-							Verify and sign in
-						</button>
-					</form>
-					<div class="mt-4 text-center">
-						<a href="/login" class="text-xs text-mute hover:text-ink">Start over</a>
+						if errMsg != "" {
+							<div class="rounded-md border border-bad/50 bg-bad/15 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2">
+								<span class="h-1.5 w-1.5 rounded-full bg-bad mt-1.5 shrink-0"></span>
+								<span>{ errMsg }</span>
+							</div>
+						}
+						<form method="POST" action="/login/2fa" class="space-y-4">
+							<div>
+								<label for="auth-2fa-code" class="block text-xs font-medium text-mute mb-1.5">Verification or recovery code</label>
+								<input
+									id="auth-2fa-code"
+									type="text"
+									name="code"
+									required
+									autofocus
+									autocomplete="one-time-code"
+									placeholder="123456"
+									class="w-full rounded-md border border-line-strong bg-well px-3.5 py-2.5 font-mono text-[16px] tracking-[0.22em] text-center text-ink placeholder:text-faint placeholder:tracking-normal focus:border-accent focus:outline-none transition-colors"
+								/>
+							</div>
+							<button type="submit" class="w-full rounded-md bg-accent px-4 py-2.5 text-sm font-medium text-white hover:bg-accent-hover transition-colors cursor-pointer">
+								Verify and sign in
+							</button>
+						</form>
+					</div>
+					<div class="pt-6 mt-6 border-t border-line/70 flex items-center justify-between text-xs">
+						<a href="/login" class="text-mute hover:text-ink transition-colors">← Back to sign in</a>
+						<span class="font-mono text-[11px] text-faint">TOTP · Recovery</span>
 					</div>
 				</div>
 			</div>
 		</body>
 	</html>
+}
+
+templ LockPage(data LockViewData) {
+	<!DOCTYPE html>
+	<html lang="en" class="dark">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect x='1' y='1' width='16' height='16' rx='2' fill='%23181b20' stroke='%238C95A3'/%3E%3Crect x='3.5' y='4' width='11' height='2.6' rx='0.6' fill='%23D5DAE0'/%3E%3Crect x='3.5' y='8' width='11' height='2.6' rx='0.6' fill='%232F7CF6'/%3E%3Crect x='3.5' y='12' width='7' height='2.2' rx='0.6' fill='%23596270'/%3E%3C/svg%3E"/>
+			<title>Session locked — backplane</title>
+			<link rel="stylesheet" href="/assets/app.css"/>
+			<script src="/assets/app.js" defer></script>
+		</head>
+		<body class="min-h-screen bp-auth-backdrop text-ink antialiased flex items-center justify-center p-4">
+			@LockCard(data)
+		</body>
+	</html>
+}
+
+templ LockCard(data LockViewData) {
+	{{ activeMethod := normalizeLockMethod(data) }}
+	{{ pinLen := data.PINLen }}
+	if pinLen < 4 || pinLen > 8 {
+		{{ pinLen = 4 }}
+	}
+	<div
+		class="w-full max-w-[400px] rounded-xl bp-lock-card overflow-hidden"
+		data-lock-card
+		data-lock-overlay={ strconv.FormatBool(data.IsOverlay) }
+		data-lock-default-method={ activeMethod }
+		data-lock-active-method={ activeMethod }
+		data-lock-has-pin={ strconv.FormatBool(data.HasPIN) }
+		data-lock-pin-len={ strconv.Itoa(pinLen) }
+		data-lock-pin-locked={ strconv.FormatBool(data.PINLockedOut) }
+		data-lock-has-totp={ strconv.FormatBool(data.TOTPConfigured) }
+		data-lock-require-totp={ strconv.FormatBool(data.Require2FAOnly) }
+	>
+		<div class="h-[2px] w-full bg-gradient-to-r from-transparent via-accent/80 to-transparent"></div>
+		<div class="p-7 space-y-5">
+			<!-- Lock Emblem & Identity -->
+			<div class="flex flex-col items-center text-center space-y-2.5">
+				<div class="h-12 w-12 rounded-xl bp-lock-emblem flex items-center justify-center text-accent">
+					<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<rect x="4.5" y="11" width="15" height="9.5" rx="2.2"></rect>
+						<path d="M8 11V7.5a4 4 0 0 1 8 0V11"></path>
+						<circle cx="12" cy="15.75" r="1.25" fill="currentColor"></circle>
+					</svg>
+				</div>
+				<div>
+					<h1 id="bp-lock-title" class="text-[19px] font-semibold tracking-tight text-ink">Session locked</h1>
+					<p class="text-xs text-mute mt-1 flex items-center justify-center gap-1.5">
+						<span class="font-mono text-ink">{ data.Username }</span>
+						<span class="text-faint">·</span>
+						<span data-lock-subtitle>
+							if data.IdleLockMinutes > 0 {
+								Locked after { strconv.Itoa(data.IdleLockMinutes) }m idle
+							} else {
+								Locked
+							}
+						</span>
+					</p>
+				</div>
+			</div>
+			<!-- Error message banner -->
+			<div
+				data-lock-error
+				hidden?={ data.ErrMsg == "" }
+				class="rounded-md border border-bad/50 bg-bad/15 px-3 py-2 text-xs text-red-200 text-center"
+			>
+				{ data.ErrMsg }
+			</div>
+			<!-- MODE: PIN (default when configured and allowed) -->
+			<form
+				method="POST"
+				action="/account/unlock"
+				data-lock-form="pin"
+				data-lock-panel="pin"
+				hidden?={ activeMethod != "pin" }
+				class="space-y-4"
+			>
+				if data.NextURL != "" {
+					<input type="hidden" name="next" value={ data.NextURL }/>
+				}
+				<input type="hidden" name="method" value="pin"/>
+				<input type="hidden" name="credential" data-pin-combined value=""/>
+				<div class="space-y-2">
+					<div class="text-center text-xs text-mute">Enter your { strconv.Itoa(pinLen) }-digit PIN</div>
+					<div class="flex items-center justify-center gap-2" data-pin-group>
+						for i := range pinLen {
+							<input
+								type="password"
+								inputmode="numeric"
+								pattern="[0-9]*"
+								maxlength="1"
+								autocomplete="one-time-code"
+								data-pin-box={ strconv.Itoa(i) }
+								aria-label={ fmt.Sprintf("PIN digit %d", i+1) }
+								class="bp-pin-digit"
+							/>
+						}
+					</div>
+				</div>
+				<button type="submit" class="w-full rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover transition-colors cursor-pointer">
+					Unlock
+				</button>
+			</form>
+			<!-- MODE: PASSWORD -->
+			<form
+				method="POST"
+				action="/account/unlock"
+				data-lock-form="password"
+				data-lock-panel="password"
+				hidden?={ activeMethod != "password" }
+				class="space-y-3.5"
+			>
+				if data.NextURL != "" {
+					<input type="hidden" name="next" value={ data.NextURL }/>
+				}
+				<input type="hidden" name="method" value="password"/>
+				<div>
+					<label class="block text-xs text-mute mb-1.5">Password</label>
+					<input
+						type="password"
+						name="credential"
+						required
+						autocomplete="current-password"
+						placeholder="Enter your password"
+						data-lock-input="password"
+						class="w-full rounded-md border border-line-strong bg-well px-3.5 py-2.5 text-sm text-ink placeholder:text-faint focus:border-accent focus:outline-none transition-colors"
+					/>
+				</div>
+				<button type="submit" class="w-full rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover transition-colors cursor-pointer">
+					Unlock
+				</button>
+			</form>
+			<!-- MODE: 2FA CODE -->
+			<form
+				method="POST"
+				action="/account/unlock"
+				data-lock-form="totp"
+				data-lock-panel="totp"
+				hidden?={ activeMethod != "totp" }
+				class="space-y-3.5"
+			>
+				if data.NextURL != "" {
+					<input type="hidden" name="next" value={ data.NextURL }/>
+				}
+				<input type="hidden" name="method" value="totp"/>
+				<div>
+					<label class="block text-xs text-mute mb-1.5">Authenticator or recovery code</label>
+					<input
+						type="text"
+						name="credential"
+						required
+						autocomplete="one-time-code"
+						placeholder="123456"
+						data-lock-input="totp"
+						class="w-full rounded-md border border-line-strong bg-well px-3.5 py-2.5 font-mono text-center text-[16px] tracking-[0.22em] text-ink placeholder:text-faint placeholder:tracking-normal focus:border-accent focus:outline-none transition-colors"
+					/>
+				</div>
+				<button type="submit" class="w-full rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover transition-colors cursor-pointer">
+					Verify &amp; unlock
+				</button>
+			</form>
+		</div>
+		<!-- Mode Switcher & Sign Out Footer -->
+		<div class="border-t border-line bg-well/65 px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+			<div class="flex items-center gap-4">
+				if data.Require2FAOnly {
+					<span class="font-mono text-[11px] text-mute">2FA required to unlock</span>
+				} else {
+					if data.HasPIN && !data.PINLockedOut {
+						<button type="button" data-lock-switch="pin" hidden?={ activeMethod == "pin" } class="text-mute hover:text-ink transition-colors cursor-pointer">Use PIN</button>
+					}
+					<button type="button" data-lock-switch="password" hidden?={ activeMethod == "password" } class="text-mute hover:text-ink transition-colors cursor-pointer">Use password</button>
+					if data.TOTPConfigured {
+						<button type="button" data-lock-switch="totp" hidden?={ activeMethod == "totp" } class="text-mute hover:text-ink transition-colors cursor-pointer">Use 2FA code</button>
+					}
+				}
+			</div>
+			<form method="POST" action="/logout" class="inline">
+				<button type="submit" class="text-mute hover:text-red-300 transition-colors cursor-pointer">Sign out</button>
+			</form>
+		</div>
+	</div>
 }
 
 templ AccountPage(meta PageMeta, data AccountViewData) {
@@ -174,26 +605,37 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 					<h1 class="text-xl font-semibold tracking-tight text-ink">Account &amp; Security</h1>
 					<p class="text-sm text-mute mt-1">Signed in as <span class="font-mono text-ink">{ meta.Username }</span>.</p>
 				</div>
-				<div class="flex items-center gap-2 text-xs">
-					if data.TOTPEnabled {
-						<span class="rounded border border-good/40 bg-good/10 px-2.5 py-1 font-mono text-good">2FA Enabled</span>
+				<div class="flex flex-wrap items-center gap-2 text-xs">
+					if data.TOTPConfigured && data.TOTPEnabled {
+						<span class="rounded border border-good/40 bg-good/10 px-2.5 py-1 font-mono text-good">2FA Active</span>
+					} else if data.TOTPConfigured {
+						<span class="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 font-mono text-amber-200">2FA Paused</span>
 					} else {
-						<span class="rounded border border-warn/40 bg-warn/10 px-2.5 py-1 font-mono text-amber-200">2FA Off</span>
+						<span class="rounded border border-line bg-well px-2.5 py-1 font-mono text-mute">2FA Off</span>
 					}
-					if meta.IsElevated() {
-						<span class="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 font-mono text-amber-200">Elevated · { meta.ElevatedRemaining() }</span>
+					if data.HasPIN {
+						<span class="rounded border border-accent/35 bg-accent/10 px-2.5 py-1 font-mono text-accent">PIN · { strconv.Itoa(data.PINLen) } digits</span>
 					} else {
-						<span class="rounded border border-line bg-well px-2.5 py-1 font-mono text-mute">Elevated · Locked</span>
+						<span class="rounded border border-line bg-well px-2.5 py-1 font-mono text-mute">No PIN</span>
+					}
+					if data.IdleLockMinutes > 0 {
+						<span class="rounded border border-line bg-well px-2.5 py-1 font-mono text-mute">Auto-lock · { strconv.Itoa(data.IdleLockMinutes) }m</span>
+					} else {
+						<span class="rounded border border-line bg-well px-2.5 py-1 font-mono text-faint">Auto-lock · Off</span>
 					}
 				</div>
 			</div>
+			if !data.TOTPConfigured {
+				<div class="rounded-md border border-accent/30 bg-accent/8 px-4 py-3 text-xs text-ink/90 flex flex-wrap items-center justify-between gap-3">
+					<span>Two-factor authentication is optional, but strongly encouraged — especially if you manage hosts remotely with Fleet.</span>
+					<a href="#totp" class="font-medium text-accent hover:underline shrink-0">Set up 2FA ↓</a>
+				</div>
+			}
 			if len(data.FreshRecoveryCodes) > 0 {
 				<section class="rounded-md border border-amber-500/50 bg-amber-500/10 p-5 space-y-3" data-recovery-codes>
-					<div class="flex items-start justify-between gap-3">
-						<div>
-							<h2 class="text-sm font-semibold text-amber-200">Save your single-use recovery codes</h2>
-							<p class="text-xs text-amber-100/80 mt-0.5">These codes are shown only once. Store them safely offline; each code can be used once to sign in or disable 2FA.</p>
-						</div>
+					<div>
+						<h2 class="text-sm font-semibold text-amber-200">Save your single-use recovery codes</h2>
+						<p class="text-xs text-amber-100/80 mt-0.5">These codes are shown only once. Store them safely offline; each code can be used once to sign in, unlock, or turn off 2FA.</p>
 					</div>
 					<div class="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-xs">
 						for _, rc := range data.FreshRecoveryCodes {
@@ -202,55 +644,118 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 					</div>
 				</section>
 			}
-			<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-				<!-- Elevated Action Window -->
-				<section id="elevate" class="rounded-md border border-line bg-panel p-5 space-y-4">
+			<div class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+				<!-- Left Column: Idle Lock & Quick-Unlock PIN -->
+				<section id="lock-settings" class="rounded-md border border-line bg-panel p-5 space-y-5">
 					<div class="flex items-start justify-between gap-3">
 						<div>
-							<h2 class="text-sm font-semibold text-ink">Elevated mode (15-minute window)</h2>
-							<p class="text-xs text-mute mt-0.5">Required for fleet mutations, host settings, SQLite downloads, snapshots, and config imports.</p>
+							<h2 class="text-sm font-semibold text-ink">Idle lock &amp; quick-unlock PIN</h2>
+							<p class="text-xs text-mute mt-0.5">Automatically blurs and locks Backplane after inactivity. Public <code class="font-mono text-ink">/d/&lt;slug&gt;</code> dashboards are never locked.</p>
 						</div>
-						if meta.IsElevated() {
-							<form method="POST" action="/account/lock">
-								if data.NextURL != "" {
-									<input type="hidden" name="next" value={ data.NextURL }/>
-								}
-								<button type="submit" class="rounded border border-line-strong bg-raised px-2.5 py-1 text-xs text-ink hover:border-bad cursor-pointer">
-									Lock now
-								</button>
-							</form>
-						}
+						<button type="button" data-bp-lock-now class="rounded border border-line-strong bg-raised px-2.5 py-1 text-xs text-ink hover:border-accent cursor-pointer shrink-0">
+							Lock now
+						</button>
 					</div>
-					<form method="POST" action="/account/elevate" class="space-y-3 text-xs">
-						if data.NextURL != "" {
-							<input type="hidden" name="next" value={ data.NextURL }/>
-						}
+					<!-- Idle timeout form -->
+					<form method="POST" action="/account/policies" class="space-y-3 border-b border-line pb-4 text-xs">
+						<input type="hidden" name="policy_scope" value="idle"/>
 						<div>
-							<label class="block text-mute mb-1">Current password</label>
-							<input type="password" name="password" required autocomplete="current-password" class="w-full rounded border border-line bg-well px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"/>
+							<label for="idle-lock-select" class="block text-mute mb-1">Lock after idle</label>
+							<select
+								id="idle-lock-select"
+								name="idle_lock_minutes"
+								class="w-full rounded border border-line bg-well px-3 py-2 text-xs text-ink focus:border-accent focus:outline-none"
+							>
+								<option value="5" selected?={ data.IdleLockMinutes == 5 }>5 minutes</option>
+								<option value="15" selected?={ data.IdleLockMinutes == 15 }>15 minutes (default)</option>
+								<option value="30" selected?={ data.IdleLockMinutes == 30 }>30 minutes</option>
+								<option value="60" selected?={ data.IdleLockMinutes == 60 }>1 hour</option>
+								<option value="0" selected?={ data.IdleLockMinutes == 0 }>Never</option>
+							</select>
 						</div>
-						if data.TOTPEnabled {
+						if data.TOTPConfigured && data.TOTPEnabled && data.TOTPOnSensitive {
 							<div>
-								<label class="block text-mute mb-1">Authenticator code (6 digits)</label>
-								<input type="text" name="totp_code" required autocomplete="one-time-code" placeholder="123456" class="w-full rounded border border-line bg-well px-3 py-2 font-mono text-sm text-ink focus:border-accent focus:outline-none"/>
+								<label class="block text-mute mb-1">2FA code <span class="text-faint">(required only if increasing or disabling timeout)</span></label>
+								<input type="text" name="totp_code" autocomplete="one-time-code" placeholder="123456" class="w-full rounded border border-line bg-well px-3 py-1.5 font-mono text-xs text-ink focus:border-accent focus:outline-none"/>
 							</div>
 						}
-						<button type="submit" class="rounded bg-accent px-4 py-2 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
-							if meta.IsElevated() {
-								Extend elevated window (+15m)
-							} else {
-								Unlock elevated mode (15m)
-							}
+						<button type="submit" class="rounded border border-line-strong bg-raised px-3.5 py-1.5 text-xs font-medium text-ink hover:border-accent cursor-pointer">
+							Save idle timeout
 						</button>
 					</form>
+					<!-- Quick-Unlock PIN -->
+					<div class="space-y-3 text-xs">
+						<div class="flex items-center justify-between gap-2">
+							<h3 class="text-xs font-semibold text-ink">Quick-unlock PIN (4–8 digits)</h3>
+							if data.HasPIN {
+								<span class="font-mono text-[11px] text-good">Configured ({ strconv.Itoa(data.PINLen) } digits)</span>
+							} else {
+								<span class="font-mono text-[11px] text-mute">Not set</span>
+							}
+						</div>
+						<p class="text-[11px] text-mute leading-relaxed">
+							Default unlock method on the lock screen (unless <em>Require 2FA on unlock</em> is turned on). After 5 wrong tries, PIN unlock locks out until you unlock with your password or 2FA code.
+						</p>
+						<form method="POST" action="/account/pin" class="space-y-2.5">
+							<div class="grid grid-cols-2 gap-2.5">
+								<div>
+									<label class="block text-mute mb-1">
+										if data.HasPIN {
+											New PIN
+										} else {
+											PIN (4–8 digits)
+										}
+									</label>
+									<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" required placeholder="••••" class="w-full rounded border border-line bg-well px-3 py-1.5 font-mono text-sm tracking-[0.2em] text-ink focus:border-accent focus:outline-none"/>
+								</div>
+								<div>
+									<label class="block text-mute mb-1">Confirm PIN</label>
+									<input type="password" name="confirm_pin" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" required placeholder="••••" class="w-full rounded border border-line bg-well px-3 py-1.5 font-mono text-sm tracking-[0.2em] text-ink focus:border-accent focus:outline-none"/>
+								</div>
+							</div>
+							<div>
+								if data.TOTPConfigured && data.TOTPEnabled && data.TOTPOnSensitive {
+									<label class="block text-mute mb-1">2FA code to confirm</label>
+									<input type="text" name="credential" required autocomplete="one-time-code" placeholder="123456" class="w-full rounded border border-line bg-well px-3 py-1.5 font-mono text-xs text-ink focus:border-accent focus:outline-none"/>
+								} else {
+									<label class="block text-mute mb-1">Current password to confirm</label>
+									<input type="password" name="credential" required autocomplete="current-password" class="w-full rounded border border-line bg-well px-3 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"/>
+								}
+							</div>
+							<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
+								if data.HasPIN {
+									Update PIN
+								} else {
+									Set quick-unlock PIN
+								}
+							</button>
+						</form>
+						if data.HasPIN {
+							<details class="rounded border border-line bg-well/50 p-3">
+								<summary class="cursor-pointer text-mute hover:text-ink">Remove PIN</summary>
+								<form method="POST" action="/account/pin/remove" class="space-y-2.5 mt-2.5" data-confirm="Remove your quick-unlock PIN? You will unlock after idle with your password or 2FA code.">
+									<div>
+										if data.TOTPConfigured && data.TOTPEnabled && data.TOTPOnSensitive {
+											<label class="block text-mute mb-1">2FA code</label>
+											<input type="text" name="credential" required autocomplete="one-time-code" placeholder="123456" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-xs text-ink"/>
+										} else {
+											<label class="block text-mute mb-1">Current password</label>
+											<input type="password" name="credential" required autocomplete="current-password" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-xs text-ink"/>
+										}
+									</div>
+									<button type="submit" class="rounded border border-bad/45 bg-bad/15 px-3 py-1.5 text-xs text-red-200 hover:bg-bad/25 cursor-pointer">Remove PIN</button>
+								</form>
+							</details>
+						}
+					</div>
 				</section>
-				<!-- Two-Factor Authentication -->
+				<!-- Right Column: Optional, Toggleable Two-Factor Authentication + Granular Rules -->
 				<section id="totp" class="rounded-md border border-line bg-panel p-5 space-y-4">
 					<div>
 						<h2 class="text-sm font-semibold text-ink">Two-factor authentication (TOTP)</h2>
-						<p class="text-xs text-mute mt-0.5">Required before enabling remote <code class="font-mono text-ink">arcus</code> apply on any host.</p>
+						<p class="text-xs text-mute mt-0.5">Optional, but recommended. Choose exactly where 2FA is enforced, or toggle it off without losing your setup.</p>
 					</div>
-					if !data.TOTPEnabled {
+					if !data.TOTPConfigured {
 						if data.PendingSecret != "" {
 							<div class="rounded border border-accent/40 bg-accent/10 p-3.5 space-y-3 text-xs">
 								<div class="font-medium text-ink">Scan this QR code with your authenticator app</div>
@@ -287,9 +792,7 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 										<label class="block text-mute mb-1">Enter 6-digit code to confirm</label>
 										<input type="text" name="code" required autocomplete="one-time-code" placeholder="123456" class="w-full rounded border border-line bg-well px-3 py-2 font-mono text-sm text-ink focus:border-accent focus:outline-none"/>
 									</div>
-									<div class="flex items-center gap-2">
-										<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Confirm &amp; enable 2FA</button>
-									</div>
+									<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Confirm &amp; enable 2FA</button>
 								</form>
 								<form method="POST" action="/account/2fa/cancel">
 									<button type="submit" class="text-[11px] text-mute hover:text-ink cursor-pointer">Cancel setup</button>
@@ -298,7 +801,7 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 						} else {
 							<form method="POST" action="/account/2fa/start" class="space-y-3 text-xs">
 								<div>
-									<label class="block text-mute mb-1">Confirm current password to begin 2FA setup</label>
+									<label class="block text-mute mb-1">Current password to begin 2FA setup</label>
 									<input type="password" name="current_password" required autocomplete="current-password" class="w-full rounded border border-line bg-well px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"/>
 								</div>
 								<button type="submit" class="rounded bg-accent px-4 py-2 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
@@ -306,38 +809,112 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 								</button>
 							</form>
 						}
-					} else {
-						<div class="rounded border border-good/30 bg-good/10 px-3 py-2 text-xs text-emerald-200 flex items-center justify-between">
+					} else if data.TOTPEnabled {
+						<div class="rounded border border-good/30 bg-good/10 px-3 py-2 text-xs text-emerald-200 flex items-center justify-between gap-2">
 							<span>Authenticator app is active.</span>
 							<span class="font-mono">{ strconv.Itoa(data.UnusedRecoveryCodes) } recovery codes left</span>
 						</div>
-						<details class="rounded border border-line bg-well/60 p-3 text-xs">
-							<summary class="cursor-pointer font-medium text-ink">Regenerate recovery codes</summary>
-							<form method="POST" action="/account/2fa/recovery" class="space-y-2.5 mt-3">
-								<div>
-									<label class="block text-mute mb-1">Current password</label>
-									<input type="password" name="current_password" required autocomplete="current-password" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-xs text-ink"/>
+						<!-- Granular 2FA Enforcement Rules -->
+						<form method="POST" action="/account/policies" class="space-y-3 border-b border-line pb-4 text-xs">
+							<input type="hidden" name="policy_scope" value="2fa"/>
+							<div class="fleet-section-label">Require 2FA for</div>
+							<div class="space-y-2">
+								<label class="flex items-start gap-2.5 cursor-pointer">
+									<input type="checkbox" name="totp_on_login" value="1" checked?={ data.TOTPOnLogin } class="mt-0.5 rounded border-line bg-well"/>
+									<span>
+										<span class="text-ink font-medium block">Signing in</span>
+										<span class="text-[11px] text-mute">Ask for a 2FA code after your password when starting a new session.</span>
+									</span>
+								</label>
+								<label class="flex items-start gap-2.5 cursor-pointer">
+									<input type="checkbox" name="totp_on_unlock" value="1" checked?={ data.TOTPOnUnlock } class="mt-0.5 rounded border-line bg-well"/>
+									<span>
+										<span class="text-ink font-medium block">Unlocking after idle</span>
+										<span class="text-[11px] text-mute">Require a 2FA code on the lock screen (leave off to unlock with your PIN or password).</span>
+									</span>
+								</label>
+								<label class="flex items-start gap-2.5 cursor-pointer">
+									<input type="checkbox" name="totp_on_fleet" value="1" checked?={ data.TOTPOnFleet } class="mt-0.5 rounded border-line bg-well"/>
+									<span>
+										<span class="text-ink font-medium block">Remote Fleet apply &amp; merge</span>
+										<span class="text-[11px] text-mute">Prompt for a 6-digit 2FA code inside the confirmation dialog before running remote <code class="font-mono">arcus</code> mutations.</span>
+									</span>
+								</label>
+								<label class="flex items-start gap-2.5 cursor-pointer">
+									<input type="checkbox" name="totp_on_sensitive" value="1" checked?={ data.TOTPOnSensitive } class="mt-0.5 rounded border-line bg-well"/>
+									<span>
+										<span class="text-ink font-medium block">Security &amp; PIN changes</span>
+										<span class="text-[11px] text-mute">Use a 2FA code (instead of password) to update your PIN or relax security rules.</span>
+									</span>
+								</label>
+							</div>
+							if data.TOTPOnSensitive {
+								<div class="pt-1">
+									<label class="block text-mute mb-1">2FA code <span class="text-faint">(needed only when unchecking an active rule)</span></label>
+									<input type="text" name="totp_code" autocomplete="one-time-code" placeholder="123456" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-xs text-ink focus:border-accent focus:outline-none"/>
 								</div>
-								<div>
-									<label class="block text-mute mb-1">TOTP or recovery code</label>
-									<input type="text" name="code" required autocomplete="one-time-code" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-xs text-ink"/>
-								</div>
-								<button type="submit" class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Generate 8 new codes</button>
-							</form>
-						</details>
+							}
+							<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Save 2FA rules</button>
+						</form>
+						<!-- Two ways to disable: 1. Toggle Off (keep setup)  2. Remove permanently -->
+						<div class="space-y-2 text-xs">
+							<details class="rounded border border-amber-500/35 bg-amber-500/5 p-3">
+								<summary class="cursor-pointer font-medium text-amber-200">Toggle 2FA off (keep setup saved)</summary>
+								<form method="POST" action="/account/2fa/toggle" class="space-y-2.5 mt-2.5" data-confirm="Toggle 2FA off? Your authenticator secret and recovery codes stay saved so you can toggle 2FA back on anytime, but 2FA checks will be skipped while off.">
+									<input type="hidden" name="enable" value="0"/>
+									<p class="text-[11px] text-mute">Pauses all 2FA prompts without deleting your authenticator secret or recovery codes.</p>
+									<div>
+										<label class="block text-mute mb-1">2FA or recovery code</label>
+										<input type="text" name="code" required autocomplete="one-time-code" placeholder="123456" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-xs text-ink"/>
+									</div>
+									<button type="submit" class="rounded border border-amber-500/50 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-100 hover:bg-amber-500/25 cursor-pointer">Toggle 2FA off</button>
+								</form>
+							</details>
+							<details class="rounded border border-line bg-well/60 p-3">
+								<summary class="cursor-pointer font-medium text-ink">Regenerate recovery codes</summary>
+								<form method="POST" action="/account/2fa/recovery" class="space-y-2.5 mt-2.5">
+									<div>
+										<label class="block text-mute mb-1">2FA or recovery code</label>
+										<input type="text" name="code" required autocomplete="one-time-code" placeholder="123456" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-xs text-ink"/>
+									</div>
+									<button type="submit" class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Generate 8 new codes</button>
+								</form>
+							</details>
+							<details class="rounded border border-bad/30 bg-bad/5 p-3">
+								<summary class="cursor-pointer font-medium text-red-200">Remove 2FA permanently</summary>
+								<form method="POST" action="/account/2fa/remove" class="space-y-2.5 mt-2.5" data-confirm="Permanently remove two-factor authentication and delete your saved secret and recovery codes? Other sessions will be signed out.">
+									<p class="text-[11px] text-mute">Deletes your authenticator secret and recovery codes. You will need to scan a new QR code to re-enable later.</p>
+									<div>
+										<label class="block text-mute mb-1">2FA or recovery code</label>
+										<input type="text" name="credential" required autocomplete="one-time-code" placeholder="123456" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-xs text-ink"/>
+									</div>
+									<button type="submit" class="rounded border border-bad/50 bg-bad/20 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-bad/30 cursor-pointer">Remove 2FA permanently</button>
+								</form>
+							</details>
+						</div>
+					} else {
+						<!-- Configured, currently Toggled OFF (Paused) -->
+						<div class="rounded border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100 flex items-center justify-between gap-2">
+							<span>2FA is toggled off (setup kept).</span>
+							<span class="font-mono text-amber-200">{ strconv.Itoa(data.UnusedRecoveryCodes) } codes saved</span>
+						</div>
+						<form method="POST" action="/account/2fa/toggle" class="space-y-3 text-xs border-b border-line pb-4">
+							<input type="hidden" name="enable" value="1"/>
+							<p class="text-[11px] text-mute">Enter a live 6-digit code from your authenticator app to turn 2FA back on immediately — no QR re-scan needed.</p>
+							<div>
+								<label class="block text-mute mb-1">6-digit authenticator code</label>
+								<input type="text" name="code" required autocomplete="one-time-code" placeholder="123456" class="w-full rounded border border-line bg-well px-3 py-2 font-mono text-sm text-ink focus:border-accent focus:outline-none"/>
+							</div>
+							<button type="submit" class="rounded bg-accent px-4 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Turn 2FA back on</button>
+						</form>
 						<details class="rounded border border-bad/30 bg-bad/5 p-3 text-xs">
-							<summary class="cursor-pointer font-medium text-red-200">Disable two-factor authentication</summary>
-							<form method="POST" action="/account/2fa/disable" class="space-y-2.5 mt-3">
-								<p class="text-[11px] text-mute">Disabling 2FA blocks remote fleet mutations until re-enabled and signs out all other sessions.</p>
+							<summary class="cursor-pointer font-medium text-red-200">Remove saved 2FA setup permanently</summary>
+							<form method="POST" action="/account/2fa/remove" class="space-y-2.5 mt-2.5" data-confirm="Permanently delete your saved 2FA secret and recovery codes?">
 								<div>
 									<label class="block text-mute mb-1">Current password</label>
-									<input type="password" name="current_password" required autocomplete="current-password" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-xs text-ink"/>
+									<input type="password" name="credential" required autocomplete="current-password" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-xs text-ink"/>
 								</div>
-								<div>
-									<label class="block text-mute mb-1">TOTP or recovery code</label>
-									<input type="text" name="code" required autocomplete="one-time-code" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-xs text-ink"/>
-								</div>
-								<button type="submit" class="rounded border border-bad/50 bg-bad/20 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-bad/30 cursor-pointer">Disable 2FA</button>
+								<button type="submit" class="rounded border border-bad/50 bg-bad/20 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-bad/30 cursor-pointer">Remove 2FA permanently</button>
 							</form>
 						</details>
 					}
@@ -388,7 +965,7 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 								<th class="px-4 py-2.5 font-medium">Session</th>
 								<th class="px-4 py-2.5 font-medium">Remote</th>
 								<th class="px-4 py-2.5 font-medium">Created</th>
-								<th class="px-4 py-2.5 font-medium">Elevated</th>
+								<th class="px-4 py-2.5 font-medium">State</th>
 								<th class="px-4 py-2.5 font-medium text-right">Action</th>
 							</tr>
 						</thead>
@@ -406,10 +983,10 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 									<td class="px-4 py-2.5 font-mono text-mute">{ s.RemoteAddr }</td>
 									<td class="px-4 py-2.5 font-mono text-mute">{ s.CreatedAt.UTC().Format("2006-01-02 15:04") } UTC</td>
 									<td class="px-4 py-2.5 font-mono">
-										if s.IsElevated(time.Now().UTC()) {
-											<span class="text-amber-200">Yes</span>
+										if s.IsLocked(time.Now().UTC()) {
+											<span class="text-amber-300">Locked</span>
 										} else {
-											<span class="text-faint">No</span>
+											<span class="text-good">Active</span>
 										}
 									</td>
 									<td class="px-4 py-2.5 text-right">
@@ -419,7 +996,7 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 												<button type="submit" class="rounded border border-line bg-raised px-2.5 py-1 text-[11px] text-mute hover:text-red-200 hover:border-bad/40 cursor-pointer">Revoke</button>
 											</form>
 										} else {
-											<span class="text-[11px] text-faint">Active</span>
+											<span class="text-[11px] text-mute">Current</span>
 										}
 									</td>
 								</tr>
@@ -430,6 +1007,28 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 			</section>
 		</div>
 	}
+}
+
+func normalizeLockMethod(d LockViewData) string {
+	if d.Require2FAOnly {
+		return "totp"
+	}
+	switch d.DefaultMethod {
+	case "pin":
+		if d.HasPIN && !d.PINLockedOut {
+			return "pin"
+		}
+	case "totp":
+		if d.TOTPConfigured {
+			return "totp"
+		}
+	case "password":
+		return "password"
+	}
+	if d.HasPIN && !d.PINLockedOut {
+		return "pin"
+	}
+	return "password"
 }
 
 func authAutocomplete(mode string) string {

@@ -294,6 +294,116 @@ body {
   color: var(--color-mute);
 }
 
+/* Auth & Lock Screen Architectural Surfaces */
+.bp-auth-backdrop {
+  background-color: #0b0d11;
+  background-image:
+    radial-gradient(62% 52% at 24% 38%, rgba(47, 124, 246, 0.14), transparent 68%),
+    radial-gradient(48% 42% at 84% 78%, rgba(20, 184, 166, 0.07), transparent 64%),
+    radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 22px 22px;
+}
+
+.bp-auth-shell {
+  background: rgba(24, 27, 32, 0.94);
+  border: 1px solid #2c3340;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 32px 84px rgba(0, 0, 0, 0.68),
+    0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+.bp-auth-hero {
+  background:
+    radial-gradient(85% 70% at 32% 28%, rgba(47, 124, 246, 0.14), transparent 72%),
+    linear-gradient(180deg, rgba(13, 16, 22, 0.96) 0%, rgba(16, 19, 25, 0.98) 100%);
+}
+
+.bp-lock-overlay {
+  backdrop-filter: blur(14px) saturate(110%);
+  -webkit-backdrop-filter: blur(14px) saturate(110%);
+  background:
+    radial-gradient(46% 38% at 50% 34%, rgba(47, 124, 246, 0.14), transparent 70%),
+    rgba(9, 11, 15, 0.72);
+}
+
+body.bp-locked > :not(#bp-lock-overlay) {
+  filter: blur(12px) saturate(85%);
+  pointer-events: none;
+  user-select: none;
+  transition: filter 160ms ease;
+}
+
+.bp-lock-card {
+  background: rgba(24, 27, 32, 0.96);
+  border: 1px solid #323a48;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 28px 72px rgba(0, 0, 0, 0.72);
+}
+
+.bp-lock-emblem {
+  background: radial-gradient(circle at 35% 30%, rgba(47, 124, 246, 0.28), rgba(47, 124, 246, 0.08) 72%);
+  border: 1px solid rgba(47, 124, 246, 0.42);
+  box-shadow:
+    0 0 24px rgba(47, 124, 246, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.bp-pin-digit {
+  width: 44px;
+  height: 52px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-well);
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 600;
+  text-align: center;
+  caret-color: var(--color-accent);
+  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+}
+
+.bp-pin-digit:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  background: #10141c;
+  box-shadow: 0 0 0 3px rgba(47, 124, 246, 0.2);
+}
+
+.bp-pin-digit.bp-pin-filled {
+  border-color: rgba(47, 124, 246, 0.55);
+}
+
+@keyframes bp-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+.bp-shake {
+  animation: bp-shake 320ms ease-in-out;
+}
+
+@keyframes bp-flow-dash {
+  to { stroke-dashoffset: -28; }
+}
+
+.bp-schematic-flow {
+  stroke-dasharray: 5 9;
+  animation: bp-flow-dash 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bp-schematic-flow,
+  .bp-shake {
+    animation: none;
+  }
+}
+
 .bp-tab {
   position: relative;
   padding: 8px 10px 9px;

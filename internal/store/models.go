@@ -7,33 +7,121 @@ import (
 
 // User represents an authenticated administrator account.
 type User struct {
-	ID           int64
-	Username     string
-	PasswordHash string
-	TOTPSecret   string
-	TOTPEnabled  bool
-	TOTPLastStep int64
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID              int64
+	Username        string
+	PasswordHash    string
+	TOTPSecret      string
+	TOTPConfigured  bool
+	TOTPEnabled     bool
+	TOTPLastStep    int64
+	TOTPOnLogin     bool
+	TOTPOnUnlock    bool
+	TOTPOnFleet     bool
+	TOTPOnSensitive bool
+	PINHash         string
+	PINLen          int
+	IdleLockMinutes int
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// Effective2FAOnLogin reports whether 2FA is active and required for sign-in.
+func (u User) Effective2FAOnLogin() bool { return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnLogin }
+
+// Effective2FAOnUnlock reports whether 2FA is active and required to unlock an idle session.
+func (u User) Effective2FAOnUnlock() bool { return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnUnlock }
+
+// Effective2FAOnFleet reports whether 2FA is active and required for remote fleet mutations.
+func (u User) Effective2FAOnFleet() bool { return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnFleet }
+
+// Effective2FAOnSensitive reports whether 2FA is active and required for sensitive account/backup actions.
+func (u User) Effective2FAOnSensitive() bool {
+	return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnSensitive
+}
+
+// HasPIN reports whether the user has configured a quick-unlock PIN.
+func (u User) HasPIN() bool { return u.PINHash != "" && u.PINLen >= 4 }
+
+// AuthPolicyUpdate carries user-configurable 2FA scope toggles and idle-lock duration.
+type AuthPolicyUpdate struct {
+	TOTPOnLogin     bool
+	TOTPOnUnlock    bool
+	TOTPOnFleet     bool
+	TOTPOnSensitive bool
+	IdleLockMinutes int
 }
 
 // Session represents a hashed active browser session.
 type Session struct {
-	TokenHash     string
-	UserID        int64
-	Username      string
-	TOTPEnabled   bool
-	ElevatedUntil *time.Time
-	ExpiresAt     time.Time
-	CreatedAt     time.Time
-	UserAgent     string
-	RemoteAddr    string
-	IsCurrent     bool
+	TokenHash         string
+	UserID            int64
+	Username          string
+	TOTPConfigured    bool
+	TOTPEnabled       bool
+	TOTPOnLogin       bool
+	TOTPOnUnlock      bool
+	TOTPOnFleet       bool
+	TOTPOnSensitive   bool
+	HasPIN            bool
+	PINLen            int
+	IdleLockMinutes   int
+	LastActivityAt    time.Time
+	LockedAt          *time.Time
+	PINFailedAttempts int
+	ExpiresAt         time.Time
+	CreatedAt         time.Time
+	UserAgent         string
+	RemoteAddr        string
+	IsCurrent         bool
 }
 
-// IsElevated reports whether the session currently holds an active elevated-action grant.
-func (s Session) IsElevated(now time.Time) bool {
-	return s.ElevatedUntil != nil && s.ElevatedUntil.After(now)
+const MaxPINLockAttempts = 5
+
+// IsLocked reports whether the session is explicitly locked or has exceeded its idle-lock window.
+func (s Session) IsLocked(now time.Time) bool {
+	if s.LockedAt != nil {
+		return true
+	}
+	if s.IdleLockMinutes > 0 && !s.LastActivityAt.IsZero() {
+		return now.Sub(s.LastActivityAt) >= time.Duration(s.IdleLockMinutes)*time.Minute
+	}
+	return false
+}
+
+// PINLockedOut reports whether too many failed PIN unlock attempts occurred during the current lock.
+func (s Session) PINLockedOut() bool {
+	return s.PINFailedAttempts >= MaxPINLockAttempts
+}
+
+// Effective2FAOnLogin reports whether 2FA is active and required on login.
+func (s Session) Effective2FAOnLogin() bool {
+	return s.TOTPConfigured && s.TOTPEnabled && s.TOTPOnLogin
+}
+
+// Effective2FAOnUnlock reports whether 2FA is active and required to unlock an idle session.
+func (s Session) Effective2FAOnUnlock() bool {
+	return s.TOTPConfigured && s.TOTPEnabled && s.TOTPOnUnlock
+}
+
+// Effective2FAOnFleet reports whether 2FA is active and required for remote fleet mutations.
+func (s Session) Effective2FAOnFleet() bool {
+	return s.TOTPConfigured && s.TOTPEnabled && s.TOTPOnFleet
+}
+
+// Effective2FAOnSensitive reports whether 2FA is active and required for sensitive security/backup actions.
+func (s Session) Effective2FAOnSensitive() bool {
+	return s.TOTPConfigured && s.TOTPEnabled && s.TOTPOnSensitive
+}
+
+// DefaultUnlockMethod returns the preferred unlock control for the lock screen ("totp" | "pin" | "password").
+func (s Session) DefaultUnlockMethod() string {
+	if s.Effective2FAOnUnlock() {
+		return "totp"
+	}
+	if s.HasPIN && !s.PINLockedOut() {
+		return "pin"
+	}
+	return "password"
 }
 
 // AuthChallenge represents a short-lived pending 2FA login or enrollment challenge.
