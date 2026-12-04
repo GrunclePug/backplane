@@ -19,8 +19,8 @@ A self-hosted server rack designer, live UniFi/homelab visualizer, and control p
 * **Site-scoped IPAM & VLANs**: numeric IPv4/IPv6 sorting, one-click Next Free IP allocation, in-place editing, live conflict detection without overwriting static/reserved allocations, and site-scoped reconciliation from live inventory.
 * **Health probes & incident alerting**: hybrid ICMP, TCP, and HTTP monitors with optional self-signed TLS skip, consecutive-failure flap damping, tracked open/resolved incidents, device-linked health badges in the rack elevation, and retried status-checked Discord or generic JSON webhooks with a built-in Test button.
 * **Custom & public LAN kiosk dashboards**: compose live rack elevations, switch port strips, metric tiles with editable warning/danger thresholds, probe groups, IPAM summaries, and editable quick-link cards. Dashboards start private by default and can be toggled to read-only public LAN kiosks at `/d/<slug>` (with optional `?token=` and iframe support).
-* **Fleet (`arcus` over SSH)**: manage Arch and Debian/Ubuntu machines running `arcus` from **Fleet** (`/fleet`) and the shared **Arcus** tab inside Rack Studio. Hosts default to read-only status, doctor, fetch, and secret-safe diff previews; opted-in hosts support reviewed `-plan-hash`-bound remote apply, fast-forward dot merges, and sequential batch approvals.
-* **Hardened session auth, 2FA & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login with optional RFC 6238 TOTP 2FA and single-use recovery codes, 15-minute elevated sessions (`/account`), session revocation, per-IP and per-user rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging.
+* **Fleet (`arcus` & `tend` over SSH)**: manage Arch and Debian/Ubuntu machines running [`arcus`](https://github.com/grunclepug/arcus) and [`tend`](https://github.com/grunclepug/tend) from **Fleet** (`/fleet`) and the shared **Arcus** tab inside Rack Studio. Hosts default to read-only status, doctor, fetch, pending-update checks, and secret-safe diff previews; opted-in hosts support reviewed `-plan-hash`-bound remote apply, fast-forward dot merges, full or no-package system updates, T3 service restarts, and a deduplicated Fleet-wide Pending AUR Review queue (diff inspection, on-demand cached AI advice, and typed-name approval via [`aurlock`](https://github.com/grunclepug/aurlock)).
+* **Hardened session auth, idle lock, 2FA & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login, automatic idle session locking with optional quick-unlock PIN, optional RFC 6238 TOTP 2FA (inline SVG QR enrollment, single-use recovery codes, and granular per-action policies for login, unlock, Fleet mutations, and sensitive backups under `/account`), active session revocation, per-IP and per-user rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging.
 * **Backups, JSON export/import & SQLite snapshots**: one-click `VACUUM INTO` hot SQLite downloads, scheduled local snapshots with automatic retention pruning, and portable secret-free JSON config export/import (atomic `merge` or `replace` with automatic pre-import safety snapshots) under **Backups** (`/backups`).
 * **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS (auto-detected x64/arm64 with pinned SHA-256 verification), vendored HTMX 2.0.10, and SQLite via `modernc.org/sqlite`.
 
@@ -31,6 +31,17 @@ A self-hosted server rack designer, live UniFi/homelab visualizer, and control p
 * Go 1.27.4 or newer
 * Make
 * `ping` utility in `PATH` (only if using ICMP probes)
+
+### Download
+
+Each release on GitHub includes a static `backplane` binary and `sha256sums.txt`:
+
+```sh
+curl -fsSLO https://github.com/grunclepug/backplane/releases/latest/download/backplane
+curl -fsSLO https://github.com/grunclepug/backplane/releases/latest/download/sha256sums.txt
+sha256sum -c --ignore-missing sha256sums.txt
+sudo install -m 755 backplane /usr/local/bin/backplane
+```
 
 ### Build
 
@@ -104,22 +115,37 @@ Settings are read from environment variables, loaded from `-env` (default `.env`
 | | `-healthcheck` | | Probe the running instance's `/healthz` endpoint and exit `0` if healthy |
 | | `-version` | | Print version and exit |
 
-## Fleet (`arcus`) & Security Model
+## Fleet (`arcus` & `tend`) & Security Model
 
-Backplane can monitor and operate Linux hosts running [`arcus`](https://github.com/grunclepug/arcus) over SSH using pure-Go `golang.org/x/crypto/ssh`:
+Backplane can monitor and operate Linux hosts running [`arcus`](https://github.com/grunclepug/arcus) and [`tend`](https://github.com/grunclepug/tend) over SSH using pure-Go `golang.org/x/crypto/ssh`:
 
-* **Trust model**: Enabling **Allow Remote Apply** on a managed host paired with the `arcus` `sudoers` rule grants Backplane **root-equivalent execution** on that host (the same trust class as Ansible, Salt, or root SSH). Managed hosts default to **plan-only / read-only** (`allow_remote_apply = false`), where Backplane runs status, doctor, fetch, and diff previews and renders a validated copyable `ssh -t` command to run interactively.
-* **Mutation gates**: Enabling remote apply or running any remote mutation requires per-host `allow_remote_apply` opt-in, administrator TOTP 2FA enabled on `/account`, an active 15-minute **Elevated Mode** session, and HTTPS transport (`BACKPLANE_SECURE_COOKIES=true`; `BACKPLANE_INSECURE_LOCAL_FLEET=true` is strictly for local development). In addition:
+* **Trust model**: Enabling **Allow Remote Apply** on a managed host paired with the `arcus` or `tend` AUR `sudoers` rules grants Backplane **root-equivalent execution** on that host (the same trust class as Ansible, Salt, or root SSH). Managed hosts default to **plan-only / read-only** (`allow_remote_apply = false`), where Backplane runs status, doctor, fetch, pending-update checks, and diff previews and renders validated copyable `ssh -t` commands to run interactively.
+* **Mutation gates**: Enabling remote apply or running any remote mutation requires an unlocked administrator session, per-host `allow_remote_apply` opt-in, an inline TOTP code when **Fleet mutations** 2FA is enabled under `/account`, and HTTPS transport (`BACKPLANE_SECURE_COOKIES=true`; `BACKPLANE_INSECURE_LOCAL_FLEET=true` is strictly for local development). In addition:
   * **`Merge & Plan`** requires a tracked `dot` repository recorded by `Check` and pins the exact commit SHA from this host's latest succeeded `Fetch` (verifying expected branch and clean tree; runs as the SSH user without requiring `sudo_ready` or a prior plan hash).
   * **`Apply` / `on` / `off` / `rollback` / batch apply** additionally require a verified `sudo_ready` probe, a clean tracked `dot` repository, a non-interactive plan, and a freshly reviewed single-use `-plan-hash`.
+  * **System updates (`tend`) & AUR review**: hosts with `/usr/local/bin/tend` report pending OS/AUR updates, advisories (`.pacnew`/`.dpkg-dist`, rebuilds, reboot-required, `t3code.service` drift), and support **Full Update** (pinned `--dot-rev` + bound `--plan-hash`), **Update (no packages)**, and **Restart T3**. Clean-bump AUR auto-approval (`allow_auto_approve_clean_aur`) is explicit per-host opt-in, defaults to off (and resets on backup import or SSH target change), and propagates approvals fleet-wide through `dot`. Non-clean or flagged AUR updates appear in the deduplicated **Pending AUR Review** card with diff inspection, on-demand cached AI advice, and typed package-name approval (disabled on truncated diffs in favor of copyable `ssh -t`).
 * **SSH key & `known_hosts`**: Set both `BACKPLANE_SSH_KEY_PATH` (dedicated service key, mounted read-only under `/ssh` in `docker-compose.yml` with mode `0600`) and `BACKPLANE_SSH_KNOWN_HOSTS`. Backplane never performs trust-on-first-use; verify each host's public key fingerprint out-of-band against a trusted source before adding it to `known_hosts`. Because `golang.org/x/crypto/ssh` connects directly over TCP to each host's address and port, **`~/.ssh/config` and `ProxyJump` are not used** — managed hosts must be directly reachable over LAN, VPN, or Tailscale.
-* **Remote host setup**: Install `arcus` at `/usr/local/bin/arcus` and grant passwordless sudo only for `exec-system` stages on hosts where you want remote apply:
+* **Remote host setup**: Install `arcus` at `/usr/local/bin/arcus` (and optionally `tend` at `/usr/local/bin/tend`) and grant passwordless sudo only for the explicit `exec-system` operations on hosts where you want remote mutations:
 
 ```sudoers
+# arcus remote apply
 <ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/arcus exec-system -stage *
+
+# tend — Arch repo upgrades only
+<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/tend exec-system -proto 1 -op probe
+<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/tend exec-system -proto 1 -op pacman-upgrade
+
+# tend — Arch optional remote AUR installs (root-equivalent; opted-in hosts only)
+<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/tend exec-system -proto 1 -op pacman-deps -- *
+<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/tend exec-system -proto 1 -op pacman-install-aur -- *
+<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/tend exec-system -proto 1 -op pacman-remove -- *
+
+# tend — Debian / Ubuntu repo upgrades
+<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/tend exec-system -proto 1 -op probe
+<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/tend exec-system -proto 1 -op apt-upgrade
 ```
 
-*(On hosts running `sudo-rs` builds that reject trailing wildcards after flags, fall back to `/usr/local/bin/arcus exec-system *` — never bare `/usr/local/bin/arcus`.)*
+*(On hosts running `sudo-rs` builds that reject trailing wildcards after flags, fall back to `/usr/local/bin/arcus exec-system *` — never bare `/usr/local/bin/arcus` or `/usr/local/bin/tend`.)*
 * **Reverse proxy**: Always terminate TLS in front of Backplane with `BACKPLANE_SECURE_COOKIES=true` when enabling Fleet mutations. If deploying behind a reverse proxy, set `BACKPLANE_TRUSTED_PROXIES` to the proxy's IP/CIDR so login rate limiting reads the right-most untrusted `X-Forwarded-For` hop instead of sharing one bucket across all users.
 
 ## Integrations
