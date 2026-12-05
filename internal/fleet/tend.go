@@ -370,6 +370,12 @@ func supportedTendSchema(v int) bool {
 	return v == 2
 }
 
+// supportedAurlockSchema validates JSON passed straight through from `aurlock`
+// (`tend diff-aur` and `tend advise-aur`), which uses its own schema v1.
+func supportedAurlockSchema(v int) bool {
+	return v == 1 || v == 2
+}
+
 // ParseTendCheck decodes and validates `tend check --json` stdout.
 // Schema v1 payloads are parsed read-only without legacy feature shims so Backplane
 // can surface an "upgrade tend" notice while refusing mutations.
@@ -435,7 +441,7 @@ func ParseTendCheck(stdout string) (TendCheckReport, error) {
 	return rep, nil
 }
 
-// ParseTendRun decodes and validates `tend run --json` stdout (Schema v1 or v2).
+// ParseTendRun decodes and validates `tend run --json` stdout (Schema v2).
 func ParseTendRun(stdout string) (TendRunReport, error) {
 	var rep TendRunReport
 	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
@@ -447,13 +453,13 @@ func ParseTendRun(stdout string) (TendRunReport, error) {
 	return rep, nil
 }
 
-// ParseTendAURDiff decodes and sanitizes `tend diff-aur --json` stdout (Schema v1 or v2).
+// ParseTendAURDiff decodes and sanitizes `tend diff-aur --json` stdout (aurlock schema v1).
 func ParseTendAURDiff(stdout string) (TendAURDiffReport, error) {
 	var rep TendAURDiffReport
 	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
 		return TendAURDiffReport{}, fmt.Errorf("parse tend diff-aur json: %w", err)
 	}
-	if !supportedTendSchema(rep.SchemaVersion) {
+	if !supportedAurlockSchema(rep.SchemaVersion) {
 		return TendAURDiffReport{}, fmt.Errorf("unsupported tend diff-aur schema_version %d", rep.SchemaVersion)
 	}
 	rep.Diff = StripControlChars(rep.Diff)
@@ -467,13 +473,13 @@ func ParseTendAURDiff(stdout string) (TendAURDiffReport, error) {
 	return rep, nil
 }
 
-// ParseTendAURAdvise decodes and sanitizes `tend advise-aur --json` stdout (Schema v1 or v2).
+// ParseTendAURAdvise decodes and sanitizes `tend advise-aur --json` stdout (aurlock schema v1).
 func ParseTendAURAdvise(stdout string) (TendAURAdviseReport, error) {
 	var rep TendAURAdviseReport
 	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
 		return TendAURAdviseReport{}, fmt.Errorf("parse tend advise-aur json: %w", err)
 	}
-	if !supportedTendSchema(rep.SchemaVersion) {
+	if !supportedAurlockSchema(rep.SchemaVersion) {
 		return TendAURAdviseReport{}, fmt.Errorf("unsupported tend advise-aur schema_version %d", rep.SchemaVersion)
 	}
 	rep.Advice = StripControlChars(rep.Advice)
@@ -481,7 +487,7 @@ func ParseTendAURAdvise(stdout string) (TendAURAdviseReport, error) {
 	return rep, nil
 }
 
-// ParseTendAURApprove decodes `tend approve-aur --json` stdout (Schema v1 or v2).
+// ParseTendAURApprove decodes `tend approve-aur --json` stdout (Schema v2).
 func ParseTendAURApprove(stdout string) (TendAURApproveReport, error) {
 	var rep TendAURApproveReport
 	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
@@ -493,7 +499,7 @@ func ParseTendAURApprove(stdout string) (TendAURApproveReport, error) {
 	return rep, nil
 }
 
-// ParseTendRestart decodes `tend restart <service> --json` or `tend restart-t3 --json` stdout.
+// ParseTendRestart decodes `tend restart <service> --json` stdout (Schema v2).
 func ParseTendRestart(stdout string) (TendRestartReport, error) {
 	var rep TendRestartReport
 	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {

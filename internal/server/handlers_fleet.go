@@ -50,6 +50,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 	var activeJob, latestPreview, latestUnknown *store.FleetJob
 	var latestPreviewPlan *fleet.ArcusPreview
 	var latestResiduals []string
+	seenLatestTendRun := false
 
 	for i := range recentJobs {
 		j := recentJobs[i]
@@ -69,9 +70,12 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 			jc := j
 			latestUnknown = &jc
 		}
-		if len(latestResiduals) == 0 && j.Kind == "tend_run" && (j.Status == "succeeded" || j.Status == "failed") && j.PlanJSON != "" {
-			if rep, rErr := fleet.ParseTendRun(j.PlanJSON); rErr == nil {
-				latestResiduals = fleet.TendRunResiduals(rep)
+		if !seenLatestTendRun && j.Kind == "tend_run" && (j.Status == "succeeded" || j.Status == "failed") {
+			seenLatestTendRun = true
+			if j.PlanJSON != "" && (snapPtr == nil || j.FinishedAt == nil || !snapPtr.CheckedAt.After(*j.FinishedAt)) {
+				if rep, rErr := fleet.ParseTendRun(j.PlanJSON); rErr == nil {
+					latestResiduals = fleet.TendRunResiduals(rep)
+				}
 			}
 		}
 	}

@@ -136,6 +136,20 @@ func TestTendCommandBuildersAndSanitization(t *testing.T) {
 	if cleaned != "+evil\n\tok" {
 		t.Fatalf("StripControlChars = %q, want %q", cleaned, "+evil\n\tok")
 	}
+
+	// diff-aur and advise-aur pass through aurlock's Schema v1 JSON directly (while remaining forward-compatible with v2).
+	if rep, err := ParseTendAURDiff(`{"schema_version":1,"pkgbase":"foo-bin","commit":"` + commit + `","diff":"+pkgver=1.1"}`); err != nil || rep.PkgBase != "foo-bin" {
+		t.Fatalf("ParseTendAURDiff schema v1 failed: rep=%+v err=%v", rep, err)
+	}
+	if _, err := ParseTendAURDiff(`{"schema_version":3,"pkgbase":"foo-bin"}`); err == nil {
+		t.Fatal("expected ParseTendAURDiff to reject schema_version 3")
+	}
+	if rep, err := ParseTendAURAdvise(`{"schema_version":1,"pkgbase":"foo-bin","commit":"` + commit + `","command":"claude","advice":"ok"}`); err != nil || rep.Advice != "ok" {
+		t.Fatalf("ParseTendAURAdvise schema v1 failed: rep=%+v err=%v", rep, err)
+	}
+	if _, err := ParseTendAURAdvise(`{"schema_version":3,"pkgbase":"foo-bin"}`); err == nil {
+		t.Fatal("expected ParseTendAURAdvise to reject schema_version 3")
+	}
 }
 
 func TestTendRefreshReconcileAndAURCache(t *testing.T) {
@@ -167,7 +181,7 @@ func TestTendRefreshReconcileAndAURCache(t *testing.T) {
 				return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","proxmox":false,"sudo_ready":true,"packages_count":3,"packages_major":1,"aur_outdated":[{"pkgbase":"foo-bin","names":["foo-bin"],"installed_version":"1.0-1","aur_version":"1.1-1","installed_commit":"` + dotSHA + `","aur_commit":"` + aurCommit + `","approved":false,"flags":[{"group":"net","text":"curl in build()"}],"clean_bump":false}],"advisories":{"reboot_required":true,"services_pending":[{"name":"t3code","unit":"t3code.service","have_version":"0.1.12","want_version":"0.1.13"}]},"lock_held":false,"run_state":` + rs + `}`}, nil
 			case strings.HasPrefix(cmd, TendBinaryLocal+" advise-aur"):
 				adviseCalls++
-				return bpssh.ExecResult{Stdout: `{"schema_version":2,"pkgbase":"foo-bin","commit":"` + aurCommit + `","command":"claude","advice":"Looks safe."}`}, nil
+				return bpssh.ExecResult{Stdout: `{"schema_version":1,"pkgbase":"foo-bin","commit":"` + aurCommit + `","command":"claude","advice":"Looks safe."}`}, nil
 			case strings.HasPrefix(cmd, TendBinaryLocal+" run"):
 				seenTendRunCmd = cmd
 				if failTendRunUncertain {

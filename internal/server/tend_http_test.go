@@ -42,9 +42,9 @@ func (d *stubTendDialer) Run(_ context.Context, target bpssh.Target, cmd string,
 		if truncFlag {
 			trunc = "true"
 		}
-		return bpssh.ExecResult{Stdout: `{"schema_version":2,"pkgbase":"demo-aur","commit":"2222222222222222222222222222222222222222","head":"2222222222222222222222222222222222222222","is_head":true,"old_version":"1.0-1","new_version":"1.1-1","maintainer":"alice","flags":[{"group":"net","text":"curl <script>alert(1)</script>"}],"diff":"+pkgver=1.1\n+\u001b[31m<script>xss()</script>\u001b[0m","truncated":` + trunc + `}`}, nil
+		return bpssh.ExecResult{Stdout: `{"schema_version":1,"pkgbase":"demo-aur","commit":"2222222222222222222222222222222222222222","head":"2222222222222222222222222222222222222222","is_head":true,"old_version":"1.0-1","new_version":"1.1-1","maintainer":"alice","flags":[{"group":"net","text":"curl <script>alert(1)</script>"}],"diff":"+pkgver=1.1\n+\u001b[31m<script>xss()</script>\u001b[0m","truncated":` + trunc + `}`}, nil
 	case strings.HasPrefix(cmd, fleet.TendBinaryLocal+" advise-aur"), strings.HasPrefix(cmd, fleet.TendBinaryPackage+" advise-aur"):
-		return bpssh.ExecResult{Stdout: `{"schema_version":2,"pkgbase":"demo-aur","commit":"2222222222222222222222222222222222222222","command":"claude","advice":"Advisory verdict: check source URL."}`}, nil
+		return bpssh.ExecResult{Stdout: `{"schema_version":1,"pkgbase":"demo-aur","commit":"2222222222222222222222222222222222222222","command":"claude","advice":"Advisory verdict: check source URL."}`}, nil
 	case strings.HasPrefix(cmd, fleet.TendBinaryLocal+" approve-aur"), strings.HasPrefix(cmd, fleet.TendBinaryPackage+" approve-aur"):
 		return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.3.0","pkgbase":"demo-aur","commit":"2222222222222222222222222222222222222222","approved":true,"install_state":"skipped","approvals":{"status":"pushed","pushed_sha":"3333333333333333333333333333333333333333"},"status":"completed"}`}, nil
 	case strings.Contains(cmd, " run --non-interactive"):
@@ -379,5 +379,112 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 	}, true)
 	if recOSOnly.Code != http.StatusNoContent || !strings.Contains(recOSOnly.Header().Get("HX-Trigger"), "OS packages only") {
 		t.Fatalf("expected os_only queued on dirty host, got %d trig=%q", recOSOnly.Code, recOSOnly.Header().Get("HX-Trigger"))
+	}
+}
+
+func TestFleetOverviewResidualsClearedAfterFreshRefresh(t *testing.T) {
+	ctx := context.Background()
+	dialer := &stubTendDialer{}
+	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, dialer)
+
+	u, err := st.CreateInitialUser(ctx, "admin", "secretpassword123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st.CreateSession(ctx, u.ID, time.Hour, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateManagedHost(ctx, store.ManagedHost{
+		Name:             "arch-box",
+		Address:          "192.0.2.30",
+		SSHPort:          22,
+		SSHUser:          "tester",
+		Enabled:          true,
+		AllowRemoteApply: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dotSHA := strings.Repeat("1", 40)
+	now := time.Now().UTC()
+	if err := st.UpsertManagedHostSnapshot(ctx, store.ManagedHostSnapshot{
+		HostID:     host.ID,
+		CheckedAt:  now.Add(-2 * time.Second),
+		Reachable:  true,
+		DotTracked: true,
+		DotCommit:  dotSHA,
+	}, host.ConfigVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, store.TendSnapshotUpdate{
+		Version:    "0.3.0",
+		TendBin:    fleet.TendBinaryPackage,
+		OSBackend:  "pacman",
+		SudoProbed: true,
+		SudoReady:  true,
+		TendJSON:   `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"lock_held":false}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := st.GetSession(ctx, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "bp-test-residuals", dotSHA, "full", 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompleteFleetJob(ctx, job.ID, store.FleetJobCompletion{
+		Status:   "succeeded",
+		PlanJSON: `{"schema_version":2,"tend_version":"0.3.0","run_id":"bp-test-residuals","status":"completed","stages":[{"stage":"arcus","outcome":"needs_review","summary":"2 pending arcus step(s)"}]}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	getInspector := func() string {
+		req := httptest.NewRequest(http.MethodGet, "/fleet/hosts/1/inspector", nil)
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET inspector = %d: %s", rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+
+	// Immediately after tend_run finishes (snapshot checked_at <= finished_at), Overview displays residuals.
+	beforeRefresh := getInspector()
+	if !strings.Contains(beforeRefresh, "Last run follow-up") || !strings.Contains(beforeRefresh, "2 pending arcus step(s)") {
+		t.Fatalf("expected residuals on Overview right after tend_run:\n%s", beforeRefresh)
+	}
+
+	// After a subsequent Refresh (checked_at > finished_at), stale residuals clear from Overview
+	// while remaining in the Jobs tab.
+	if err := st.UpsertManagedHostSnapshot(ctx, store.ManagedHostSnapshot{
+		HostID:     host.ID,
+		CheckedAt:  time.Now().UTC().Add(2 * time.Second),
+		Reachable:  true,
+		DotTracked: true,
+		DotCommit:  dotSHA,
+	}, host.ConfigVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, store.TendSnapshotUpdate{
+		Version:    "0.3.0",
+		TendBin:    fleet.TendBinaryPackage,
+		OSBackend:  "pacman",
+		SudoProbed: true,
+		SudoReady:  true,
+		TendJSON:   `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"lock_held":false}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterRefresh := getInspector()
+	if strings.Contains(afterRefresh, "Last run follow-up") {
+		t.Fatalf("expected stale Overview residuals to clear after fresh Refresh:\n%s", afterRefresh)
+	}
+	if !strings.Contains(afterRefresh, "All clean") || !strings.Contains(afterRefresh, "Follow-up items:") {
+		t.Fatalf("expected All clean on Overview and historical Follow-up items in Jobs tab:\n%s", afterRefresh)
 	}
 }
