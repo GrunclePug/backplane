@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -560,5 +561,93 @@ func TestTendV2PackageBinaryAndGenericServiceRestart(t *testing.T) {
 	}
 	if !foundRestart {
 		t.Fatalf("expected /usr/bin/tend restart --json -- caddy in cmds: %v", cmds)
+	}
+}
+
+func TestDeduplicatePendingAURApprovedInDotAndWillAutoApprove(t *testing.T) {
+	cFlag := strings.Repeat("a", 40)
+	cCleanAuto := strings.Repeat("b", 40)
+	cCleanOff := strings.Repeat("c", 40)
+	cApproved := strings.Repeat("d", 40)
+
+	mkTendJSON := func(pkgs []TendAURPending) string {
+		raw, err := json.Marshal(TendCheckReport{
+			SchemaVersion: 2,
+			TendVersion:   "0.2.1",
+			OSBackend:     "pacman",
+			AUROutdated:   pkgs,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+
+	hosts := []store.ManagedHostWithStatus{
+		{
+			Host: store.ManagedHost{ID: 1, Name: "arch-a", Enabled: true, AllowRemoteApply: true, AllowAutoApproveCleanAUR: true},
+			Snapshot: &store.ManagedHostSnapshot{
+				Reachable:   true,
+				TendVersion: "0.2.1",
+				TendJSON: mkTendJSON([]TendAURPending{
+					{PkgBase: "flagged-pkg", AURCommit: cFlag, AURVer: "2-1", Flags: []TendFlag{{Group: "where", Text: "SKIP"}}},
+					{PkgBase: "auto-clean-pkg", AURCommit: cCleanAuto, AURVer: "2-1", CleanBump: true},
+					{PkgBase: "off-clean-pkg", AURCommit: cCleanOff, AURVer: "2-1", CleanBump: true},
+					{PkgBase: "done-pkg", AURCommit: cApproved, AURVer: "2-1", Flags: []TendFlag{{Group: "where", Text: "SKIP"}}},
+				}),
+			},
+		},
+		{
+			Host: store.ManagedHost{ID: 2, Name: "arch-b", Enabled: true, AllowRemoteApply: true, AllowAutoApproveCleanAUR: false},
+			Snapshot: &store.ManagedHostSnapshot{
+				Reachable:   true,
+				TendVersion: "0.2.1",
+				TendJSON: mkTendJSON([]TendAURPending{
+					{PkgBase: "off-clean-pkg", AURCommit: cCleanOff, AURVer: "2-1", CleanBump: true},
+					{PkgBase: "done-pkg", AURCommit: cApproved, AURVer: "2-1", Approved: true, Flags: []TendFlag{{Group: "where", Text: "SKIP"}}},
+				}),
+			},
+		},
+	}
+
+	got := DeduplicatePendingAURWithApprovals(hosts, map[string]bool{"done-pkg@" + cApproved: true})
+	if len(got) != 4 {
+		t.Fatalf("got %d items, want 4: %+v", len(got), got)
+	}
+	byPkg := map[string]PendingAURItem{}
+	for _, it := range got {
+		byPkg[it.PkgBase] = it
+	}
+	if !byPkg["flagged-pkg"].NeedsManualReview() || byPkg["flagged-pkg"].WillAutoApprove || byPkg["flagged-pkg"].ApprovedInDot {
+		t.Fatalf("flagged-pkg should need manual review: %+v", byPkg["flagged-pkg"])
+	}
+	if !byPkg["auto-clean-pkg"].WillAutoApprove || byPkg["auto-clean-pkg"].NeedsManualReview() {
+		t.Fatalf("auto-clean-pkg should auto-approve: %+v", byPkg["auto-clean-pkg"])
+	}
+	if byPkg["off-clean-pkg"].WillAutoApprove || !byPkg["off-clean-pkg"].NeedsManualReview() || len(byPkg["off-clean-pkg"].AutoApproveDisabledHosts) != 1 || byPkg["off-clean-pkg"].AutoApproveDisabledHosts[0] != "arch-b" {
+		t.Fatalf("off-clean-pkg should require review due to arch-b auto-approve off: %+v", byPkg["off-clean-pkg"])
+	}
+	if !byPkg["done-pkg"].ApprovedInDot || byPkg["done-pkg"].NeedsManualReview() || len(byPkg["done-pkg"].HostNames) != 2 {
+		t.Fatalf("done-pkg should be marked ApprovedInDot across both un-installed hosts: %+v", byPkg["done-pkg"])
+	}
+	// Verify ordering: flagged -> clean-with-auto-off -> auto-approve -> approved-in-dot.
+	wantOrder := []string{"flagged-pkg", "off-clean-pkg", "auto-clean-pkg", "done-pkg"}
+	for i, w := range wantOrder {
+		if got[i].PkgBase != w {
+			t.Fatalf("order[%d] = %q, want %q", i, got[i].PkgBase, w)
+		}
+	}
+}
+
+func TestFormatTendJSONErrorSurfacesStdoutError(t *testing.T) {
+	msg := formatTendJSONError(errors.New("Process exited with status 1"), bpssh.ExecResult{
+		Stdout: `{"error":"aurlock: sh: line 1: claude: command not found","schema_version":2,"status":"blocked"}`,
+	})
+	if !strings.Contains(msg, "claude: command not found") {
+		t.Fatalf("formatTendJSONError = %q, want claude error from stdout JSON", msg)
+	}
+	fallback := formatTendJSONError(errors.New("Process exited with status 1"), bpssh.ExecResult{Stderr: "ssh error"})
+	if !strings.Contains(fallback, "ssh error") {
+		t.Fatalf("fallback = %q, want stderr", fallback)
 	}
 }

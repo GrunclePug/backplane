@@ -129,6 +129,9 @@ type TendAdvisories struct {
 	ArcusUpdateAvail  string               `json:"arcus_update_available,omitempty"`
 	PacnewFiles       []string             `json:"pacnew_files,omitempty"`
 	RebuildPackages   []TendRebuildItem    `json:"rebuild_packages,omitempty"`
+	RebuildStale      bool                 `json:"rebuild_stale,omitempty"`
+	RebuildSkipped    string               `json:"rebuild_skipped,omitempty"`
+	RebuildError      string               `json:"rebuild_error,omitempty"`
 	RebootRequired    bool                 `json:"reboot_required"`
 	RebootReason      string               `json:"reboot_reason,omitempty"`
 	T3RestartPending  bool                 `json:"t3_restart_pending"`
@@ -238,19 +241,27 @@ type TendAURApproveReport struct {
 
 // PendingAURItem is a fleet-wide deduplicated AUR update entry grouped by (pkgbase, commit).
 type PendingAURItem struct {
-	PkgBase       string
-	Commit        string
-	OldVersion    string
-	NewVersion    string
-	Maintainer    string
-	Flags         []TendFlag
-	Notes         []string
-	CleanBump     bool
-	HostIDs       []int64
-	HostNames     []string
-	PrimaryHostID int64 // preferred opted-in host for diff/advise/approve
-	PrimaryHost   string
-	CanRemote     bool // at least one affected host has allow_remote_apply
+	PkgBase                  string
+	Commit                   string
+	OldVersion               string
+	NewVersion               string
+	Maintainer               string
+	Flags                    []TendFlag
+	Notes                    []string
+	CleanBump                bool
+	ApprovedInDot            bool     // already approved & pushed to dot; remaining hosts need Full Update to pull/install
+	WillAutoApprove          bool     // clean bump with zero flags and all affected hosts have auto-approve enabled
+	AutoApproveDisabledHosts []string // affected hosts with allow_auto_approve_clean_aur=false
+	HostIDs                  []int64
+	HostNames                []string
+	PrimaryHostID            int64 // preferred opted-in host for diff/advise/approve
+	PrimaryHost              string
+	CanRemote                bool // at least one affected host has allow_remote_apply
+}
+
+// NeedsManualReview reports whether an item requires human review before Full Update can install it.
+func (p PendingAURItem) NeedsManualReview() bool {
+	return !p.ApprovedInDot && !p.WillAutoApprove
 }
 
 var (
@@ -344,6 +355,15 @@ func ParseTendCheck(stdout string) (TendCheckReport, error) {
 	rep.AURError = capRunes(StripControlChars(rep.AURError), 300)
 	rep.Advisories.RebootReason = capRunes(StripControlChars(rep.Advisories.RebootReason), 300)
 	rep.Advisories.DualBinaryWarning = capRunes(StripControlChars(rep.Advisories.DualBinaryWarning), 300)
+	rep.Advisories.RebuildSkipped = capRunes(StripControlChars(rep.Advisories.RebuildSkipped), 300)
+	rep.Advisories.RebuildError = capRunes(StripControlChars(rep.Advisories.RebuildError), 300)
+	for i := range rep.Advisories.PacnewFiles {
+		rep.Advisories.PacnewFiles[i] = capRunes(StripControlChars(rep.Advisories.PacnewFiles[i]), 300)
+	}
+	for i := range rep.Advisories.RebuildPackages {
+		rep.Advisories.RebuildPackages[i].Package = capRunes(StripControlChars(rep.Advisories.RebuildPackages[i].Package), 120)
+		rep.Advisories.RebuildPackages[i].Hint = capRunes(StripControlChars(rep.Advisories.RebuildPackages[i].Hint), 240)
+	}
 	if len(rep.Advisories.ServicesPending) > 0 {
 		valid := make([]TendServicePending, 0, len(rep.Advisories.ServicesPending))
 		for _, svc := range rep.Advisories.ServicesPending {
@@ -605,11 +625,20 @@ func ParseTargetAUR(targetRef string) (pkgbase, commit string, err error) {
 // DeduplicatePendingAUR aggregates unapproved AUR updates across all Arch hosts,
 // deduplicated by (pkgbase, commit), flagging red-flagged items first.
 func DeduplicatePendingAUR(hosts []store.ManagedHostWithStatus) []PendingAURItem {
+	return DeduplicatePendingAURWithApprovals(hosts, nil)
+}
+
+// DeduplicatePendingAURWithApprovals aggregates AUR updates across all Arch
+// hosts, tagging entries already approved in dot (from succeeded pushed
+// tend_approve_aur jobs or another host's snapshot) and strict clean bumps that
+// will auto-approve during Full Update.
+func DeduplicatePendingAURWithApprovals(hosts []store.ManagedHostWithStatus, approvedInDot map[string]bool) []PendingAURItem {
 	type key struct {
 		pkgbase string
 		commit  string
 	}
-	byKey := map[key]*PendingAURItem{}
+	approvedByAnyHost := map[key]bool{}
+	parsedByHost := make(map[int64]TendCheckReport, len(hosts))
 	for _, h := range hosts {
 		if h.Snapshot == nil || !h.Snapshot.Reachable || h.Snapshot.TendVersion == "" || h.Snapshot.TendJSON == "" || h.Snapshot.TendJSON == "{}" {
 			continue
@@ -618,10 +647,21 @@ func DeduplicatePendingAUR(hosts []store.ManagedHostWithStatus) []PendingAURItem
 		if err != nil {
 			continue
 		}
+		parsedByHost[h.Host.ID] = chk
 		for _, pkg := range chk.AUROutdated {
-			if pkg.Approved {
-				continue
+			if pkg.Approved && store.ValidateAURPkgBase(pkg.PkgBase) == nil && store.ValidateHexSHA(pkg.AURCommit, 40) == nil {
+				approvedByAnyHost[key{pkgbase: pkg.PkgBase, commit: pkg.AURCommit}] = true
 			}
+		}
+	}
+
+	byKey := map[key]*PendingAURItem{}
+	for _, h := range hosts {
+		chk, ok := parsedByHost[h.Host.ID]
+		if !ok {
+			continue
+		}
+		for _, pkg := range chk.AUROutdated {
 			if store.ValidateAURPkgBase(pkg.PkgBase) != nil || store.ValidateHexSHA(pkg.AURCommit, 40) != nil {
 				continue
 			}
@@ -637,14 +677,20 @@ func DeduplicatePendingAUR(hosts []store.ManagedHostWithStatus) []PendingAURItem
 					Flags:         pkg.Flags,
 					Notes:         pkg.Notes,
 					CleanBump:     pkg.CleanBump,
+					ApprovedInDot: pkg.Approved || approvedByAnyHost[k] || approvedInDot[pkg.PkgBase+"@"+pkg.AURCommit],
 					PrimaryHostID: h.Host.ID,
 					PrimaryHost:   h.Host.Name,
 					CanRemote:     h.Host.Enabled && h.Host.AllowRemoteApply && !h.Host.NeedsReconcile && h.Host.RackMode != "blueprint",
 				}
 				byKey[k] = it
+			} else if pkg.Approved {
+				it.ApprovedInDot = true
 			}
 			it.HostIDs = append(it.HostIDs, h.Host.ID)
 			it.HostNames = append(it.HostNames, h.Host.Name)
+			if !h.Host.AllowAutoApproveCleanAUR {
+				it.AutoApproveDisabledHosts = append(it.AutoApproveDisabledHosts, h.Host.Name)
+			}
 			// Prefer an opted-in, non-reconcile live host as primary target for Approve & Install.
 			hostRemote := h.Host.Enabled && h.Host.AllowRemoteApply && !h.Host.NeedsReconcile && h.Host.RackMode != "blueprint"
 			if hostRemote && !it.CanRemote {
@@ -662,18 +708,33 @@ func DeduplicatePendingAUR(hosts []store.ManagedHostWithStatus) []PendingAURItem
 	}
 	out := make([]PendingAURItem, 0, len(byKey))
 	for _, it := range byKey {
+		it.WillAutoApprove = !it.ApprovedInDot && it.CleanBump && len(it.Flags) == 0 && len(it.AutoApproveDisabledHosts) == 0
 		out = append(out, *it)
 	}
+	rank := func(it PendingAURItem) int {
+		switch {
+		case it.NeedsManualReview() && len(it.Flags) > 0:
+			return 0
+		case it.NeedsManualReview() && !it.CleanBump:
+			return 1
+		case it.NeedsManualReview():
+			return 2
+		case it.WillAutoApprove:
+			return 3
+		default: // ApprovedInDot
+			return 4
+		}
+	}
 	slices.SortFunc(out, func(a, b PendingAURItem) int {
-		// Red-flagged items first, then non-clean, then alphabetical by pkgbase.
-		if len(a.Flags) != len(b.Flags) {
-			if len(a.Flags) > len(b.Flags) {
+		ra, rb := rank(a), rank(b)
+		if ra != rb {
+			if ra < rb {
 				return -1
 			}
 			return 1
 		}
-		if a.CleanBump != b.CleanBump {
-			if !a.CleanBump {
+		if len(a.Flags) != len(b.Flags) {
+			if len(a.Flags) > len(b.Flags) {
 				return -1
 			}
 			return 1

@@ -1106,6 +1106,10 @@ func (c *Coordinator) execMergePlan(ctx context.Context, host store.ManagedHost,
 		return
 	}
 
+	// Refresh host snapshot before marking the job complete so the UI poller
+	// sees the updated dot/tend state atomically when activeJobs drops to 0.
+	c.refreshSnapshotQuietly(ctx, host)
+
 	// Complete merge_plan: bump host.mutation_seq (invalidating older previews) AND sync this job's
 	// host_mutation_seq to the new sequence so this fresh preview can be applied cleanly!
 	c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
@@ -1120,9 +1124,6 @@ func (c *Coordinator) execMergePlan(ctx context.Context, host store.ManagedHost,
 		SyncJobMutationSeq: true,
 	})
 	_ = c.store.UpdateAudit(ctx, auditID, "ok", fmt.Sprintf("%s -> %s (%d steps)", shortSHA(beforeSHA), shortSHA(afterSHA), len(preview.Steps)))
-
-	// Best-effort snapshot refresh (without -probe-sudo, preserving cached sudo_ready).
-	c.refreshSnapshotQuietly(ctx, host)
 }
 
 func (c *Coordinator) execApply(ctx context.Context, host store.ManagedHost, job store.FleetJob, handle *runningHandle) {
@@ -1162,6 +1163,9 @@ func (c *Coordinator) execApply(ctx context.Context, host store.ManagedHost, job
 		return
 	}
 
+	// Follow-up status -json refresh before marking job complete (probeSudo=false preserves cached sudo_ready).
+	c.refreshSnapshotQuietly(ctx, host)
+
 	c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 		Status:          "succeeded",
 		ResultPlanHash:  job.ExpectedPlanHash,
@@ -1171,9 +1175,6 @@ func (c *Coordinator) execApply(ctx context.Context, host store.ManagedHost, job
 		BumpMutationSeq: true,
 	})
 	_ = c.store.UpdateAudit(ctx, auditID, "ok", strings.TrimSpace(detail))
-
-	// Follow-up status -json refresh (probeSudo=false preserves cached sudo_ready).
-	c.refreshSnapshotQuietly(ctx, host)
 }
 
 func (c *Coordinator) completeJobDurable(jobID, hostID int64, isMut bool, comp store.FleetJobCompletion) bool {
@@ -1227,7 +1228,12 @@ func (c *Coordinator) markQueuedTerminalDurable(jobID, hostID int64, isMut, canc
 }
 
 func (c *Coordinator) refreshSnapshotQuietly(ctx context.Context, host store.ManagedHost) {
-	res, err := c.dialer.Run(ctx, sshTarget(host), BuildStatusCmd(false), c.readOpts())
+	if ctx.Err() != nil {
+		return
+	}
+	rCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	res, err := c.dialer.Run(rCtx, sshTarget(host), BuildStatusCmd(false), c.readOpts())
 	if err != nil || res.StdoutTruncated {
 		return
 	}
@@ -1235,9 +1241,9 @@ func (c *Coordinator) refreshSnapshotQuietly(ctx context.Context, host store.Man
 	if err != nil {
 		return
 	}
-	_ = c.store.UpsertManagedHostSnapshot(ctx, snapshotFromStatus(host.ID, st, res.Stdout), host.ConfigVersion)
-	if !st.Busy && ctx.Err() == nil {
-		c.runInlineTendCheck(ctx, host, false)
+	_ = c.store.UpsertManagedHostSnapshot(rCtx, snapshotFromStatus(host.ID, st, res.Stdout), host.ConfigVersion)
+	if !st.Busy && rCtx.Err() == nil {
+		c.runInlineTendCheck(rCtx, host, false)
 	}
 }
 

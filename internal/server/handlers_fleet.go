@@ -93,6 +93,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		}
 	}
 	linkable, _ := s.store.ListLinkableDevices(ctx, host.ID)
+	approvedAUR, _ := s.store.ListApprovedAURCommits(ctx)
 
 	var tendDotRev string
 	if latestFetchRes != nil && store.ValidateHexSHA(latestFetchRes.UpstreamCommit, 40) == nil {
@@ -126,6 +127,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		AURUpgradeSSHCommand: fleet.BuildAURUpgradeSSHCommand(host),
 		TendPinnedDotRev:     tendDotRev,
 		TendBoundPreviewID:   tendBoundPreviewID,
+		ApprovedAURCommits:   approvedAUR,
 		FleetConfigured:      s.fleet.Configured(),
 		TransportAllowed:     s.cfg.FleetMutationTransportAllowed(),
 		InsecureLocalFleet:   s.cfg.InsecureLocalFleet,
@@ -252,10 +254,15 @@ func (s *Server) buildFleetPageData(r *http.Request) (views.FleetPageData, error
 	data.AllTags = allTags
 	data.Hosts = filtered
 	data.ReadyBatchPreviews = readyPreviews
-	data.PendingAUR = fleet.DeduplicatePendingAUR(allHosts)
+	approvedAUR, _ := s.store.ListApprovedAURCommits(ctx)
+	data.ApprovedAURCommits = approvedAUR
+	data.PendingAUR = fleet.DeduplicatePendingAURWithApprovals(allHosts, approvedAUR)
 	for _, it := range data.PendingAUR {
-		if len(it.Flags) > 0 {
-			data.SummaryAURFlagged++
+		if it.NeedsManualReview() {
+			data.SummaryAURNeedsReview++
+			if len(it.Flags) > 0 {
+				data.SummaryAURFlagged++
+			}
 		}
 	}
 
@@ -331,7 +338,7 @@ func (s *Server) handleFleetTableFragment(w http.ResponseWriter, r *http.Request
 	if data.SelectedHost != nil {
 		selID = data.SelectedHost.Host.ID
 	}
-	s.render(w, r, http.StatusOK, views.FleetHostTableRows(data.Hosts, selID))
+	s.render(w, r, http.StatusOK, views.FleetHostTableRows(data.Hosts, selID, data.ApprovedAURCommits))
 }
 
 func (s *Server) handleFleetApprovalsFragment(w http.ResponseWriter, r *http.Request) {

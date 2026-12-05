@@ -290,7 +290,7 @@ func (c *Coordinator) FetchAURDiff(ctx context.Context, hostID int64, pkgbase, c
 		if res.StdoutTruncated {
 			return TendAURDiffReport{}, errors.New("tend diff-aur output exceeded 4 MiB limit")
 		}
-		return TendAURDiffReport{}, errors.New(formatSSHError(runErr, res))
+		return TendAURDiffReport{}, errors.New(formatTendJSONError(runErr, res))
 	}
 	return ParseTendAURDiff(res.Stdout)
 }
@@ -356,7 +356,7 @@ func (c *Coordinator) FetchOrRunAURAdvise(ctx context.Context, hostID int64, pkg
 		if res.StdoutTruncated {
 			return store.AURAICacheEntry{}, false, errors.New("tend advise-aur output exceeded 4 MiB limit")
 		}
-		return store.AURAICacheEntry{}, false, errors.New(formatSSHError(runErr, res))
+		return store.AURAICacheEntry{}, false, errors.New(formatTendJSONError(runErr, res))
 	}
 	rep, err := ParseTendAURAdvise(res.Stdout)
 	if err != nil {
@@ -432,6 +432,9 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 		if parseErr == nil {
 			errText = summarizeTendRunError(parsed, errText)
 		}
+		if status != "outcome_unknown" {
+			c.refreshSnapshotQuietly(ctx, host)
+		}
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 			Status:                status,
 			PlanJSON:              CapJobLog(res.Stdout),
@@ -442,9 +445,6 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 			MarkHostNeedsReconcil: status == "outcome_unknown",
 		})
 		_ = c.store.UpdateAudit(ctx, auditID, status, errText)
-		if status != "outcome_unknown" {
-			c.refreshSnapshotQuietly(ctx, host)
-		}
 		return
 	}
 
@@ -457,6 +457,7 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 		finalStatus = "failed"
 		errText = summarizeTendRunError(parsed, "tend run "+parsed.Status)
 	}
+	c.refreshSnapshotQuietly(ctx, host)
 	c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 		Status:          finalStatus,
 		ResultPlanHash:  job.ExpectedPlanHash,
@@ -476,7 +477,6 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 		}
 	}
 	_ = c.store.UpdateAudit(ctx, auditID, auditState, auditDetail)
-	c.refreshSnapshotQuietly(ctx, host)
 }
 
 func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.ManagedHost, job store.FleetJob, handle *runningHandle) {
@@ -534,6 +534,9 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 		if len(errParts) > 0 {
 			errText = strings.Join(errParts, "; ")
 		}
+		if status != "outcome_unknown" {
+			c.refreshSnapshotQuietly(ctx, host)
+		}
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 			Status:                status,
 			PlanJSON:              CapJobLog(res.Stdout),
@@ -544,9 +547,6 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 			MarkHostNeedsReconcil: status == "outcome_unknown",
 		})
 		_ = c.store.UpdateAudit(ctx, auditID, status, errText)
-		if status != "outcome_unknown" {
-			c.refreshSnapshotQuietly(ctx, host)
-		}
 		return
 	}
 
@@ -564,6 +564,7 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 		}
 	}
 	errText := strings.Join(notes, "; ")
+	c.refreshSnapshotQuietly(ctx, host)
 	c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 		Status:          finalStatus,
 		PlanJSON:        CapJobLog(res.Stdout),
@@ -581,7 +582,6 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 		}
 	}
 	_ = c.store.UpdateAudit(ctx, auditID, auditState, auditDetail)
-	c.refreshSnapshotQuietly(ctx, host)
 }
 
 func (c *Coordinator) execTendRestartService(ctx context.Context, host store.ManagedHost, job store.FleetJob, handle *runningHandle) {
@@ -671,6 +671,7 @@ func (c *Coordinator) execTendRestartService(ctx context.Context, host store.Man
 		_ = c.store.UpdateAudit(ctx, auditID, "failed", errText)
 		return
 	}
+	c.refreshSnapshotQuietly(ctx, host)
 	c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 		Status:          "succeeded",
 		StdoutLog:       CapJobLog(res.Stdout),
@@ -682,7 +683,20 @@ func (c *Coordinator) execTendRestartService(ctx context.Context, host store.Man
 		okMsg = parsed.Message
 	}
 	_ = c.store.UpdateAudit(ctx, auditID, "ok", okMsg)
-	c.refreshSnapshotQuietly(ctx, host)
+}
+
+// formatTendJSONError extracts a structured {"error":"..."} message emitted on
+// stdout by `tend --json` subcommands before falling back to stderr/exit text.
+func formatTendJSONError(runErr error, res bpssh.ExecResult) string {
+	var payload struct {
+		Error string `json:"error"`
+	}
+	if strings.TrimSpace(res.Stdout) != "" && json.Unmarshal([]byte(res.Stdout), &payload) == nil {
+		if msg := capRunes(StripControlChars(strings.TrimSpace(payload.Error)), 300); msg != "" {
+			return msg
+		}
+	}
+	return formatSSHError(runErr, res)
 }
 
 func summarizeTendRunError(rep TendRunReport, fallback string) string {

@@ -30,6 +30,7 @@ type FleetHostViewData struct {
 	AURUpgradeSSHCommand string
 	TendPinnedDotRev     string
 	TendBoundPreviewID   int64
+	ApprovedAURCommits   map[string]bool
 	FleetConfigured      bool
 	TransportAllowed     bool
 	InsecureLocalFleet   bool
@@ -42,38 +43,40 @@ type FleetHostViewData struct {
 
 // FleetPageData supplies full page state for /fleet.
 type FleetPageData struct {
-	Hosts                []store.ManagedHostWithStatus
-	ActiveJobs           []store.FleetJob
-	SelectedHost         *FleetHostViewData
-	LinkableDevices      []store.LinkableDevice
-	PendingAUR           []fleet.PendingAURItem
-	FleetConfigured      bool
-	TransportAllowed     bool
-	InsecureLocalFleet   bool
-	TOTPConfigured       bool
-	TOTPEnabled          bool
-	Require2FAOnFleet    bool
-	FilterTag            string
-	FilterQuery          string
-	AllTags              []string
-	SummaryTotal         int
-	SummaryReachable     int
-	SummaryUnreachable   int
-	SummaryDotTracked    int
-	SummaryDotBehind     int
-	SummaryDotDirty      int
-	SummaryDotUnfetched  int
-	SummaryPending       int
-	SummaryPendingHosts  int
-	SummaryDoctor        int
-	SummaryDoctorHosts   int
-	SummaryReconcile     int
-	SummaryPackagesHosts int
-	SummaryPackagesTotal int
-	SummaryAURFlagged    int
-	SummaryRestartHosts  int
-	LatestBatchFetchSHA  string
-	ReadyBatchPreviews   []store.FleetJob
+	Hosts                 []store.ManagedHostWithStatus
+	ActiveJobs            []store.FleetJob
+	SelectedHost          *FleetHostViewData
+	LinkableDevices       []store.LinkableDevice
+	PendingAUR            []fleet.PendingAURItem
+	ApprovedAURCommits    map[string]bool
+	FleetConfigured       bool
+	TransportAllowed      bool
+	InsecureLocalFleet    bool
+	TOTPConfigured        bool
+	TOTPEnabled           bool
+	Require2FAOnFleet     bool
+	FilterTag             string
+	FilterQuery           string
+	AllTags               []string
+	SummaryTotal          int
+	SummaryReachable      int
+	SummaryUnreachable    int
+	SummaryDotTracked     int
+	SummaryDotBehind      int
+	SummaryDotDirty       int
+	SummaryDotUnfetched   int
+	SummaryPending        int
+	SummaryPendingHosts   int
+	SummaryDoctor         int
+	SummaryDoctorHosts    int
+	SummaryReconcile      int
+	SummaryPackagesHosts  int
+	SummaryPackagesTotal  int
+	SummaryAURNeedsReview int
+	SummaryAURFlagged     int
+	SummaryRestartHosts   int
+	LatestBatchFetchSHA   string
+	ReadyBatchPreviews    []store.FleetJob
 }
 
 templ FleetPage(meta PageMeta, data FleetPageData) {
@@ -252,7 +255,7 @@ templ FleetPage(meta PageMeta, data FleetPageData) {
 									</tr>
 								</thead>
 								<tbody id="fleet-host-table-body" class="divide-y divide-line">
-									@FleetHostTableRows(data.Hosts, selectedHostID(data.SelectedHost))
+									@FleetHostTableRows(data.Hosts, selectedHostID(data.SelectedHost), data.ApprovedAURCommits)
 								</tbody>
 							</table>
 						</div>
@@ -444,7 +447,7 @@ templ FleetDotFreshnessChip(snap *store.ManagedHostSnapshot) {
 	}
 }
 
-templ FleetHostTableRows(hosts []store.ManagedHostWithStatus, selectedID int64) {
+templ FleetHostTableRows(hosts []store.ManagedHostWithStatus, selectedID int64, approvedAUR map[string]bool) {
 	if len(hosts) == 0 {
 		<tr>
 			<td colspan="7" class="px-4 py-10 text-center text-xs text-mute">
@@ -514,11 +517,14 @@ templ FleetHostTableRows(hosts []store.ManagedHostWithStatus, selectedID int64) 
 								}
 							</div>
 						}
-						if item.Snapshot.TendAURCount > 0 {
-							if item.Snapshot.TendAURFlagged > 0 {
-								<div class="text-red-300" title="Flagged AUR updates need review">{ strconv.Itoa(item.Snapshot.TendAURCount) } AUR !</div>
-							} else {
-								<div class="text-amber-300">{ strconv.Itoa(item.Snapshot.TendAURCount) } AUR</div>
+						{{ aurTotal, aurReview, aurFlagged, aurAuto, aurApprovedDot := hostTableAURCounts(item, approvedAUR) }}
+						if aurTotal > 0 {
+							if aurFlagged > 0 {
+								<div class="text-red-300" title="Flagged AUR updates need review">{ strconv.Itoa(aurTotal) } AUR !</div>
+							} else if aurReview > 0 {
+								<div class="text-amber-300" title="AUR updates need manual review">{ strconv.Itoa(aurTotal) } AUR</div>
+							} else if aurAuto > 0 || aurApprovedDot > 0 {
+								<div class="text-good/90" title="Approved in dot or clean bumps that auto-approve on Full Update">{ strconv.Itoa(aurTotal) } AUR ready</div>
 							}
 						}
 						if item.Snapshot.PendingSteps > 0 {
@@ -570,6 +576,7 @@ templ FleetHostInspector(data FleetHostViewData) {
 	{{ needsRefreshFirst := data.Host.NeedsReconcile || data.Snapshot == nil || !data.Snapshot.Reachable }}
 	{{ hasActivePreview := data.LatestPreview != nil && data.LatestPreviewPlan != nil }}
 	{{ dotNeedsMerge := data.Host.AllowRemoteApply && data.TransportAllowed && data.FleetConfigured && data.Snapshot != nil && data.Snapshot.DotTracked && data.Snapshot.DotBehind > 0 && data.Snapshot.DotAhead == 0 && !data.Snapshot.DotDirty && mergeSHA != "" }}
+	{{ previewIsPrimary := !hasActivePreview && !dotNeedsMerge && data.Snapshot != nil && !data.Snapshot.DotDirty && data.Snapshot.PendingSteps > 0 }}
 	<div
 		class="space-y-4"
 		data-fleet-tabs-root
@@ -636,7 +643,7 @@ templ FleetHostInspector(data FleetHostViewData) {
 						}
 						<button
 							type="submit"
-							class={ previewButtonClass(!hasActivePreview && !dotNeedsMerge) }
+							class={ previewButtonClass(previewIsPrimary) }
 							disabled?={ !data.FleetConfigured || !data.Host.Enabled }
 						>
 							if hasActivePreview {
@@ -686,8 +693,10 @@ templ FleetHostInspector(data FleetHostViewData) {
 				<button type="button" role="tab" aria-selected={ strconv.FormatBool(subTab == "settings") } data-fleet-tab="settings" class="bp-tab">Settings</button>
 			}
 		</div>
-		<!-- SUB-TAB: OVERVIEW (Hairline-divided pipeline: UPDATES -> DOTFILES -> PLAN -> DOCTOR) -->
+		<!-- SUB-TAB: OVERVIEW (Guided checklist -> UPDATES -> DOTFILES -> PLAN) -->
 		<div data-fleet-panel="overview" hidden?={ subTab != "overview" } class="space-y-4 text-xs">
+			<!-- Guided "To get clean" checklist -->
+			@FleetHostCleanChecklist(data)
 			<!-- 0. SYSTEM UPDATES (tend) -->
 			@FleetHostTendSection(data)
 			<!-- 1. DOTFILES -->

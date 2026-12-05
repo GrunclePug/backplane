@@ -589,3 +589,31 @@ func (s *Store) PutAURAICache(ctx context.Context, e AURAICacheEntry) error {
 	}
 	return nil
 }
+
+// ListApprovedAURCommits returns a set of "pkgbase@commit" keys that have been
+// approved and pushed to dot by a succeeded tend_approve_aur job. Used so peer
+// hosts with stale pre-pull snapshots do not keep prompting for re-review.
+func (s *Store) ListApprovedAURCommits(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT target_ref, error_text
+		 FROM fleet_jobs
+		 WHERE kind = 'tend_approve_aur' AND status = 'succeeded' AND target_ref != ''
+		 ORDER BY id DESC LIMIT 200`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list approved aur commits: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]bool)
+	for rows.Next() {
+		var targetRef, errText string
+		if err := rows.Scan(&targetRef, &errText); err != nil {
+			return nil, err
+		}
+		if strings.Contains(errText, "dot-push") {
+			continue
+		}
+		out[targetRef] = true
+	}
+	return out, rows.Err()
+}

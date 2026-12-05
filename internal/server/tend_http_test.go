@@ -262,4 +262,37 @@ func TestFleetTendV2ServicesAndConfigError(t *testing.T) {
 	if recSvcOK.Code != http.StatusSeeOther || !strings.Contains(recSvcOK.Header().Get("Location"), "Queued+Restart+t3code") {
 		t.Fatalf("expected queued restart t3code, got %d loc=%s", recSvcOK.Code, recSvcOK.Header().Get("Location"))
 	}
+
+	// 5. Guided "To get clean" checklist, expandable advisories, and split AUR buckets render cleanly.
+	host.AllowAutoApproveCleanAUR = true
+	if host, err = st.UpdateManagedHost(ctx, host); err != nil {
+		t.Fatal(err)
+	}
+	cleanCommit := strings.Repeat("b", 40)
+	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, store.TendSnapshotUpdate{
+		Version:       "0.2.1",
+		TendBin:       fleet.TendBinaryPackage,
+		OSBackend:     "pacman",
+		SudoProbed:    true,
+		SudoReady:     true,
+		PackagesCount: 3,
+		AURCount:      1,
+		TendJSON: `{"schema_version":2,"tend_version":"0.2.1","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","packages_count":3,` +
+			`"aur_outdated":[{"pkgbase":"zen-browser-bin","names":["zen-browser-bin"],"installed_version":"1.0-1","aur_version":"1.1-1","aur_commit":"` + cleanCommit + `","approved":false,"clean_bump":true}],` +
+			`"advisories":{"pacnew_files":["/etc/locale.gen.pacnew"],"rebuild_packages":[{"package":"foo-bin","hint":"aurlock install foo-bin"}],"rebuild_stale":true}}`,
+	})
+	recInsp2 := authReq(http.MethodGet, "/fleet/hosts/1/inspector", nil)
+	if recInsp2.Code != http.StatusOK {
+		t.Fatalf("GET inspector 2 = %d", recInsp2.Code)
+	}
+	html2 := recInsp2.Body.String()
+	for _, want := range []string{"data-fleet-clean-checklist", "data-tend-config-drift", "/etc/locale.gen.pacnew", "data-tend-rebuild-list", "foo-bin", "aurlock install foo-bin", "(stale cache)", "1 AUR auto"} {
+		if !strings.Contains(html2, want) {
+			t.Fatalf("inspector missing %q:\n%s", want, html2)
+		}
+	}
+	recAURFrag := authReq(http.MethodGet, "/fleet/aur-fragment", nil)
+	if recAURFrag.Code != http.StatusOK || !strings.Contains(recAURFrag.Body.String(), "data-fleet-aur-auto") || strings.Contains(recAURFrag.Body.String(), "AUR Review Needed") {
+		t.Fatalf("expected clean auto-approve bucket without AUR Review Needed, got %d:\n%s", recAURFrag.Code, recAURFrag.Body.String())
+	}
 }
