@@ -17,13 +17,35 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 	if uErr == nil {
 		runID = unknownJob.RunID
 	}
-	cmd, err := BuildTendCheckCmd(probeSudo && host.AllowRemoteApply, runID)
-	if err != nil {
-		return
+
+	probeOrder := TendProbeOrder()
+	var chosenBin string
+	var res bpssh.ExecResult
+	var runErr error
+	allNotInstalled := true
+
+	for _, candidate := range probeOrder {
+		cmd, err := BuildTendCheckCmd(candidate, probeSudo && host.AllowRemoteApply, runID)
+		if err != nil {
+			return
+		}
+		res, runErr = c.dialer.Run(ctx, sshTarget(host), cmd, c.readOpts())
+		if runErr == nil && !res.StdoutTruncated {
+			chosenBin = candidate
+			allNotInstalled = false
+			break
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if !isTendNotInstalledErrFor(candidate, res, runErr) {
+			allNotInstalled = false
+			break
+		}
 	}
-	res, runErr := c.dialer.Run(ctx, sshTarget(host), cmd, c.readOpts())
-	if runErr != nil || res.StdoutTruncated {
-		if ctx.Err() == nil && isTendNotInstalledErr(res, runErr) {
+
+	if chosenBin == "" {
+		if ctx.Err() == nil && allNotInstalled {
 			_ = c.store.UpdateManagedHostTendSnapshot(context.Background(), host.ID, host.ConfigVersion, store.TendSnapshotUpdate{})
 		} else {
 			// Fail closed: mark tend_lock_held=1 (unknown) on hosts known to have tend
@@ -32,6 +54,7 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 		}
 		return
 	}
+
 	chk, parseErr := ParseTendCheck(res.Stdout)
 	if parseErr != nil {
 		_ = c.store.MarkManagedHostTendLockUnknown(context.Background(), host.ID, host.ConfigVersion)
@@ -50,8 +73,17 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 		}
 	}
 
+	t3Pending := chk.Advisories.T3RestartPending
+	for _, svc := range chk.Advisories.ServicesPending {
+		if svc.Name == "t3code" {
+			t3Pending = true
+			break
+		}
+	}
+
 	upd := store.TendSnapshotUpdate{
 		Version:          chk.TendVersion,
+		TendBin:          chosenBin,
 		OSBackend:        chk.OSBackend,
 		Proxmox:          chk.Proxmox,
 		PackagesCount:    chk.PackagesCount,
@@ -59,7 +91,8 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 		AURCount:         aurTotal,
 		AURFlagged:       aurFlagged,
 		RebootRequired:   chk.Advisories.RebootRequired,
-		T3RestartPending: chk.Advisories.T3RestartPending,
+		T3RestartPending: t3Pending,
+		ServicesPending:  len(chk.Advisories.ServicesPending),
 		LockHeld:         chk.LockHeld,
 		TendJSON:         res.Stdout,
 	}
@@ -69,17 +102,21 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 	}
 	_ = c.store.UpdateManagedHostTendSnapshot(context.Background(), host.ID, host.ConfigVersion, upd)
 
-	// Reconcile an outcome_unknown tend_run job only when tend reports both
-	// terminal state AND lock_held=false.
-	if runID != "" && !chk.LockHeld && chk.RunState != nil && chk.RunState.RunID == runID && chk.RunState.Status != "running" {
-		rawState, _ := json.Marshal(chk.RunState)
-		recStatus := "failed"
-		recErr := "tend run finished with status " + chk.RunState.Status
-		if chk.RunState.Status == "completed" {
-			recStatus = "succeeded"
-			recErr = ""
+	// Reconcile an outcome_unknown tend_run job only when tend reports
+	// lock_held=false AND a supported-schema RunState with a recognized
+	// terminal status.
+	if runID != "" && !chk.LockHeld && chk.RunState != nil && supportedTendSchema(chk.RunState.SchemaVersion) && chk.RunState.RunID == runID {
+		switch chk.RunState.Status {
+		case "completed", "failed", "blocked", "interrupted":
+			rawState, _ := json.Marshal(chk.RunState)
+			recStatus := "failed"
+			recErr := "tend run finished with status " + chk.RunState.Status
+			if chk.RunState.Status == "completed" {
+				recStatus = "succeeded"
+				recErr = ""
+			}
+			_ = c.store.ReconcileTendRunJob(context.Background(), unknownJob.ID, host.ID, recStatus, recErr, string(rawState))
 		}
-		_ = c.store.ReconcileTendRunJob(context.Background(), unknownJob.ID, host.ID, recStatus, recErr, string(rawState))
 	}
 }
 
@@ -168,13 +205,17 @@ func (c *Coordinator) EnqueueAURApprove(
 	return job, nil
 }
 
-// EnqueueRestartT3 schedules an audited `tend restart-t3 --json` mutation job.
-func (c *Coordinator) EnqueueRestartT3(ctx context.Context, hostID int64, actor, sessionTokenHash string) (store.FleetJob, error) {
+// EnqueueRestartService schedules an audited `tend restart --json -- <service>`
+// (or legacy `tend restart-t3 --json` on Schema v1 hosts) mutation job.
+func (c *Coordinator) EnqueueRestartService(ctx context.Context, hostID int64, actor, sessionTokenHash, serviceName string) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
 	if !c.cfg.FleetMutationTransportAllowed() {
 		return store.FleetJob{}, ErrInsecureTransport
+	}
+	if err := store.ValidateTendServiceName(serviceName); err != nil {
+		return store.FleetJob{}, err
 	}
 	if c.isHostBlocked(hostID) {
 		return store.FleetJob{}, fmt.Errorf("%w: host mutations are blocked after a database finalization failure; restart backplane to reconcile", store.ErrConflict)
@@ -182,7 +223,7 @@ func (c *Coordinator) EnqueueRestartT3(ctx context.Context, hostID int64, actor,
 	if err := c.reserveSlot(); err != nil {
 		return store.FleetJob{}, err
 	}
-	job, err := c.store.CreateTendActionJob(ctx, hostID, "tend_restart_t3", actor, sessionTokenHash, "restart_t3", "", false)
+	job, err := c.store.CreateTendActionJob(ctx, hostID, "tend_restart_service", actor, sessionTokenHash, "restart_service", serviceName, false)
 	if err != nil {
 		c.releaseSlot()
 		return store.FleetJob{}, err
@@ -191,15 +232,30 @@ func (c *Coordinator) EnqueueRestartT3(ctx context.Context, hostID int64, actor,
 	return job, nil
 }
 
+// EnqueueRestartT3 is a backward-compatible wrapper for restarting t3code.
+func (c *Coordinator) EnqueueRestartT3(ctx context.Context, hostID int64, actor, sessionTokenHash string) (store.FleetJob, error) {
+	return c.EnqueueRestartService(ctx, hostID, actor, sessionTokenHash, "t3code")
+}
+
+func (c *Coordinator) hostTendContext(ctx context.Context, hostID int64) (tendBin string, chk *TendCheckReport) {
+	snap, err := c.store.GetManagedHostSnapshot(ctx, hostID)
+	if err != nil {
+		return TendBinaryPackage, nil
+	}
+	tendBin = ResolveTendBin(&snap)
+	if snap.TendJSON != "" && snap.TendJSON != "{}" {
+		if parsed, pErr := ParseTendCheck(snap.TendJSON); pErr == nil {
+			chk = &parsed
+		}
+	}
+	return tendBin, chk
+}
+
 // FetchAURDiff executes read-only `tend diff-aur --json` over SSH on hostID (serialized
 // with the host lock and read semaphore).
 func (c *Coordinator) FetchAURDiff(ctx context.Context, hostID int64, pkgbase, commit string) (TendAURDiffReport, error) {
 	if c.dialer == nil {
 		return TendAURDiffReport{}, ErrFleetNotConfigured
-	}
-	cmd, err := BuildTendDiffAURCmd(pkgbase, commit)
-	if err != nil {
-		return TendAURDiffReport{}, err
 	}
 	host, err := c.store.GetManagedHost(ctx, hostID)
 	if err != nil {
@@ -207,6 +263,11 @@ func (c *Coordinator) FetchAURDiff(ctx context.Context, hostID int64, pkgbase, c
 	}
 	if !host.Enabled || host.RackMode == "blueprint" {
 		return TendAURDiffReport{}, fmt.Errorf("%w: host %s is unavailable", store.ErrConflict, host.Name)
+	}
+	tendBin, _ := c.hostTendContext(ctx, host.ID)
+	cmd, err := BuildTendDiffAURCmd(tendBin, pkgbase, commit)
+	if err != nil {
+		return TendAURDiffReport{}, err
 	}
 
 	hostSem := c.hostSem(host.ID)
@@ -251,10 +312,6 @@ func (c *Coordinator) FetchOrRunAURAdvise(ctx context.Context, hostID int64, pkg
 	if c.dialer == nil {
 		return store.AURAICacheEntry{}, false, ErrFleetNotConfigured
 	}
-	cmd, err := BuildTendAdviseAURCmd(pkgbase, commit)
-	if err != nil {
-		return store.AURAICacheEntry{}, false, err
-	}
 	host, err := c.store.GetManagedHost(ctx, hostID)
 	if err != nil {
 		return store.AURAICacheEntry{}, false, err
@@ -262,8 +319,14 @@ func (c *Coordinator) FetchOrRunAURAdvise(ctx context.Context, hostID int64, pkg
 	if !host.Enabled || host.RackMode == "blueprint" || !host.AllowRemoteApply {
 		return store.AURAICacheEntry{}, false, fmt.Errorf("%w: host %s must be enabled and opted in for remote actions to run AI review", store.ErrConflict, host.Name)
 	}
-	if snap, sErr := c.store.GetManagedHostSnapshot(ctx, host.ID); sErr != nil || snap.TendOSBackend != "pacman" {
+	snap, sErr := c.store.GetManagedHostSnapshot(ctx, host.ID)
+	if sErr != nil || snap.TendOSBackend != "pacman" || snap.TendVersion == "" {
 		return store.AURAICacheEntry{}, false, fmt.Errorf("%w: host %s is not an Arch Linux host with tend detected", store.ErrConflict, host.Name)
+	}
+	tendBin := ResolveTendBin(&snap)
+	cmd, err := BuildTendAdviseAURCmd(tendBin, pkgbase, commit)
+	if err != nil {
+		return store.AURAICacheEntry{}, false, err
 	}
 
 	hostSem := c.hostSem(host.ID)
@@ -315,7 +378,20 @@ func (c *Coordinator) FetchOrRunAURAdvise(ctx context.Context, hostID int64, pkg
 func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, job store.FleetJob, handle *runningHandle) {
 	skipPackages := job.Action == "no_packages"
 	approveClean := job.ForceFlag && host.AllowAutoApproveCleanAUR && !skipPackages
-	cmd, err := BuildTendRunCmd(job.RunID, job.TargetRef, job.ExpectedPlanHash, approveClean, skipPackages)
+	tendBin, chk := c.hostTendContext(ctx, host.ID)
+	runOpts := TendRunOptions{
+		SchemaVersion: 1,
+		RunID:         job.RunID,
+		DotRev:        job.TargetRef,
+		PlanHash:      job.ExpectedPlanHash,
+		ApproveClean:  approveClean,
+		SkipPackages:  skipPackages,
+	}
+	if chk != nil {
+		runOpts.SchemaVersion = chk.SchemaVersion
+		runOpts.Features = chk.Features
+	}
+	cmd, err := BuildTendRunCmd(tendBin, runOpts)
 	if err != nil {
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 			Status:    "failed",
@@ -324,7 +400,10 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 		return
 	}
 
-	detail := fmt.Sprintf("mode=%s dot=%s run=%s", job.Action, shortSHA(job.TargetRef), job.RunID)
+	detail := fmt.Sprintf("mode=%s run=%s bin=%s", job.Action, job.RunID, tendBin)
+	if job.TargetRef != "" {
+		detail += " dot=" + shortSHA(job.TargetRef)
+	}
 	if job.ExpectedPlanHash != "" {
 		detail += " plan=" + shortSHA(job.ExpectedPlanHash)
 	}
@@ -374,7 +453,7 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 	if parseErr != nil {
 		finalStatus = "failed"
 		errText = "parse tend run output: " + parseErr.Error()
-	} else if parsed.Status == "failed" || parsed.Status == "blocked" {
+	} else if parsed.Status == "failed" || parsed.Status == "blocked" || parsed.Status == "interrupted" {
 		finalStatus = "failed"
 		errText = summarizeTendRunError(parsed, "tend run "+parsed.Status)
 	}
@@ -410,7 +489,8 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 		return
 	}
 	install := job.Action == "install"
-	cmd, err := BuildTendApproveAURCmd(pkgbase, commit, job.ForceFlag, install)
+	tendBin, _ := c.hostTendContext(ctx, host.ID)
+	cmd, err := BuildTendApproveAURCmd(tendBin, pkgbase, commit, job.ForceFlag, install)
 	if err != nil {
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 			Status:    "failed",
@@ -504,8 +584,28 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 	c.refreshSnapshotQuietly(ctx, host)
 }
 
-func (c *Coordinator) execTendRestartT3(ctx context.Context, host store.ManagedHost, job store.FleetJob, handle *runningHandle) {
-	auditID, auditErr := c.store.RecordAudit(ctx, job.Actor, "fleet_tend_restart_t3", "managed_host", host.Name, "tend restart-t3", "running")
+func (c *Coordinator) execTendRestartService(ctx context.Context, host store.ManagedHost, job store.FleetJob, handle *runningHandle) {
+	serviceName := strings.TrimSpace(job.TargetRef)
+	if serviceName == "" {
+		serviceName = "t3code"
+	}
+	tendBin, chk := c.hostTendContext(ctx, host.ID)
+	schemaVer := 1
+	if chk != nil {
+		schemaVer = chk.SchemaVersion
+	}
+	cmd, err := BuildTendRestartServiceCmd(tendBin, schemaVer, serviceName)
+	if err != nil {
+		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
+			Status:    "failed",
+			ErrorText: err.Error(),
+		})
+		return
+	}
+
+	auditAction := "fleet_tend_restart_service"
+	auditDetail := fmt.Sprintf("service=%s bin=%s", serviceName, tendBin)
+	auditID, auditErr := c.store.RecordAudit(ctx, job.Actor, auditAction, "managed_host", host.Name, auditDetail, "running")
 	if auditErr != nil {
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 			Status:    "failed",
@@ -513,14 +613,19 @@ func (c *Coordinator) execTendRestartT3(ctx context.Context, host store.ManagedH
 		})
 		return
 	}
-	res, runErr := c.dialer.Run(ctx, sshTarget(host), BuildTendRestartT3Cmd(), c.mutOpts(handle))
+	res, runErr := c.dialer.Run(ctx, sshTarget(host), cmd, c.mutOpts(handle))
 	handle.setDetach(nil)
+
+	parsed, parseErr := ParseTendRestart(res.Stdout)
 	if runErr != nil {
 		status := "failed"
 		if res.StartUncertain {
 			status = "outcome_unknown"
 		}
 		errText := formatSSHError(runErr, res)
+		if parseErr == nil && parsed.Error != "" {
+			errText = parsed.Error
+		}
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 			Status:                status,
 			StdoutLog:             CapJobLog(res.Stdout),
@@ -532,18 +637,59 @@ func (c *Coordinator) execTendRestartT3(ctx context.Context, host store.ManagedH
 		_ = c.store.UpdateAudit(ctx, auditID, status, errText)
 		return
 	}
+	if res.StdoutTruncated || parseErr != nil {
+		errText := "tend restart output exceeded 4 MiB limit"
+		if !res.StdoutTruncated {
+			errText = "parse tend restart output: " + parseErr.Error()
+		}
+		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
+			Status:          "failed",
+			StdoutLog:       CapJobLog(res.Stdout),
+			StderrLog:       CapJobLog(res.Stderr),
+			ErrorText:       errText,
+			BumpMutationSeq: true,
+		})
+		_ = c.store.UpdateAudit(ctx, auditID, "failed", errText)
+		return
+	}
+	if parsed.Status != "completed" || (schemaVer >= 2 && parsed.Service != serviceName) {
+		errText := parsed.Error
+		if errText == "" {
+			if parsed.Status != "completed" {
+				errText = "tend restart returned status " + parsed.Status
+			} else {
+				errText = fmt.Sprintf("tend restart returned unexpected service %q (expected %q)", parsed.Service, serviceName)
+			}
+		}
+		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
+			Status:          "failed",
+			StdoutLog:       CapJobLog(res.Stdout),
+			StderrLog:       CapJobLog(res.Stderr),
+			ErrorText:       errText,
+			BumpMutationSeq: true,
+		})
+		_ = c.store.UpdateAudit(ctx, auditID, "failed", errText)
+		return
+	}
 	c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 		Status:          "succeeded",
 		StdoutLog:       CapJobLog(res.Stdout),
 		StderrLog:       CapJobLog(res.Stderr),
 		BumpMutationSeq: true,
 	})
-	_ = c.store.UpdateAudit(ctx, auditID, "ok", "restarted t3code.service")
+	okMsg := "restarted " + serviceName
+	if parsed.Message != "" {
+		okMsg = parsed.Message
+	}
+	_ = c.store.UpdateAudit(ctx, auditID, "ok", okMsg)
 	c.refreshSnapshotQuietly(ctx, host)
 }
 
 func summarizeTendRunError(rep TendRunReport, fallback string) string {
 	var parts []string
+	if e := StripControlChars(strings.TrimSpace(rep.Error)); e != "" {
+		parts = append(parts, capRunes(e, 240))
+	}
 	for _, st := range rep.Stages {
 		if st.Outcome == "failed" || st.Outcome == "blocked" {
 			parts = append(parts, fmt.Sprintf("%s (%s): %s", st.Stage, st.Outcome, st.Summary))

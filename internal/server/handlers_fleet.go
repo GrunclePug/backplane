@@ -190,7 +190,7 @@ func (s *Server) buildFleetPageData(r *http.Request) (views.FleetPageData, error
 					data.SummaryPackagesHosts++
 					data.SummaryPackagesTotal += item.Snapshot.TendPackagesCount
 				}
-				if item.Snapshot.TendRebootRequired || item.Snapshot.TendT3RestartPending {
+				if item.Snapshot.TendRebootRequired || item.Snapshot.TendServicesPending > 0 || item.Snapshot.TendT3RestartPending {
 					data.SummaryRestartHosts++
 				}
 			}

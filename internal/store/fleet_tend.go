@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -10,10 +11,84 @@ import (
 	"time"
 )
 
-var (
-	tendRunIDRe      = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-	aurPkgBaseNameRe = regexp.MustCompile(`^[a-z0-9@_+][a-z0-9@._+-]*$`)
+const (
+	// TendBinaryPackage is the package-managed tend path (e.g., Arch own-build).
+	TendBinaryPackage = "/usr/bin/tend"
+	// TendBinaryLocal is the standalone release tend path (e.g., Debian/Ubuntu).
+	TendBinaryLocal = "/usr/local/bin/tend"
 )
+
+var (
+	tendRunIDRe       = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	tendServiceNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+	aurPkgBaseNameRe  = regexp.MustCompile(`^[a-z0-9@_+][a-z0-9@._+-]*$`)
+)
+
+// ValidateTendBin ensures path is strictly one of the two allowlisted root-owned tend paths.
+func ValidateTendBin(path string) error {
+	switch path {
+	case TendBinaryPackage, TendBinaryLocal:
+		return nil
+	default:
+		return fmt.Errorf("invalid tend binary path %q", path)
+	}
+}
+
+// ValidateTendServiceName checks that name matches tend's [[service]] name grammar.
+func ValidateTendServiceName(name string) error {
+	if !tendServiceNameRe.MatchString(name) {
+		return fmt.Errorf("invalid tend service name %q", name)
+	}
+	return nil
+}
+
+type tendSnapshotMeta struct {
+	SchemaVersion   int
+	ConfigError     string
+	PackagesEnabled bool
+	DotfilesEnabled bool
+	ArcusEnabled    bool
+}
+
+func parseTendSnapshotMeta(raw string) tendSnapshotMeta {
+	// Default matches tend Schema v1 (packages, dotfiles, and arcus all enabled).
+	def := tendSnapshotMeta{
+		SchemaVersion:   1,
+		PackagesEnabled: true,
+		DotfilesEnabled: true,
+		ArcusEnabled:    true,
+	}
+	if strings.TrimSpace(raw) == "" || raw == "{}" {
+		return def
+	}
+	var doc struct {
+		SchemaVersion int    `json:"schema_version"`
+		ConfigError   string `json:"config_error"`
+		Features      struct {
+			Packages bool   `json:"packages"`
+			Dotfiles bool   `json:"dotfiles"`
+			Arcus    bool   `json:"arcus"`
+			AUR      string `json:"aur"`
+		} `json:"features"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return def
+	}
+	if doc.SchemaVersion >= 2 {
+		cfgErr := strings.TrimSpace(doc.ConfigError)
+		if runes := []rune(cfgErr); len(runes) > 200 {
+			cfgErr = string(runes[:199]) + "…"
+		}
+		return tendSnapshotMeta{
+			SchemaVersion:   doc.SchemaVersion,
+			ConfigError:     cfgErr,
+			PackagesEnabled: doc.Features.Packages,
+			DotfilesEnabled: doc.Features.Dotfiles,
+			ArcusEnabled:    doc.Features.Arcus,
+		}
+	}
+	return def
+}
 
 // ValidateTendRunID checks that id is safe as a tend --run-id value.
 func ValidateTendRunID(id string) error {
@@ -34,6 +109,7 @@ func ValidateAURPkgBase(pkgbase string) error {
 // TendSnapshotUpdate holds tend check fields persisted onto managed_host_snapshots.
 type TendSnapshotUpdate struct {
 	Version          string
+	TendBin          string
 	OSBackend        string
 	Proxmox          bool
 	SudoProbed       bool
@@ -44,6 +120,7 @@ type TendSnapshotUpdate struct {
 	AURFlagged       int
 	RebootRequired   bool
 	T3RestartPending bool
+	ServicesPending  int
 	LockHeld         bool
 	TendJSON         string
 }
@@ -79,11 +156,11 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 		// Host does not have tend installed (or incompatible); clear tend fields cleanly.
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE managed_host_snapshots
-			 SET tend_version = '', tend_os_backend = '', tend_proxmox = 0,
+			 SET tend_version = '', tend_bin = '', tend_os_backend = '', tend_proxmox = 0,
 			     tend_sudo_probed = 0, tend_sudo_ready = 0,
 			     tend_packages_count = 0, tend_packages_major = 0,
 			     tend_aur_count = 0, tend_aur_flagged = 0,
-			     tend_reboot_required = 0, tend_t3_restart_pending = 0, tend_lock_held = 0,
+			     tend_reboot_required = 0, tend_t3_restart_pending = 0, tend_services_pending = 0, tend_lock_held = 0,
 			     tend_json = '{}'
 			 WHERE host_id = ?`,
 			hostID,
@@ -93,26 +170,46 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 		return tx.Commit()
 	}
 
+	tendBin := u.TendBin
+	if tendBin != "" && ValidateTendBin(tendBin) != nil {
+		tendBin = ""
+	}
+	servicesPending := u.ServicesPending
+	if servicesPending == 0 && u.T3RestartPending {
+		servicesPending = 1
+	}
+
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE managed_host_snapshots
 		 SET tend_version = ?,
+		     tend_bin = CASE WHEN ? <> '' THEN ? ELSE tend_bin END,
 		     tend_os_backend = ?,
 		     tend_proxmox = ?,
-		     tend_sudo_probed = CASE WHEN ? != 0 THEN 1 ELSE tend_sudo_probed END,
-		     tend_sudo_ready = CASE WHEN ? != 0 THEN ? ELSE tend_sudo_ready END,
+		     tend_sudo_probed = CASE
+		         WHEN ? != 0 THEN 1
+		         WHEN ? <> '' AND ((tend_bin <> '' AND tend_bin <> ?) OR (tend_bin = '' AND tend_version <> '' AND ? <> '/usr/local/bin/tend')) THEN 0
+		         ELSE tend_sudo_probed
+		     END,
+		     tend_sudo_ready = CASE
+		         WHEN ? != 0 THEN ?
+		         WHEN ? <> '' AND ((tend_bin <> '' AND tend_bin <> ?) OR (tend_bin = '' AND tend_version <> '' AND ? <> '/usr/local/bin/tend')) THEN 0
+		         ELSE tend_sudo_ready
+		     END,
 		     tend_packages_count = ?,
 		     tend_packages_major = ?,
 		     tend_aur_count = ?,
 		     tend_aur_flagged = ?,
 		     tend_reboot_required = ?,
 		     tend_t3_restart_pending = ?,
+		     tend_services_pending = ?,
 		     tend_lock_held = ?,
 		     tend_json = ?
 		 WHERE host_id = ?`,
-		u.Version, u.OSBackend, boolToInt(u.Proxmox),
-		boolToInt(u.SudoProbed), boolToInt(u.SudoProbed), boolToInt(u.SudoReady),
+		u.Version, tendBin, tendBin, u.OSBackend, boolToInt(u.Proxmox),
+		boolToInt(u.SudoProbed), tendBin, tendBin, tendBin,
+		boolToInt(u.SudoProbed), boolToInt(u.SudoReady), tendBin, tendBin, tendBin,
 		u.PackagesCount, u.PackagesMajor, u.AURCount, u.AURFlagged,
-		boolToInt(u.RebootRequired), boolToInt(u.T3RestartPending), boolToInt(u.LockHeld), u.TendJSON,
+		boolToInt(u.RebootRequired), boolToInt(u.T3RestartPending), servicesPending, boolToInt(u.LockHeld), u.TendJSON,
 		hostID,
 	); err != nil {
 		return fmt.Errorf("update tend snapshot %d: %w", hostID, err)
@@ -167,8 +264,10 @@ func (s *Store) CreateTendRunJob(
 	if err := ValidateTendRunID(runID); err != nil {
 		return FleetJob{}, err
 	}
-	if err := ValidateHexSHA(dotRev, 40); err != nil {
-		return FleetJob{}, fmt.Errorf("invalid dot_rev: %w", err)
+	if dotRev != "" {
+		if err := ValidateHexSHA(dotRev, 40); err != nil {
+			return FleetJob{}, fmt.Errorf("invalid dot_rev: %w", err)
+		}
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -190,9 +289,13 @@ func (s *Store) CreateTendRunJob(
 	}
 	snap, err := loadSnapshotTx(ctx, tx, host.ID)
 	if err != nil || strings.TrimSpace(snap.TendVersion) == "" {
-		return FleetJob{}, fmt.Errorf("%w: host %s has no detected tend binary; install /usr/local/bin/tend and run Refresh", ErrConflict, host.Name)
+		return FleetJob{}, fmt.Errorf("%w: host %s has no detected tend binary; install /usr/bin/tend or /usr/local/bin/tend and run Refresh", ErrConflict, host.Name)
 	}
-	if !skipPackages {
+	tendMeta := parseTendSnapshotMeta(snap.TendJSON)
+	if tendMeta.ConfigError != "" {
+		return FleetJob{}, fmt.Errorf("%w: host %s has a tend config error (%s); fix config.toml and run Refresh", ErrConflict, host.Name, tendMeta.ConfigError)
+	}
+	if !skipPackages && tendMeta.PackagesEnabled {
 		if snap.TendProxmox {
 			return FleetJob{}, fmt.Errorf("%w: host %s is Proxmox VE; run pveupgrade manually or use Update (no packages)", ErrConflict, host.Name)
 		}
@@ -201,30 +304,37 @@ func (s *Store) CreateTendRunJob(
 		}
 	}
 
-	// Verify dotRev matches either the host's current clean snapshot commit OR its latest
-	// succeeded fetch upstream commit at the current config_version.
-	dotRevMatched := snap.DotTracked && !snap.DotDirty && snap.DotCommit == dotRev
-	if !dotRevMatched {
-		var fetchCommitAfter string
-		var fetchCfgVer int64
-		ferr := tx.QueryRowContext(ctx,
-			`SELECT dot_commit_after, host_config_version
-			 FROM fleet_jobs
-			 WHERE host_id = ? AND kind = 'fetch' AND status = 'succeeded'
-			 ORDER BY id DESC LIMIT 1`,
-			host.ID,
-		).Scan(&fetchCommitAfter, &fetchCfgVer)
-		if ferr == nil && fetchCfgVer == host.ConfigVersion && fetchCommitAfter == dotRev {
-			dotRevMatched = true
+	if tendMeta.DotfilesEnabled {
+		if err := ValidateHexSHA(dotRev, 40); err != nil {
+			return FleetJob{}, fmt.Errorf("invalid dot_rev: %w", err)
 		}
-	}
-	if !dotRevMatched {
-		return FleetJob{}, fmt.Errorf("%w: pinned dot commit %s does not match %s's latest Refresh/Fetch state; run Refresh first", ErrConflict, dotRev[:10], host.Name)
+		// Verify dotRev matches either the host's current clean snapshot commit OR its latest
+		// succeeded fetch upstream commit at the current config_version.
+		dotRevMatched := snap.DotTracked && !snap.DotDirty && snap.DotCommit == dotRev
+		if !dotRevMatched {
+			var fetchCommitAfter string
+			var fetchCfgVer int64
+			ferr := tx.QueryRowContext(ctx,
+				`SELECT dot_commit_after, host_config_version
+				 FROM fleet_jobs
+				 WHERE host_id = ? AND kind = 'fetch' AND status = 'succeeded'
+				 ORDER BY id DESC LIMIT 1`,
+				host.ID,
+			).Scan(&fetchCommitAfter, &fetchCfgVer)
+			if ferr == nil && fetchCfgVer == host.ConfigVersion && fetchCommitAfter == dotRev {
+				dotRevMatched = true
+			}
+		}
+		if !dotRevMatched {
+			return FleetJob{}, fmt.Errorf("%w: pinned dot commit %s does not match %s's latest Refresh/Fetch state; run Refresh first", ErrConflict, dotRev[:10], host.Name)
+		}
+	} else {
+		dotRev = ""
 	}
 
 	var planHash string
 	var claimedPreviewID any
-	if previewJobID > 0 && !skipPackages {
+	if previewJobID > 0 && !skipPackages && tendMeta.ArcusEnabled && tendMeta.DotfilesEnabled {
 		pRow := tx.QueryRowContext(ctx,
 			`SELECT `+selectFleetJobCols+`
 			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
@@ -314,14 +424,14 @@ func (s *Store) CreateTendRunJob(
 }
 
 // CreateTendActionJob atomically validates session + host opt-in invariants and inserts a
-// queued tend_approve_aur or tend_restart_t3 mutation job.
+// queued tend_approve_aur, tend_restart_service, or tend_restart_t3 mutation job.
 func (s *Store) CreateTendActionJob(
 	ctx context.Context,
 	hostID int64,
 	kind, actor, sessionTokenHash, action, targetRef string,
 	forceFlag bool,
 ) (FleetJob, error) {
-	if kind != "tend_approve_aur" && kind != "tend_restart_t3" {
+	if kind != "tend_approve_aur" && kind != "tend_restart_service" && kind != "tend_restart_t3" {
 		return FleetJob{}, fmt.Errorf("unsupported tend action job kind %q", kind)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -344,6 +454,9 @@ func (s *Store) CreateTendActionJob(
 	snap, err := loadSnapshotTx(ctx, tx, host.ID)
 	if err != nil || strings.TrimSpace(snap.TendVersion) == "" {
 		return FleetJob{}, fmt.Errorf("%w: host %s has no detected tend binary; run Refresh first", ErrConflict, host.Name)
+	}
+	if tendMeta := parseTendSnapshotMeta(snap.TendJSON); tendMeta.ConfigError != "" {
+		return FleetJob{}, fmt.Errorf("%w: host %s has a tend config error (%s); fix config.toml and run Refresh", ErrConflict, host.Name, tendMeta.ConfigError)
 	}
 
 	res, err := tx.ExecContext(ctx,

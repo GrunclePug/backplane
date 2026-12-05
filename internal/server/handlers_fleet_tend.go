@@ -43,9 +43,11 @@ func (s *Server) handleFleetTendRunHost(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	dotRev := strings.TrimSpace(r.FormValue("dot_rev"))
-	if err := store.ValidateHexSHA(dotRev, 40); err != nil {
-		redirectWithMsg(w, r, dest, "err", "Invalid or missing pinned dot commit SHA")
-		return
+	if dotRev != "" {
+		if err := store.ValidateHexSHA(dotRev, 40); err != nil {
+			redirectWithMsg(w, r, dest, "err", "Invalid pinned dot commit SHA")
+			return
+		}
 	}
 	var previewJobID int64
 	if rawPID := strings.TrimSpace(r.FormValue("preview_job_id")); rawPID != "" && !skipPackages {
@@ -90,15 +92,29 @@ func (s *Server) handleFleetTendRunHost(w http.ResponseWriter, r *http.Request) 
 	redirectWithMsg(w, r, dest, "ok", fmt.Sprintf("Queued %s job #%d", label, job.ID))
 }
 
+func (s *Server) handleFleetTendRestartService(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	serviceName := strings.TrimSpace(r.FormValue("service"))
+	s.handleFleetRestartServiceName(w, r, serviceName)
+}
+
 func (s *Server) handleFleetRestartT3Host(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	s.handleFleetRestartServiceName(w, r, "t3code")
+}
+
+func (s *Server) handleFleetRestartServiceName(w http.ResponseWriter, r *http.Request, serviceName string) {
 	sess := currentSession(r)
 	hostID, err := parseID(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	_ = r.ParseForm()
 	dest := fleetReturnDest(r, hostID)
+	if err := store.ValidateTendServiceName(serviceName); err != nil {
+		redirectWithMsg(w, r, dest, "err", "Invalid service name")
+		return
+	}
 	if !s.fleet.Configured() {
 		redirectWithMsg(w, r, dest, "err", fleet.ErrFleetNotConfigured.Error())
 		return
@@ -113,13 +129,13 @@ func (s *Server) handleFleetRestartT3Host(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !host.Enabled || !host.AllowRemoteApply || host.NeedsReconcile || host.RackMode == "blueprint" {
-		redirectWithMsg(w, r, dest, "err", "Host is not eligible for remote T3 restart")
+		redirectWithMsg(w, r, dest, "err", "Host is not eligible for remote service restart")
 		return
 	}
 	if !s.verifyOptionalFleet2FA(w, r, sess, dest) {
 		return
 	}
-	job, err := s.fleet.EnqueueRestartT3(r.Context(), hostID, sess.Username, sess.TokenHash)
+	job, err := s.fleet.EnqueueRestartService(r.Context(), hostID, sess.Username, sess.TokenHash, serviceName)
 	if err != nil {
 		if fleetErrStatus(err) == http.StatusForbidden {
 			http.Error(w, err.Error(), http.StatusForbidden)
@@ -128,7 +144,7 @@ func (s *Server) handleFleetRestartT3Host(w http.ResponseWriter, r *http.Request
 		redirectWithMsg(w, r, dest, "err", err.Error())
 		return
 	}
-	redirectWithMsg(w, r, dest, "ok", fmt.Sprintf("Queued Restart T3 job #%d", job.ID))
+	redirectWithMsg(w, r, dest, "ok", fmt.Sprintf("Queued Restart %s job #%d", serviceName, job.ID))
 }
 
 func (s *Server) handleFleetAURDiff(w http.ResponseWriter, r *http.Request) {

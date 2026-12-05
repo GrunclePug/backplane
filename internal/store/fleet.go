@@ -437,9 +437,9 @@ const selectSnapshotCols = `
 	dot_upstream_commit, dot_behind, dot_ahead, dot_fetched_at, dot_fetch_error,
 	pending_steps, pending_plan_hash,
 	requires_interactive, doctor_issues, doctor_repairable, last_error, status_json,
-	tend_version, tend_os_backend, tend_proxmox, tend_sudo_probed, tend_sudo_ready,
+	tend_version, tend_bin, tend_os_backend, tend_proxmox, tend_sudo_probed, tend_sudo_ready,
 	tend_packages_count, tend_packages_major, tend_aur_count, tend_aur_flagged,
-	tend_reboot_required, tend_t3_restart_pending, tend_lock_held, tend_json`
+	tend_reboot_required, tend_t3_restart_pending, tend_services_pending, tend_lock_held, tend_json`
 
 // GetManagedHostSnapshot returns the latest status snapshot for hostID, or ErrNotFound.
 func (s *Store) GetManagedHostSnapshot(ctx context.Context, hostID int64) (ManagedHostSnapshot, error) {
@@ -1211,12 +1211,19 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 		if host.MutationSeq != job.HostMutationSeq {
 			return failTx(fmt.Errorf("%w: host %s changed since tend run was queued; refresh and retry", ErrConflict, host.Name))
 		}
-		if job.Action != "no_packages" && !snap.TendSudoReady {
+		tendMeta := parseTendSnapshotMeta(snap.TendJSON)
+		if tendMeta.ConfigError != "" {
+			return failTx(fmt.Errorf("%w: host %s has a tend config error (%s); fix config.toml and run Refresh", ErrConflict, host.Name, tendMeta.ConfigError))
+		}
+		if job.Action != "no_packages" && tendMeta.PackagesEnabled && !snap.TendSudoReady {
 			return failTx(fmt.Errorf("%w: host %s tend sudo probe has not passed; configure tend sudoers and run Refresh", ErrConflict, host.Name))
 		}
-	case "tend_approve_aur", "tend_restart_t3":
+	case "tend_approve_aur", "tend_restart_service", "tend_restart_t3":
 		if snapErr != nil || strings.TrimSpace(snap.TendVersion) == "" {
 			return failTx(fmt.Errorf("%w: host %s has no detected tend binary; run Refresh first", ErrConflict, host.Name))
+		}
+		if tendMeta := parseTendSnapshotMeta(snap.TendJSON); tendMeta.ConfigError != "" {
+			return failTx(fmt.Errorf("%w: host %s has a tend config error (%s); fix config.toml and run Refresh", ErrConflict, host.Name, tendMeta.ConfigError))
 		}
 	default:
 		if host.MutationSeq != job.HostMutationSeq {
@@ -1618,9 +1625,9 @@ func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot,
 		&snap.DotUpstreamCommit, &snap.DotBehind, &snap.DotAhead, &dotFetchedAt, &snap.DotFetchError,
 		&snap.PendingSteps, &snap.PendingPlanHash, &reqInt,
 		&snap.DoctorIssues, &snap.DoctorRepairable, &snap.LastError, &snap.StatusJSON,
-		&snap.TendVersion, &snap.TendOSBackend, &tendProxmox, &tendSudoProbed, &tendSudoReady,
+		&snap.TendVersion, &snap.TendBin, &snap.TendOSBackend, &tendProxmox, &tendSudoProbed, &tendSudoReady,
 		&snap.TendPackagesCount, &snap.TendPackagesMajor, &snap.TendAURCount, &snap.TendAURFlagged,
-		&tendReboot, &tendT3, &tendLockHeld, &snap.TendJSON,
+		&tendReboot, &tendT3, &snap.TendServicesPending, &tendLockHeld, &snap.TendJSON,
 	); err != nil {
 		return ManagedHostSnapshot{}, err
 	}

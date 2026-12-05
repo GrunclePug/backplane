@@ -162,6 +162,7 @@ func (s *Server) routes() {
 	auth("POST /fleet/hosts/{id}/fetch", s.handleFleetFetchHost)
 	auth("POST /fleet/hosts/{id}/preview", s.handleFleetPreviewHost)
 	auth("POST /fleet/hosts/{id}/tend-run", s.handleFleetTendRunHost)
+	auth("POST /fleet/hosts/{id}/tend/restart", s.handleFleetTendRestartService)
 	auth("POST /fleet/hosts/{id}/restart-t3", s.handleFleetRestartT3Host)
 	auth("POST /fleet/jobs/{id}/cancel", s.handleFleetCancelJob)
 	auth("POST /fleet/batch/check", s.handleFleetBatchCheck)

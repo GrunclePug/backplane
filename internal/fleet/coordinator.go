@@ -677,8 +677,8 @@ func (c *Coordinator) runJob(job store.FleetJob) {
 		c.execTendRun(context.Background(), host, job, handle)
 	case "tend_approve_aur":
 		c.execTendApproveAUR(context.Background(), host, job, handle)
-	case "tend_restart_t3":
-		c.execTendRestartT3(context.Background(), host, job, handle)
+	case "tend_restart_service", "tend_restart_t3":
+		c.execTendRestartService(context.Background(), host, job, handle)
 	default:
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 			Status:    "failed",
@@ -766,7 +766,7 @@ func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, jo
 		c.runInlineDotFetch(ctx, host, job, st.Dot.RepoRoot)
 	}
 
-	// Gracefully probe /usr/local/bin/tend check --json if installed on the host.
+	// Gracefully probe allowlisted tend paths (/usr/bin/tend, /usr/local/bin/tend) if installed.
 	// Missing or older tend falls back cleanly to pure arcus without failing the Refresh job.
 	if !st.Busy && ctx.Err() == nil {
 		c.runInlineTendCheck(ctx, host, probeSudo)
