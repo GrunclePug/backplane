@@ -3072,9 +3072,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 		<!-- TAB: ARCUS -->
 		if showArcusTab {
 			<div id="bp-dev-panel-arcus" role="tabpanel" data-inspector-panel="arcus" hidden?={ activeTab != "arcus" } class="space-y-3">
-				<div id="rack-arcus-inspector" data-arcus-rack-host-id={ strconv.FormatInt(data.FleetHost.Host.ID, 10) }>
-					@FleetHostInspector(*data.FleetHost)
-				</div>
+				@FleetRackSummaryCard(*data.FleetHost)
 			</div>
 		}
 		<!-- TAB: SETTINGS -->

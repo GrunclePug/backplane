@@ -17,42 +17,79 @@ func TestTendCommandBuildersAndSanitization(t *testing.T) {
 	commit := "2222222222222222222222222222222222222222"
 	planHash := strings.Repeat("a", 64)
 
-	cmd, err := BuildTendRunCmd(TendBinaryLocal, TendRunOptions{
+	// Schema v1 must be refused by BuildTendRunCmd and BuildTendRestartServiceCmd (K3).
+	if _, err := BuildTendRunCmd(TendBinaryLocal, TendRunOptions{
 		SchemaVersion: 1,
 		RunID:         "bp-123",
 		DotRev:        commit,
-		PlanHash:      planHash,
-		ApproveClean:  true,
-		SkipPackages:  false,
+		Features:      TendFeatures{Packages: true, Dotfiles: true, Arcus: true},
+	}); err == nil {
+		t.Fatal("expected BuildTendRunCmd to reject Schema v1")
+	}
+	if _, err := BuildTendRestartServiceCmd(TendBinaryLocal, 1, "t3code"); err == nil {
+		t.Fatal("expected BuildTendRestartServiceCmd to reject Schema v1")
+	}
+
+	// Schema v2 full run on tend 0.3.0+ with ApplySafeArcus passes --apply-safe-arcus.
+	v3Cmd, err := BuildTendRunCmd(TendBinaryPackage, TendRunOptions{
+		SchemaVersion:  2,
+		TendVersion:    "0.3.0",
+		RunID:          "bp-123",
+		Mode:           "full",
+		DotRev:         commit,
+		ApproveClean:   true,
+		ApplySafeArcus: true,
+		Features:       TendFeatures{Packages: true, Dotfiles: true, Arcus: true, AUR: "aurlock"},
 	})
 	if err != nil {
-		t.Fatalf("BuildTendRunCmd v1 valid: %v", err)
+		t.Fatalf("BuildTendRunCmd v0.3.0 valid: %v", err)
 	}
-	for _, want := range []string{"/usr/local/bin/tend run --non-interactive --json", "--run-id", "--dot-rev", "--plan-hash", "--approve-clean"} {
-		if !strings.Contains(cmd, want) {
-			t.Errorf("cmd %q missing %q", cmd, want)
+	for _, want := range []string{"/usr/bin/tend run --non-interactive --json", "--run-id", "--dot-rev", "--apply-safe-arcus", "--approve-clean"} {
+		if !strings.Contains(v3Cmd, want) {
+			t.Errorf("cmd %q missing %q", v3Cmd, want)
 		}
 	}
 
-	// skipPackages on v1 must omit --plan-hash and --approve-clean and pass --skip packages,aurlock.
-	skipCmd, err := BuildTendRunCmd(TendBinaryLocal, TendRunOptions{
-		SchemaVersion: 1,
-		RunID:         "bp-123",
+	// Schema v2 on tend 0.2.x omits --apply-safe-arcus to avoid unknown-flag errors during upgrade rollout.
+	v2OldCmd, err := BuildTendRunCmd(TendBinaryPackage, TendRunOptions{
+		SchemaVersion:  2,
+		TendVersion:    "0.2.2",
+		RunID:          "bp-124",
+		Mode:           "full",
+		DotRev:         commit,
+		ApplySafeArcus: true,
+		Features:       TendFeatures{Packages: true, Dotfiles: true, Arcus: true},
+	})
+	if err != nil {
+		t.Fatalf("BuildTendRunCmd v0.2.2 valid: %v", err)
+	}
+	if strings.Contains(v2OldCmd, "--apply-safe-arcus") {
+		t.Fatalf("v0.2.2 must not receive --apply-safe-arcus: %q", v2OldCmd)
+	}
+
+	// os_only mode emits --only packages,post-checks and omits dot-rev/plan-hash/approve-clean.
+	osOnlyCmd, err := BuildTendRunCmd(TendBinaryPackage, TendRunOptions{
+		SchemaVersion: 2,
+		TendVersion:   "0.3.0",
+		RunID:         "bp-456",
+		Mode:          "os_only",
 		DotRev:        commit,
 		PlanHash:      planHash,
 		ApproveClean:  true,
-		SkipPackages:  true,
+		Features:      TendFeatures{Packages: true, Dotfiles: true, Arcus: true, AUR: "aurlock"},
 	})
 	if err != nil {
-		t.Fatalf("BuildTendRunCmd v1 skip: %v", err)
+		t.Fatalf("BuildTendRunCmd os_only: %v", err)
 	}
-	if !strings.Contains(skipCmd, "--skip packages,aurlock") || strings.Contains(skipCmd, "--plan-hash") || strings.Contains(skipCmd, "--approve-clean") {
-		t.Fatalf("unexpected v1 skipPackages cmd: %q", skipCmd)
+	if !strings.Contains(osOnlyCmd, "--only packages,post-checks") ||
+		strings.Contains(osOnlyCmd, "--dot-rev") || strings.Contains(osOnlyCmd, "--plan-hash") || strings.Contains(osOnlyCmd, "--approve-clean") {
+		t.Fatalf("unexpected os_only cmd: %q", osOnlyCmd)
 	}
 
-	// Schema v2 respects features (no dotfiles/arcus/aurlock => omits --dot-rev/--plan-hash/--approve-clean) and uses /usr/bin/tend.
+	// Schema v2 respects features (no dotfiles/arcus/aurlock => omits --dot-rev/--plan-hash/--approve-clean).
 	v2MinCmd, err := BuildTendRunCmd(TendBinaryPackage, TendRunOptions{
 		SchemaVersion: 2,
+		TendVersion:   "0.3.0",
 		RunID:         "bp-456",
 		PlanHash:      planHash,
 		ApproveClean:  true,
@@ -65,28 +102,8 @@ func TestTendCommandBuildersAndSanitization(t *testing.T) {
 		strings.Contains(v2MinCmd, "--dot-rev") || strings.Contains(v2MinCmd, "--plan-hash") || strings.Contains(v2MinCmd, "--approve-clean") {
 		t.Fatalf("unexpected v2 minimal cmd: %q", v2MinCmd)
 	}
-	v2SkipCmd, err := BuildTendRunCmd(TendBinaryPackage, TendRunOptions{
-		SchemaVersion: 2,
-		RunID:         "bp-456",
-		DotRev:        commit,
-		SkipPackages:  true,
-		Features:      TendFeatures{Packages: true, Dotfiles: true, Arcus: true, AUR: "aurlock"},
-	})
-	if err != nil {
-		t.Fatalf("BuildTendRunCmd v2 skip: %v", err)
-	}
-	if !strings.Contains(v2SkipCmd, "--skip packages,aur") {
-		t.Fatalf("expected --skip packages,aur on v2, got %q", v2SkipCmd)
-	}
 
-	// Restart service command builder: v1 vs v2.
-	rV1, err := BuildTendRestartServiceCmd(TendBinaryLocal, 1, "t3code")
-	if err != nil || rV1 != "/usr/local/bin/tend restart-t3 --json" {
-		t.Fatalf("v1 restart cmd = %q err=%v", rV1, err)
-	}
-	if _, err := BuildTendRestartServiceCmd(TendBinaryLocal, 1, "caddy"); err == nil {
-		t.Fatal("expected v1 restart to reject non-t3code service")
-	}
+	// Restart service command builder: Schema v2.
 	rV2, err := BuildTendRestartServiceCmd(TendBinaryPackage, 2, "caddy-user")
 	if err != nil || !strings.HasPrefix(rV2, "/usr/bin/tend restart --json -- ") || !strings.Contains(rV2, "caddy-user") {
 		t.Fatalf("v2 restart cmd = %q err=%v", rV2, err)
@@ -145,18 +162,18 @@ func TestTendRefreshReconcileAndAURCache(t *testing.T) {
 			case strings.HasPrefix(cmd, TendBinaryLocal+" check"):
 				rs := "null"
 				if reconcileRunID != "" && strings.Contains(cmd, reconcileRunID) {
-					rs = `{"schema_version":1,"tend_version":"0.1.0","run_id":"` + reconcileRunID + `","status":"completed","stages":[]}`
+					rs = `{"schema_version":2,"tend_version":"0.3.0","run_id":"` + reconcileRunID + `","status":"completed","stages":[]}`
 				}
-				return bpssh.ExecResult{Stdout: `{"schema_version":1,"tend_version":"0.1.0","os_backend":"pacman","proxmox":false,"sudo_ready":true,"packages_count":3,"packages_major":1,"aur_outdated":[{"pkgbase":"foo-bin","names":["foo-bin"],"installed_version":"1.0-1","aur_version":"1.1-1","installed_commit":"` + dotSHA + `","aur_commit":"` + aurCommit + `","approved":false,"flags":[{"group":"net","text":"curl in build()"}],"clean_bump":false}],"advisories":{"reboot_required":true,"t3_restart_pending":true,"t3_have_version":"0.1.12","t3_want_version":"0.1.13"},"lock_held":false,"run_state":` + rs + `}`}, nil
+				return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","proxmox":false,"sudo_ready":true,"packages_count":3,"packages_major":1,"aur_outdated":[{"pkgbase":"foo-bin","names":["foo-bin"],"installed_version":"1.0-1","aur_version":"1.1-1","installed_commit":"` + dotSHA + `","aur_commit":"` + aurCommit + `","approved":false,"flags":[{"group":"net","text":"curl in build()"}],"clean_bump":false}],"advisories":{"reboot_required":true,"services_pending":[{"name":"t3code","unit":"t3code.service","have_version":"0.1.12","want_version":"0.1.13"}]},"lock_held":false,"run_state":` + rs + `}`}, nil
 			case strings.HasPrefix(cmd, TendBinaryLocal+" advise-aur"):
 				adviseCalls++
-				return bpssh.ExecResult{Stdout: `{"schema_version":1,"pkgbase":"foo-bin","commit":"` + aurCommit + `","command":"claude","advice":"Looks safe."}`}, nil
+				return bpssh.ExecResult{Stdout: `{"schema_version":2,"pkgbase":"foo-bin","commit":"` + aurCommit + `","command":"claude","advice":"Looks safe."}`}, nil
 			case strings.HasPrefix(cmd, TendBinaryLocal+" run"):
 				seenTendRunCmd = cmd
 				if failTendRunUncertain {
 					return bpssh.ExecResult{StartUncertain: true, Stderr: "ssh dropped"}, errors.New("connection lost")
 				}
-				return bpssh.ExecResult{Stdout: `{"schema_version":1,"tend_version":"0.1.0","run_id":"ok","status":"completed","stages":[]}`}, nil
+				return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.3.0","run_id":"ok","status":"completed","stages":[]}`}, nil
 			default:
 				return bpssh.ExecResult{Stderr: "unexpected: " + cmd}, errors.New("unexpected")
 			}
@@ -222,8 +239,15 @@ func TestTendRefreshReconcileAndAURCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.TendVersion != "0.1.0" || snap.TendBin != TendBinaryLocal || !snap.TendSudoReady || snap.TendPackagesCount != 3 || snap.TendPackagesMajor != 1 || snap.TendAURCount != 1 || snap.TendAURFlagged != 1 || !snap.TendRebootRequired || !snap.TendT3RestartPending || snap.TendServicesPending != 1 {
+	if snap.TendVersion != "0.3.0" || snap.TendBin != TendBinaryLocal || !snap.TendSudoReady || snap.TendPackagesCount != 3 || snap.TendPackagesMajor != 1 || snap.TendAURCount != 1 || snap.TendAURFlagged != 1 || !snap.TendRebootRequired || snap.TendServicesPending != 1 {
 		t.Fatalf("unexpected tend snapshot: %+v", snap)
+	}
+	// Verify K4: Refresh does NOT create synthetic fetch job rows!
+	jobsAfterRefresh, _ := st.ListFleetJobs(ctx, host.ID, 20)
+	for _, j := range jobsAfterRefresh {
+		if j.Kind == "fetch" {
+			t.Fatalf("expected zero synthetic fetch job rows after Refresh, found %+v", j)
+		}
 	}
 
 	// 2. DeduplicatePendingAUR surfaces foo-bin.
@@ -254,7 +278,7 @@ func TestTendRefreshReconcileAndAURCache(t *testing.T) {
 	mu.Lock()
 	failTendRunUncertain = true
 	mu.Unlock()
-	tJob, err := coord.EnqueueTendRun(ctx, host.ID, "admin", sess.TokenHash, "", dotSHA, false, 0)
+	tJob, err := coord.EnqueueTendRun(ctx, host.ID, "admin", sess.TokenHash, "", dotSHA, "full", 0)
 	if err != nil {
 		t.Fatalf("EnqueueTendRun: %v", err)
 	}
@@ -264,8 +288,8 @@ func TestTendRefreshReconcileAndAURCache(t *testing.T) {
 	if gotTJob.Status != "outcome_unknown" || gotTJob.RunID == "" {
 		t.Fatalf("expected outcome_unknown with run_id, got %+v", gotTJob)
 	}
-	if !strings.Contains(seenTendRunCmd, "--approve-clean") {
-		t.Fatalf("expected --approve-clean in cmd: %s", seenTendRunCmd)
+	if !strings.Contains(seenTendRunCmd, "--approve-clean") || !strings.Contains(seenTendRunCmd, "--apply-safe-arcus") {
+		t.Fatalf("expected --approve-clean and --apply-safe-arcus in cmd: %s", seenTendRunCmd)
 	}
 	gotHost, _ := st.GetManagedHost(ctx, host.ID)
 	if !gotHost.NeedsReconcile {
@@ -332,11 +356,11 @@ func TestFailedTendCheckMarksLockHeldAndApproveErrorSurfacesPushFailure(t *testi
 				if bad {
 					return bpssh.ExecResult{Stdout: `not-json`}, nil
 				}
-				return bpssh.ExecResult{Stdout: `{"schema_version":1,"tend_version":"0.1.0","os_backend":"pacman","sudo_ready":true,"lock_held":false,"packages_count":0,"aur_outdated":[]}`}, nil
+				return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"lock_held":false,"packages_count":0,"aur_outdated":[]}`}, nil
 			case strings.HasPrefix(command, TendBinaryLocal+" approve-aur"):
 				return bpssh.ExecResult{
 					ExitCode: 1,
-					Stdout:   `{"schema_version":1,"pkgbase":"foo","commit":"` + aurSHA + `","status":"failed","approved":true,"install_state":"failed","install_error":"makepkg failed","approvals":{"status":"push_failed","message":"remote rejected"}}`,
+					Stdout:   `{"schema_version":2,"pkgbase":"foo","commit":"` + aurSHA + `","status":"failed","approved":true,"install_state":"failed","install_error":"makepkg failed","approvals":{"status":"push_failed","message":"remote rejected"}}`,
 				}, errors.New("exit status 1")
 			default:
 				return bpssh.ExecResult{ExitCode: 127}, errors.New("unexpected: " + command)
@@ -538,7 +562,7 @@ func TestTendV2PackageBinaryAndGenericServiceRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	// TendBin MUST be the exact invoked allowlisted path (/usr/bin/tend), never the untrusted JSON field.
-	if snap.TendBin != TendBinaryPackage || snap.TendVersion != "0.2.0" || snap.TendServicesPending != 2 || !snap.TendT3RestartPending {
+	if snap.TendBin != TendBinaryPackage || snap.TendVersion != "0.2.0" || snap.TendServicesPending != 2 {
 		t.Fatalf("unexpected v2 snapshot: %+v", snap)
 	}
 

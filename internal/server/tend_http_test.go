@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,27 +17,44 @@ import (
 )
 
 type stubTendDialer struct {
-	truncated bool
+	mu               sync.Mutex
+	truncated        bool
+	lastApproveCmd   string
+	seenTendRunHosts []string
 }
 
-func (d *stubTendDialer) Run(_ context.Context, _ bpssh.Target, cmd string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {
+func (d *stubTendDialer) Run(_ context.Context, target bpssh.Target, cmd string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {
+	d.mu.Lock()
+	truncFlag := d.truncated
+	if strings.Contains(cmd, "approve-aur") {
+		d.lastApproveCmd = cmd
+	}
+	if strings.Contains(cmd, " run --non-interactive") {
+		d.seenTendRunHosts = append(d.seenTendRunHosts, target.Address)
+	}
+	d.mu.Unlock()
+
 	switch {
 	case strings.HasPrefix(cmd, fleet.TendBinaryPackage+" restart --json"):
-		return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.2.0","service":"t3code","unit":"t3code.service","status":"completed","message":"restarted t3code (t3code.service)"}`}, nil
+		return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.3.0","service":"t3code","unit":"t3code.service","status":"completed","message":"restarted t3code (t3code.service)"}`}, nil
 	case strings.HasPrefix(cmd, fleet.TendBinaryLocal+" diff-aur"), strings.HasPrefix(cmd, fleet.TendBinaryPackage+" diff-aur"):
 		trunc := "false"
-		if d.truncated {
+		if truncFlag {
 			trunc = "true"
 		}
-		return bpssh.ExecResult{Stdout: `{"schema_version":1,"pkgbase":"demo-aur","commit":"2222222222222222222222222222222222222222","head":"2222222222222222222222222222222222222222","is_head":true,"old_version":"1.0-1","new_version":"1.1-1","maintainer":"alice","flags":[{"group":"net","text":"curl <script>alert(1)</script>"}],"diff":"+pkgver=1.1\n+\u001b[31m<script>xss()</script>\u001b[0m","truncated":` + trunc + `}`}, nil
+		return bpssh.ExecResult{Stdout: `{"schema_version":2,"pkgbase":"demo-aur","commit":"2222222222222222222222222222222222222222","head":"2222222222222222222222222222222222222222","is_head":true,"old_version":"1.0-1","new_version":"1.1-1","maintainer":"alice","flags":[{"group":"net","text":"curl <script>alert(1)</script>"}],"diff":"+pkgver=1.1\n+\u001b[31m<script>xss()</script>\u001b[0m","truncated":` + trunc + `}`}, nil
 	case strings.HasPrefix(cmd, fleet.TendBinaryLocal+" advise-aur"), strings.HasPrefix(cmd, fleet.TendBinaryPackage+" advise-aur"):
-		return bpssh.ExecResult{Stdout: `{"schema_version":1,"pkgbase":"demo-aur","commit":"2222222222222222222222222222222222222222","command":"claude","advice":"Advisory verdict: check source URL."}`}, nil
+		return bpssh.ExecResult{Stdout: `{"schema_version":2,"pkgbase":"demo-aur","commit":"2222222222222222222222222222222222222222","command":"claude","advice":"Advisory verdict: check source URL."}`}, nil
 	case strings.HasPrefix(cmd, fleet.TendBinaryLocal+" approve-aur"), strings.HasPrefix(cmd, fleet.TendBinaryPackage+" approve-aur"):
-		return bpssh.ExecResult{Stdout: `{"schema_version":1,"tend_version":"0.1.0","pkgbase":"demo-aur","commit":"2222222222222222222222222222222222222222","approved":true,"install_state":"ok","approvals":{"status":"pushed"},"status":"completed"}`}, nil
-	case strings.HasPrefix(cmd, fleet.TendBinaryLocal+" restart-t3"):
-		return bpssh.ExecResult{Stdout: `{"schema_version":1,"status":"completed"}`}, nil
+		return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.3.0","pkgbase":"demo-aur","commit":"2222222222222222222222222222222222222222","approved":true,"install_state":"skipped","approvals":{"status":"pushed","pushed_sha":"3333333333333333333333333333333333333333"},"status":"completed"}`}, nil
+	case strings.Contains(cmd, " run --non-interactive"):
+		return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.3.0","run_id":"ok","status":"completed","stages":[{"stage":"dot-pull","outcome":"ok"},{"stage":"packages","outcome":"ok"}]}`}, nil
+	case strings.HasPrefix(cmd, "/bin/sh -s"):
+		return bpssh.ExecResult{Stdout: "BRANCH=master\nLOCAL=1111111111111111111111111111111111111111\nUPSTREAM=1111111111111111111111111111111111111111\nDIRTY=0\nAHEAD=0\nBEHIND=0\n---DIRTY---\n---LOG---\n"}, nil
+	case strings.HasPrefix(cmd, fleet.TendBinaryPackage+" check"), strings.HasPrefix(cmd, fleet.TendBinaryLocal+" check"):
+		return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"lock_held":false,"packages_count":0,"aur_outdated":[]}`}, nil
 	default:
-		return bpssh.ExecResult{Stdout: `{"schema_version":1,"arcus_version":"0.4.0","os_backend":"arch","dot":{"tracked":true,"commit":"1111111111111111111111111111111111111111"},"plan":{"steps":[]},"doctor":{"issues":0}}`}, nil
+		return bpssh.ExecResult{Stdout: `{"schema_version":1,"arcus_version":"0.22.0","os_backend":"arch","dot":{"tracked":true,"repo_root":"/opt/dot","branch":"master","commit":"1111111111111111111111111111111111111111","dirty":false},"plan":{"steps":[]},"doctor":{"issues":0}}`}, nil
 	}
 }
 
@@ -68,11 +86,12 @@ func TestFleetTendDiffEscapingAndTruncatedApprovalGuard(t *testing.T) {
 		HostID: host.ID, Reachable: true, DotTracked: true, DotCommit: "1111111111111111111111111111111111111111",
 	}, host.ConfigVersion)
 	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, store.TendSnapshotUpdate{
-		Version: "0.1.0", OSBackend: "pacman", SudoProbed: true, SudoReady: true,
+		Version: "0.3.0", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true,
+		TendJSON: `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","lock_held":false}`,
 	})
 
 	commit := "2222222222222222222222222222222222222222"
-	authReq := func(method, target string, form url.Values) *httptest.ResponseRecorder {
+	authReq := func(method, target string, form url.Values, htmx bool) *httptest.ResponseRecorder {
 		var body *strings.Reader
 		if form != nil {
 			body = strings.NewReader(form.Encode())
@@ -85,6 +104,9 @@ func TestFleetTendDiffEscapingAndTruncatedApprovalGuard(t *testing.T) {
 			req.Header.Set("Origin", "https://example.com")
 			req.Host = "example.com"
 		}
+		if htmx {
+			req.Header.Set("HX-Request", "true")
+		}
 		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
@@ -92,7 +114,7 @@ func TestFleetTendDiffEscapingAndTruncatedApprovalGuard(t *testing.T) {
 	}
 
 	// 1. Diff drawer escapes <script>, strips ANSI, and disables Approve when truncated=true.
-	rec := authReq(http.MethodGet, "/fleet/aur/diff?host_id=1&pkgbase=demo-aur&commit="+commit, nil)
+	rec := authReq(http.MethodGet, "/fleet/aur/diff?host_id=1&pkgbase=demo-aur&commit="+commit, nil, false)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /fleet/aur/diff = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -100,62 +122,78 @@ func TestFleetTendDiffEscapingAndTruncatedApprovalGuard(t *testing.T) {
 	if strings.Contains(html, "<script>xss()") || strings.Contains(html, "\x1b[31m") {
 		t.Fatalf("diff HTML did not escape script or strip ANSI:\n%s", html)
 	}
-	if !strings.Contains(html, "Approve &amp; Install (disabled)") || !strings.Contains(html, "aurlock upgrade") {
+	if !strings.Contains(html, "Approve (disabled)") || !strings.Contains(html, "aurlock upgrade") {
 		t.Fatalf("expected truncated disabled state and SSH fallback:\n%s", html)
 	}
 
-	// 2. Forged POST /fleet/aur/approve while truncated=true MUST be rejected server-side!
+	// 2. Forged POST /fleet/aur/approve while truncated=true MUST be rejected server-side BEFORE 2FA!
 	form := url.Values{
 		"host_id":         {"1"},
 		"pkgbase":         {"demo-aur"},
 		"commit":          {commit},
 		"confirm_pkgbase": {"demo-aur"},
 	}
-	recTrunc := authReq(http.MethodPost, "/fleet/aur/approve", form)
+	recTrunc := authReq(http.MethodPost, "/fleet/aur/approve", form, false)
 	if recTrunc.Code != http.StatusSeeOther || !strings.Contains(recTrunc.Header().Get("Location"), "truncated") {
 		t.Fatalf("expected server-side refusal on truncated approve, got %d loc=%s", recTrunc.Code, recTrunc.Header().Get("Location"))
 	}
 
 	// 3. Wrong typed package name rejected even when truncated=false.
+	dialer.mu.Lock()
 	dialer.truncated = false
+	dialer.mu.Unlock()
 	badForm := url.Values{
 		"host_id":         {"1"},
 		"pkgbase":         {"demo-aur"},
 		"commit":          {commit},
 		"confirm_pkgbase": {"wrong-name"},
 	}
-	recBad := authReq(http.MethodPost, "/fleet/aur/approve", badForm)
+	recBad := authReq(http.MethodPost, "/fleet/aur/approve", badForm, false)
 	if recBad.Code != http.StatusSeeOther || !strings.Contains(recBad.Header().Get("Location"), "Type+the+exact+package+name") {
 		t.Fatalf("expected typed-name rejection, got %d loc=%s", recBad.Code, recBad.Header().Get("Location"))
 	}
 
 	// 4. Advise endpoint runs and caches verdict with advisory label.
 	advForm := url.Values{"host_id": {"1"}, "pkgbase": {"demo-aur"}, "commit": {commit}}
-	recAdv := authReq(http.MethodPost, "/fleet/aur/advise", advForm)
+	recAdv := authReq(http.MethodPost, "/fleet/aur/advise", advForm, false)
 	if recAdv.Code != http.StatusOK || !strings.Contains(recAdv.Body.String(), "Advisory only") || !strings.Contains(recAdv.Body.String(), "Advisory verdict") {
 		t.Fatalf("advise = %d: %s", recAdv.Code, recAdv.Body.String())
 	}
 
-	// 5. Valid Approve & Install enqueues job cleanly!
-	recOK := authReq(http.MethodPost, "/fleet/aur/approve", form)
-	if recOK.Code != http.StatusSeeOther || !strings.Contains(recOK.Header().Get("Location"), "Queued+Approve") {
-		t.Fatalf("expected queued approve, got %d loc=%s", recOK.Code, recOK.Header().Get("Location"))
+	// 5. Default Approve is dot-only (no --install flag) and returns HTMX 204 + HX-Trigger toast!
+	recOK := authReq(http.MethodPost, "/fleet/aur/approve", form, true)
+	if recOK.Code != http.StatusNoContent || !strings.Contains(recOK.Header().Get("HX-Trigger"), "Queued Approve #") {
+		t.Fatalf("expected HTMX 204 queued dot-only approve, got %d trig=%q", recOK.Code, recOK.Header().Get("HX-Trigger"))
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		dialer.mu.Lock()
+		cmd := dialer.lastApproveCmd
+		dialer.mu.Unlock()
+		if cmd != "" {
+			if strings.Contains(cmd, "--install") {
+				t.Fatalf("expected default approve to omit --install, got %q", cmd)
+			}
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 
-	// 6. Missing or unknown mode on POST /fleet/hosts/{id}/tend-run is rejected instead of defaulting to Full Update!
-	for _, badMode := range []string{"", "typo"} {
+	// 6. Missing or unknown mode on POST /fleet/update is rejected!
+	for _, badMode := range []string{"", "no_packages", "typo"} {
 		badRun := url.Values{
-			"mode":    {badMode},
-			"dot_rev": {"1111111111111111111111111111111111111111"},
+			"host_ids": {"1"},
+			"mode":     {badMode},
+			"dot_rev":  {"1111111111111111111111111111111111111111"},
 		}
-		recBadMode := authReq(http.MethodPost, "/fleet/hosts/1/tend-run", badRun)
+		recBadMode := authReq(http.MethodPost, "/fleet/update", badRun, false)
 		if recBadMode.Code != http.StatusSeeOther || !strings.Contains(recBadMode.Header().Get("Location"), "Invalid+update+mode") {
 			t.Fatalf("mode=%q: expected Invalid update mode rejection, got %d loc=%s", badMode, recBadMode.Code, recBadMode.Header().Get("Location"))
 		}
 	}
 }
 
-func TestFleetTendV2ServicesAndConfigError(t *testing.T) {
+func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 	ctx := context.Background()
 	dialer := &stubTendDialer{}
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, dialer)
@@ -179,11 +217,31 @@ func TestFleetTendV2ServicesAndConfigError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dirtyHost, err := st.CreateManagedHost(ctx, store.ManagedHost{
+		Name:             "arch-dirty",
+		Address:          "192.0.2.22",
+		SSHPort:          22,
+		SSHUser:          "tester",
+		Enabled:          true,
+		AllowRemoteApply: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := "1111111111111111111111111111111111111111"
 	_ = st.UpsertManagedHostSnapshot(ctx, store.ManagedHostSnapshot{
-		HostID: host.ID, Reachable: true, DotTracked: true, DotCommit: "1111111111111111111111111111111111111111",
+		HostID: host.ID, Reachable: true, DotTracked: true, DotRepoRoot: "/opt/dot", DotBranch: "master", DotCommit: sha,
 	}, host.ConfigVersion)
+	_ = st.UpsertManagedHostSnapshot(ctx, store.ManagedHostSnapshot{
+		HostID: dirtyHost.ID, Reachable: true, DotTracked: true, DotRepoRoot: "/opt/dot", DotBranch: "master", DotCommit: sha, DotDirty: true, DotDirtyFiles: " M config/arcus/mod.toml",
+	}, dirtyHost.ConfigVersion)
+	_ = st.UpdateManagedHostTendSnapshot(ctx, dirtyHost.ID, dirtyHost.ConfigVersion, store.TendSnapshotUpdate{
+		Version: "0.3.0", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, PackagesCount: 4,
+		DotDirtySet: true, DotDirty: true, DotDirtyFiles: " M config/arcus/mod.toml",
+		TendJSON: `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","packages_count":4,"dot":{"tracked":true,"dirty":true,"dirty_files":[" M config/arcus/mod.toml"]},"lock_held":false}`,
+	})
 
-	authReq := func(method, target string, form url.Values) *httptest.ResponseRecorder {
+	authReq := func(method, target string, form url.Values, htmx bool) *httptest.ResponseRecorder {
 		var body *strings.Reader
 		if form != nil {
 			body = strings.NewReader(form.Encode())
@@ -196,6 +254,9 @@ func TestFleetTendV2ServicesAndConfigError(t *testing.T) {
 			req.Header.Set("Origin", "https://example.com")
 			req.Host = "example.com"
 		}
+		if htmx {
+			req.Header.Set("HX-Request", "true")
+		}
 		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
@@ -203,85 +264,86 @@ func TestFleetTendV2ServicesAndConfigError(t *testing.T) {
 	}
 
 	// 1. Generic service restart endpoint validates service name.
-	recBadSvc := authReq(http.MethodPost, "/fleet/hosts/1/tend/restart", url.Values{"service": {"../bad"}})
+	recBadSvc := authReq(http.MethodPost, "/fleet/hosts/1/tend/restart", url.Values{"service": {"../bad"}}, false)
 	if recBadSvc.Code != http.StatusSeeOther || !strings.Contains(recBadSvc.Header().Get("Location"), "Invalid+service+name") {
 		t.Fatalf("expected invalid service rejection, got %d loc=%s", recBadSvc.Code, recBadSvc.Header().Get("Location"))
 	}
 
-	// 2. Schema v2 snapshot renders per-service restart button, dual-binary warning, and /usr/bin/tend path.
+	// 2. Schema v2 snapshot renders per-service restart button and dual-binary warning.
 	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, store.TendSnapshotUpdate{
-		Version:         "0.2.0",
+		Version:         "0.3.0",
 		TendBin:         fleet.TendBinaryPackage,
 		OSBackend:       "pacman",
 		SudoProbed:      true,
 		SudoReady:       true,
 		ServicesPending: 1,
-		TendJSON:        `{"schema_version":2,"tend_version":"0.2.0","tend_bin":"/usr/bin/tend","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","advisories":{"services_pending":[{"name":"t3code","unit":"t3code.service","have_version":"0.1.12","want_version":"0.1.13"}],"dual_binary_warning":"both /usr/bin/tend and /usr/local/bin/tend exist"}}`,
+		TendJSON:        `{"schema_version":2,"tend_version":"0.3.0","tend_bin":"/usr/bin/tend","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","advisories":{"services_pending":[{"name":"t3code","unit":"t3code.service","have_version":"0.1.12","want_version":"0.1.13"}],"dual_binary_warning":"both /usr/bin/tend and /usr/local/bin/tend exist"},"lock_held":false}`,
 	})
-	recInsp := authReq(http.MethodGet, "/fleet/hosts/1/inspector", nil)
+	recInsp := authReq(http.MethodGet, "/fleet/hosts/1/inspector", nil, false)
 	if recInsp.Code != http.StatusOK {
 		t.Fatalf("GET inspector = %d", recInsp.Code)
 	}
 	inspHTML := recInsp.Body.String()
-	if !strings.Contains(inspHTML, "Restart t3code") || !strings.Contains(inspHTML, "data-tend-dual-binary-warning") || !strings.Contains(inspHTML, "/usr/bin/tend") {
+	if !strings.Contains(inspHTML, "Restart t3code") || !strings.Contains(inspHTML, "data-tend-dual-binary-warning") {
 		t.Fatalf("inspector missing v2 service restart button or dual-binary warning:\n%s", inspHTML)
 	}
 
-	// 3. Config error banner surfaces in UI and blocks tend-run server-side.
+	// 3. Config error banner surfaces in UI and blocks POST /fleet/update server-side.
 	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, store.TendSnapshotUpdate{
-		Version:    "0.2.0",
+		Version:    "0.3.0",
 		TendBin:    fleet.TendBinaryPackage,
 		OSBackend:  "pacman",
 		SudoProbed: true,
 		SudoReady:  true,
-		TendJSON:   `{"schema_version":2,"tend_version":"0.2.0","config_error":"unknown config key(s): bogus","os_backend":"pacman"}`,
+		TendJSON:   `{"schema_version":2,"tend_version":"0.3.0","config_error":"unknown config key(s): bogus","os_backend":"pacman","lock_held":false}`,
 	})
-	recCfgErr := authReq(http.MethodGet, "/fleet/hosts/1/inspector", nil)
+	recCfgErr := authReq(http.MethodGet, "/fleet/hosts/1/inspector", nil, false)
 	if recCfgErr.Code != http.StatusOK || !strings.Contains(recCfgErr.Body.String(), "data-tend-config-error") || !strings.Contains(recCfgErr.Body.String(), "unknown config key") {
 		t.Fatalf("expected config_error banner in inspector, got %d", recCfgErr.Code)
 	}
-	recBlockedRun := authReq(http.MethodPost, "/fleet/hosts/1/tend-run", url.Values{
-		"mode":    {"full"},
-		"dot_rev": {"1111111111111111111111111111111111111111"},
-	})
+	recBlockedRun := authReq(http.MethodPost, "/fleet/update", url.Values{
+		"host_ids": {"1"},
+		"mode":     {"full"},
+		"dot_rev":  {sha},
+	}, false)
 	if recBlockedRun.Code != http.StatusSeeOther || !strings.Contains(recBlockedRun.Header().Get("Location"), "tend+config+error") {
-		t.Fatalf("expected config_error to block tend-run, got %d loc=%s", recBlockedRun.Code, recBlockedRun.Header().Get("Location"))
+		t.Fatalf("expected config_error to block /fleet/update, got %d loc=%s", recBlockedRun.Code, recBlockedRun.Header().Get("Location"))
 	}
 
 	// 4. Valid generic service restart queues cleanly.
 	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, store.TendSnapshotUpdate{
-		Version:         "0.2.0",
+		Version:         "0.3.0",
 		TendBin:         fleet.TendBinaryPackage,
 		OSBackend:       "pacman",
 		SudoProbed:      true,
 		SudoReady:       true,
 		ServicesPending: 1,
-		TendJSON:        `{"schema_version":2,"tend_version":"0.2.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","advisories":{"services_pending":[{"name":"t3code","unit":"t3code.service"}]}}`,
+		TendJSON:        `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","advisories":{"services_pending":[{"name":"t3code","unit":"t3code.service"}]},"lock_held":false}`,
 	})
-	recSvcOK := authReq(http.MethodPost, "/fleet/hosts/1/tend/restart", url.Values{"service": {"t3code"}})
+	recSvcOK := authReq(http.MethodPost, "/fleet/hosts/1/tend/restart", url.Values{"service": {"t3code"}}, false)
 	if recSvcOK.Code != http.StatusSeeOther || !strings.Contains(recSvcOK.Header().Get("Location"), "Queued+Restart+t3code") {
 		t.Fatalf("expected queued restart t3code, got %d loc=%s", recSvcOK.Code, recSvcOK.Header().Get("Location"))
 	}
 
-	// 5. Guided "To get clean" checklist, expandable advisories, and split AUR buckets render cleanly.
+	// 5. Guided checklist, advisories, dirty file listing, and single OOB live-fragment render cleanly.
 	host.AllowAutoApproveCleanAUR = true
 	if host, err = st.UpdateManagedHost(ctx, host); err != nil {
 		t.Fatal(err)
 	}
 	cleanCommit := strings.Repeat("b", 40)
 	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, store.TendSnapshotUpdate{
-		Version:       "0.2.1",
+		Version:       "0.3.0",
 		TendBin:       fleet.TendBinaryPackage,
 		OSBackend:     "pacman",
 		SudoProbed:    true,
 		SudoReady:     true,
 		PackagesCount: 3,
 		AURCount:      1,
-		TendJSON: `{"schema_version":2,"tend_version":"0.2.1","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","packages_count":3,` +
+		TendJSON: `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","packages_count":3,"lock_held":false,` +
 			`"aur_outdated":[{"pkgbase":"zen-browser-bin","names":["zen-browser-bin"],"installed_version":"1.0-1","aur_version":"1.1-1","aur_commit":"` + cleanCommit + `","approved":false,"clean_bump":true}],` +
 			`"advisories":{"pacnew_files":["/etc/locale.gen.pacnew"],"rebuild_packages":[{"package":"foo-bin","hint":"aurlock install foo-bin"}],"rebuild_stale":true}}`,
 	})
-	recInsp2 := authReq(http.MethodGet, "/fleet/hosts/1/inspector", nil)
+	recInsp2 := authReq(http.MethodGet, "/fleet/hosts/1/inspector", nil, false)
 	if recInsp2.Code != http.StatusOK {
 		t.Fatalf("GET inspector 2 = %d", recInsp2.Code)
 	}
@@ -291,8 +353,31 @@ func TestFleetTendV2ServicesAndConfigError(t *testing.T) {
 			t.Fatalf("inspector missing %q:\n%s", want, html2)
 		}
 	}
-	recAURFrag := authReq(http.MethodGet, "/fleet/aur-fragment", nil)
-	if recAURFrag.Code != http.StatusOK || !strings.Contains(recAURFrag.Body.String(), "data-fleet-aur-auto") || strings.Contains(recAURFrag.Body.String(), "AUR Review Needed") {
-		t.Fatalf("expected clean auto-approve bucket without AUR Review Needed, got %d:\n%s", recAURFrag.Code, recAURFrag.Body.String())
+
+	recLive := authReq(http.MethodGet, "/fleet/live-fragment", nil, false)
+	if recLive.Code != http.StatusOK {
+		t.Fatalf("GET /fleet/live-fragment = %d", recLive.Code)
+	}
+	liveHTML := recLive.Body.String()
+	for _, want := range []string{`data-fleet-oob="fleet-verdict-bar"`, `data-fleet-oob="fleet-needs-you"`, `data-fleet-oob="fleet-host-table-body"`, "Update Fleet (1)", "config/arcus/mod.toml", "OS packages only"} {
+		if !strings.Contains(liveHTML, want) {
+			t.Fatalf("live-fragment missing %q:\n%s", want, liveHTML)
+		}
+	}
+
+	// 6. Batch POST /fleet/update skips dirty host and queues only clean host; os_only works on dirty host!
+	recBatch := authReq(http.MethodPost, "/fleet/update", url.Values{
+		"host_ids": {"1", "2"},
+		"mode":     {"full"},
+	}, true)
+	if recBatch.Code != http.StatusNoContent || !strings.Contains(recBatch.Header().Get("HX-Trigger"), "1 skipped") {
+		t.Fatalf("expected batch update to queue clean host and skip dirty host, got %d trig=%q", recBatch.Code, recBatch.Header().Get("HX-Trigger"))
+	}
+	recOSOnly := authReq(http.MethodPost, "/fleet/update", url.Values{
+		"host_ids": {"2"},
+		"mode":     {"os_only"},
+	}, true)
+	if recOSOnly.Code != http.StatusNoContent || !strings.Contains(recOSOnly.Header().Get("HX-Trigger"), "OS packages only") {
+		t.Fatalf("expected os_only queued on dirty host, got %d trig=%q", recOSOnly.Code, recOSOnly.Header().Get("HX-Trigger"))
 	}
 }

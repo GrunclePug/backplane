@@ -104,7 +104,11 @@ func TestFleetFullWorkflow_StatusFetchMergePlanApplyAndReconcile(t *testing.T) {
 			b, _ := json.Marshal(st)
 			return bpssh.ExecResult{Stdout: string(b)}, nil
 		case cmd == "/bin/sh -s" && strings.Contains(opts.Stdin, "fetch --prune"):
-			out := fmt.Sprintf("BRANCH=master\nLOCAL=%s\nUPSTREAM=%s\nDIRTY=0\n---LOG---\n2222222 update config\n", shaBefore, shaAfter)
+			logLine := "2222222 update config\n"
+			if cur == shaAfter {
+				logLine = ""
+			}
+			out := fmt.Sprintf("BRANCH=master\nLOCAL=%s\nUPSTREAM=%s\nDIRTY=0\n---LOG---\n%s", cur, shaAfter, logLine)
 			return bpssh.ExecResult{Stdout: out}, nil
 		case cmd == "/bin/sh -s" && strings.Contains(opts.Stdin, "merge --ff-only"):
 			if !strings.Contains(opts.Stdin, "flock -n 9") {

@@ -24,11 +24,12 @@ const (
 
 // DotStatus mirrors arcus history.DotStatus JSON output.
 type DotStatus struct {
-	Tracked  bool   `json:"tracked"`
-	RepoRoot string `json:"repo_root,omitempty"`
-	Branch   string `json:"branch,omitempty"`
-	Commit   string `json:"commit,omitempty"`
-	Dirty    bool   `json:"dirty"`
+	Tracked    bool     `json:"tracked"`
+	RepoRoot   string   `json:"repo_root,omitempty"`
+	Branch     string   `json:"branch,omitempty"`
+	Commit     string   `json:"commit,omitempty"`
+	Dirty      bool     `json:"dirty"`
+	DirtyFiles []string `json:"dirty_files,omitempty"`
 }
 
 // HostLists mirrors arcus host_before / host_after JSON output.
@@ -91,6 +92,7 @@ type PlanSummary struct {
 	StepsHash           string      `json:"steps_hash,omitempty"`
 	RequiresInteractive bool        `json:"requires_interactive"`
 	InteractiveReasons  []string    `json:"interactive_reasons,omitempty"`
+	ReviewReasons       []string    `json:"review_reasons,omitempty"`
 	Steps               []StepInfo  `json:"steps"`
 	Diffs               []DiffEntry `json:"diffs,omitempty"`
 	Notes               []string    `json:"notes,omitempty"`
@@ -149,6 +151,7 @@ type ArcusPreview struct {
 	StepsHash           string      `json:"steps_hash"`
 	RequiresInteractive bool        `json:"requires_interactive"`
 	InteractiveReasons  []string    `json:"interactive_reasons,omitempty"`
+	ReviewReasons       []string    `json:"review_reasons,omitempty"`
 	Dot                 DotStatus   `json:"dot"`
 	HostBefore          HostLists   `json:"host_before"`
 	HostAfter           HostLists   `json:"host_after"`
@@ -164,6 +167,7 @@ type FetchResult struct {
 	LocalCommit    string   `json:"local_commit"`
 	UpstreamCommit string   `json:"upstream_commit"`
 	Dirty          bool     `json:"dirty"`
+	DirtyFiles     []string `json:"dirty_files,omitempty"`
 	Behind         int      `json:"behind"`
 	Ahead          int      `json:"ahead"`
 	IncomingLog    []string `json:"incoming_log,omitempty"`
@@ -293,6 +297,17 @@ func BuildDoctorFixSSHCommand(host store.ManagedHost) string {
 	return buildSSHExecLine(host, "arcus doctor -fix")
 }
 
+// BuildDirtyDotSSHCommand constructs a copyable `ssh -t` command to inspect a host's dirty dot checkout.
+func BuildDirtyDotSSHCommand(host store.ManagedHost, dotRepoRoot string) string {
+	if err := store.ValidateManagedHostFields(host.Name, host.Address, host.SSHUser, host.SSHPort); err != nil {
+		return ""
+	}
+	if err := validateRemoteAbsPath(dotRepoRoot); err != nil {
+		return ""
+	}
+	return buildSSHExecLine(host, "cd "+bpssh.ShellQuote(dotRepoRoot)+" && git status -sb")
+}
+
 func buildSSHExecLine(host store.ManagedHost, remoteCmd string) string {
 	parts := []string{"ssh", "-t"}
 	if host.SSHPort > 0 && host.SSHPort != 22 {
@@ -316,7 +331,8 @@ func validateRemoteAbsPath(p string) error {
 }
 
 // BuildFetchScript returns a POSIX shell script sent on stdin to `/bin/sh -s` that performs
-// a read-only `git fetch --prune` and reports branch, HEAD, upstream SHA, dirty state, and incoming log.
+// a read-only `git fetch --prune` and reports branch, HEAD, upstream SHA, canonical dirty state
+// (tracked changes + untracked files under config/arcus/), and incoming log.
 func BuildFetchScript(dotRepoRoot string) (string, error) {
 	if err := validateRemoteAbsPath(dotRepoRoot); err != nil {
 		return "", fmt.Errorf("invalid dot repo root: %w", err)
@@ -329,14 +345,29 @@ branch=$(git -C "$root" symbolic-ref --short -q HEAD) || { echo "detached HEAD i
 git -C "$root" fetch --prune >&2
 local_sha=$(git -C "$root" rev-parse -q --verify HEAD)
 upstream_sha=$(git -C "$root" rev-parse -q --verify '@{u}') || { echo "no upstream tracking branch configured" >&2; exit 3; }
-status_out=$(git -C "$root" status --porcelain -unormal)
+tracked_out=$(git -C "$root" status --porcelain=v1 --untracked-files=no)
+arcus_untracked=""
+if [ -d "$root/config/arcus" ]; then
+  arcus_untracked=$(git -C "$root" status --porcelain=v1 -unormal -- config/arcus | grep '^?? ' || true)
+fi
+status_out="$tracked_out"
+if [ -n "$arcus_untracked" ]; then
+  if [ -n "$status_out" ]; then
+    status_out="${status_out}
+${arcus_untracked}"
+  else
+    status_out="$arcus_untracked"
+  fi
+fi
 dirty=0
 if [ -n "$status_out" ]; then dirty=1; fi
 counts=$(git -C "$root" rev-list --left-right --count "${local_sha}...${upstream_sha}" 2>/dev/null || printf '0 0')
 set -- $counts
 ahead=${1:-0}
 behind=${2:-0}
-printf 'BRANCH=%%s\nLOCAL=%%s\nUPSTREAM=%%s\nDIRTY=%%s\nAHEAD=%%s\nBEHIND=%%s\n---LOG---\n' "$branch" "$local_sha" "$upstream_sha" "$dirty" "$ahead" "$behind"
+printf 'BRANCH=%%s\nLOCAL=%%s\nUPSTREAM=%%s\nDIRTY=%%s\nAHEAD=%%s\nBEHIND=%%s\n---DIRTY---\n' "$branch" "$local_sha" "$upstream_sha" "$dirty" "$ahead" "$behind"
+if [ -n "$status_out" ]; then printf '%%s\n' "$status_out"; fi
+printf -- '---LOG---\n'
 git -C "$root" log --oneline --max-count=30 "${local_sha}..${upstream_sha}"
 `, bpssh.ShellQuote(dotRepoRoot)), nil
 }
@@ -349,6 +380,14 @@ func ParseFetchOutput(stdout string) (FetchResult, error) {
 		if !hasLog {
 			return FetchResult{}, errors.New("unexpected fetch script output format")
 		}
+	}
+	dirtyPart := ""
+	if h, d, hasDirty := strings.Cut(head, "---DIRTY---\n"); hasDirty {
+		head = h
+		dirtyPart = d
+	} else if h, d, hasDirty := strings.Cut(head, "---DIRTY---"); hasDirty {
+		head = h
+		dirtyPart = d
 	}
 	var res FetchResult
 	sawBehind := false
@@ -386,9 +425,22 @@ func ParseFetchOutput(stdout string) (FetchResult, error) {
 	if err := store.ValidateHexSHA(res.UpstreamCommit, 40); err != nil {
 		return FetchResult{}, fmt.Errorf("invalid upstream commit SHA: %w", err)
 	}
+	for _, raw := range strings.Split(dirtyPart, "\n") {
+		l := strings.TrimRight(StripControlChars(raw), "\r")
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		res.DirtyFiles = append(res.DirtyFiles, capRunes(l, 240))
+		if len(res.DirtyFiles) >= 50 {
+			break
+		}
+	}
+	if len(res.DirtyFiles) > 0 {
+		res.Dirty = true
+	}
 	for _, line := range strings.Split(strings.TrimSpace(logPart), "\n") {
-		if l := strings.TrimSpace(line); l != "" {
-			res.IncomingLog = append(res.IncomingLog, l)
+		if l := strings.TrimSpace(StripControlChars(line)); l != "" {
+			res.IncomingLog = append(res.IncomingLog, capRunes(l, 200))
 		}
 	}
 	if !sawBehind {

@@ -50,6 +50,8 @@ type ExecOptions struct {
 	// OnDetachReady is invoked with a detach callback once the SSH connection is open,
 	// allowing callers to sever a stuck mutation locally without sending SIGKILL.
 	OnDetachReady func(detach func())
+	// OnStderrLine, if non-nil, is invoked with each complete stderr line as it arrives.
+	OnStderrLine func(line string)
 }
 
 // ExecResult captures bounded command output and exit/uncertainty state.
@@ -163,7 +165,13 @@ func (c *Client) Run(ctx context.Context, target Target, cmd string, opts ExecOp
 	stdoutBuf := newCappedBuffer(MaxStdoutBytes)
 	stderrBuf := newCappedBuffer(MaxStderrBytes)
 	sess.Stdout = stdoutBuf
-	sess.Stderr = stderrBuf
+	var stderrTee *lineTeeWriter
+	if opts.OnStderrLine != nil {
+		stderrTee = &lineTeeWriter{dst: stderrBuf, onLine: opts.OnStderrLine}
+		sess.Stderr = stderrTee
+	} else {
+		sess.Stderr = stderrBuf
+	}
 	if opts.Stdin != "" {
 		sess.Stdin = strings.NewReader(opts.Stdin)
 	}
@@ -275,6 +283,9 @@ func (c *Client) Run(ctx context.Context, target Target, cmd string, opts ExecOp
 	}()
 
 	waitErr := sess.Wait()
+	if stderrTee != nil {
+		stderrTee.Flush()
+	}
 	waitFinished.Store(true)
 	close(waitDone)
 	// Close the per-command SSH transport before joining kaDone so any in-flight
@@ -447,4 +458,41 @@ func (b *cappedBuffer) Truncated() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.truncated
+}
+
+// lineTeeWriter forwards writes to dst and invokes onLine for each newline-delimited
+// line (capped to 4 KiB per line so a single huge line cannot grow memory unboundedly).
+type lineTeeWriter struct {
+	mu     sync.Mutex
+	dst    io.Writer
+	onLine func(string)
+	cur    bytes.Buffer
+}
+
+func (w *lineTeeWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, b := range p {
+		if b == '\n' {
+			line := strings.TrimRight(w.cur.String(), "\r")
+			w.cur.Reset()
+			w.onLine(line)
+			continue
+		}
+		if w.cur.Len() < 4096 {
+			w.cur.WriteByte(b)
+		}
+	}
+	return n, err
+}
+
+func (w *lineTeeWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cur.Len() > 0 {
+		line := strings.TrimRight(w.cur.String(), "\r")
+		w.cur.Reset()
+		w.onLine(line)
+	}
 }

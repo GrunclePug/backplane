@@ -1,0 +1,463 @@
+package fleet
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/grunclepug/backplane/internal/store"
+)
+
+// LiveStageProgress tracks live `==> [stage]` progress parsed from stderr of a running tend_run job.
+type LiveStageProgress struct {
+	JobID     int64
+	HostID    int64
+	Stage     string
+	Stages    []string
+	UpdatedAt time.Time
+}
+
+// StepperSlot describes one step in the inline 6-step host update progress bar.
+type StepperSlot struct {
+	Key   string
+	Label string
+	State string // "done" | "active" | "pending"
+}
+
+var tendStageMarkerRe = regexp.MustCompile(`^==> \[([a-z0-9_:-]+)\]$`)
+
+// ParseTendStageMarker parses a strict `==> [stage]` marker line from tend stderr.
+// Makepkg's own `==> ` lines do not match bracketed stage identifiers.
+func ParseTendStageMarker(line string) (string, bool) {
+	m := tendStageMarkerRe.FindStringSubmatch(strings.TrimSpace(line))
+	if len(m) != 2 {
+		return "", false
+	}
+	return m[1], true
+}
+
+// StepperSlots projects LiveStageProgress onto the compact 6-step inline stepper.
+func (p *LiveStageProgress) StepperSlots() []StepperSlot {
+	canonical := []struct {
+		key   string
+		label string
+	}{
+		{"dot-pull", "Dot"},
+		{"packages", "OS"},
+		{"arcus", "Arcus"},
+		{"aur", "AUR"},
+		{"steps", "Steps"},
+		{"post-checks", "Check"},
+	}
+	norm := func(stage string) string {
+		switch {
+		case stage == "dot-pull", stage == "dotfiles":
+			return "dot-pull"
+		case stage == "packages":
+			return "packages"
+		case stage == "arcus":
+			return "arcus"
+		case stage == "aur", stage == "aurlock", stage == "approvals":
+			return "aur"
+		case stage == "post-checks", stage == "doctor":
+			return "post-checks"
+		case stage == "tools", strings.HasPrefix(stage, "step"):
+			return "steps"
+		default:
+			return ""
+		}
+	}
+	activeKey := ""
+	seen := map[string]bool{}
+	if p != nil {
+		activeKey = norm(p.Stage)
+		for _, s := range p.Stages {
+			if k := norm(s); k != "" {
+				seen[k] = true
+			}
+		}
+	}
+	activeIdx := -1
+	for i, c := range canonical {
+		if c.key == activeKey {
+			activeIdx = i
+			break
+		}
+	}
+	out := make([]StepperSlot, len(canonical))
+	for i, c := range canonical {
+		state := "pending"
+		if i == activeIdx {
+			state = "active"
+		} else if (activeIdx >= 0 && i < activeIdx) || (activeIdx < 0 && seen[c.key]) {
+			state = "done"
+		}
+		out[i] = StepperSlot{Key: c.key, Label: c.label, State: state}
+	}
+	return out
+}
+
+// HostVerdict is the single source of truth for a managed host's operational status,
+// update eligibility, dirty/review reasons, and UI tone.
+type HostVerdict struct {
+	State string // reconcile | updating | offline | error | dirty | ready | review | restart | clean | unchecked | disabled
+	Label string // short human label for badge
+	Tone  string // green | blue | amber | red | muted
+
+	HasTend               bool
+	TendSchemaVersion     int
+	TendSchemaUnsupported bool
+	TendConfigError       string
+	TendProxmox           bool
+	TendSafeArcusCapable  bool
+	Features              TendFeatures
+
+	DotDirty         bool
+	DotDirtyFiles    []string
+	DotDiverged      bool
+	DotBlockedReason string
+	DotBehind        int
+	DotAhead         int
+	DotIncomingLog   []string
+	PinnedDotRev     string
+
+	PackagesCount         int
+	PackagesMajor         int
+	AURNeedsReviewCount   int
+	AURCleanAutoCount     int
+	AURApprovedInDotCount int
+	ArcusSteps            int
+	ArcusHasReview        bool
+	ArcusReviewReasons    []string
+	ServicesPending       []TendServicePending
+	RebootRequired        bool
+	RebootReason          string
+	DoctorIssues          int
+	PacnewCount           int
+	RebuildCount          int
+
+	CanRunTendFull   bool // preconditions pass for a full tend run (even if currently clean)
+	HasAutomatedWork bool // detected safe automated work ready for Update Fleet
+	UpdateEligible   bool // included in one-button Update Fleet
+	OSOnlyEligible   bool // dirty/diverged host eligible for per-host --only packages,post-checks
+	NeedsHumanAction bool // should appear in Needs you inbox
+	NeedsReason      string
+
+	PlanSummaryText string // concise summary of what Update Fleet will run
+	ChangesSummary  string // concise host-row summary of pending changes or state
+	DirtySSHCommand string
+	LiveStage       *LiveStageProgress
+}
+
+// EvaluateHost computes the unified HostVerdict for a host from its snapshot, active job,
+// fleet-wide approved AUR map, and live stage progress.
+func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]bool, live *LiveStageProgress) HostVerdict {
+	h := item.Host
+	snap := item.Snapshot
+	v := HostVerdict{
+		LiveStage: live,
+	}
+
+	if !h.Enabled {
+		v.State, v.Label, v.Tone = "disabled", "Disabled", "muted"
+		v.ChangesSummary = "Host disabled"
+		return v
+	}
+	if h.RackMode == "blueprint" {
+		v.State, v.Label, v.Tone = "disabled", "Blueprint", "muted"
+		v.ChangesSummary = "Linked to Blueprint rack"
+		return v
+	}
+
+	var arcusSt *ArcusStatus
+	var tendChk *TendCheckReport
+	if snap != nil {
+		if snap.StatusJSON != "" && snap.StatusJSON != "{}" {
+			if st, err := ParseArcusStatus(snap.StatusJSON); err == nil {
+				arcusSt = &st
+			}
+		}
+		if snap.TendVersion != "" {
+			v.HasTend = true
+			v.TendSafeArcusCapable = TendVersionSupportsSafeArcus(snap.TendVersion)
+			v.TendProxmox = snap.TendProxmox
+			v.PackagesCount = snap.TendPackagesCount
+			v.PackagesMajor = snap.TendPackagesMajor
+			v.RebootRequired = snap.TendRebootRequired
+			if snap.TendJSON != "" && snap.TendJSON != "{}" {
+				if chk, err := ParseTendCheck(snap.TendJSON); err == nil {
+					tendChk = &chk
+					v.TendSchemaVersion = chk.SchemaVersion
+					v.TendSchemaUnsupported = chk.SchemaVersion < 2
+					v.TendConfigError = chk.ConfigError
+					v.Features = chk.Features
+					v.ServicesPending = chk.Advisories.ServicesPending
+					v.RebootReason = chk.Advisories.RebootReason
+					v.PacnewCount = len(chk.Advisories.PacnewFiles)
+					v.RebuildCount = len(chk.Advisories.RebuildPackages)
+					for _, pkg := range chk.AUROutdated {
+						if store.ValidateAURPkgBase(pkg.PkgBase) != nil || store.ValidateHexSHA(pkg.AURCommit, 40) != nil {
+							continue
+						}
+						isApproved := pkg.Approved || approvedInDot[pkg.PkgBase+"@"+pkg.AURCommit]
+						if isApproved {
+							v.AURApprovedInDotCount++
+						} else if pkg.CleanBump && len(pkg.Flags) == 0 && h.AllowAutoApproveCleanAUR {
+							v.AURCleanAutoCount++
+						} else {
+							v.AURNeedsReviewCount++
+						}
+					}
+				}
+			}
+		}
+
+		// Dotfiles state: prefer canonical tend check dot readiness when available.
+		v.DotBehind = snap.DotBehind
+		v.DotAhead = snap.DotAhead
+		v.DotDiverged = snap.DotAhead > 0 && snap.DotBehind > 0
+		v.DotDirty = snap.DotDirty
+		v.DotDirtyFiles = splitDirtyFiles(snap.DotDirtyFiles)
+		if len(v.DotDirtyFiles) == 0 && arcusSt != nil && len(arcusSt.Dot.DirtyFiles) > 0 {
+			v.DotDirtyFiles = append([]string(nil), arcusSt.Dot.DirtyFiles...)
+		}
+		if tendChk != nil && tendChk.Dot != nil {
+			v.DotDirty = tendChk.Dot.Dirty
+			if len(tendChk.Dot.DirtyFiles) > 0 {
+				v.DotDirtyFiles = append([]string(nil), tendChk.Dot.DirtyFiles...)
+			}
+			v.DotBlockedReason = tendChk.Dot.Blocked
+		}
+		if snap.DotIncomingJSON != "" {
+			_ = json.Unmarshal([]byte(snap.DotIncomingJSON), &v.DotIncomingLog)
+		}
+		if snap.DotRepoRoot != "" {
+			v.DirtySSHCommand = BuildDirtyDotSSHCommand(h, snap.DotRepoRoot)
+		}
+
+		// Arcus plan state.
+		v.ArcusSteps = snap.PendingSteps
+		v.DoctorIssues = snap.DoctorIssues
+		if arcusSt != nil {
+			if len(arcusSt.Plan.ReviewReasons) > 0 {
+				v.ArcusReviewReasons = append([]string(nil), arcusSt.Plan.ReviewReasons...)
+			} else if len(arcusSt.Plan.InteractiveReasons) > 0 {
+				v.ArcusReviewReasons = append([]string(nil), arcusSt.Plan.InteractiveReasons...)
+			}
+		}
+		v.ArcusHasReview = v.ArcusSteps > 0 && (len(v.ArcusReviewReasons) > 0 || snap.RequiresInteractive)
+	}
+
+	// Determine pinned dot commit when clean and dotfiles-enabled.
+	dotBlocked := v.DotDirty || v.DotDiverged || v.DotBlockedReason != ""
+	if snap != nil && v.HasTend && !v.TendSchemaUnsupported && v.Features.Dotfiles && snap.DotTracked && !dotBlocked {
+		if snap.DotUpstreamCommit != "" && snap.DotFetchedAt != nil {
+			v.PinnedDotRev = snap.DotUpstreamCommit
+		} else if snap.DotCommit != "" {
+			v.PinnedDotRev = snap.DotCommit
+		}
+	}
+
+	// Check if host has an unconsumed valid plain-apply preview matching current state.
+	hasReadyPreview := item.LatestPreview != nil &&
+		item.LatestPreview.HostConfigVersion == h.ConfigVersion &&
+		item.LatestPreview.HostMutationSeq == h.MutationSeq &&
+		item.LatestPreview.ResultPlanHash != ""
+
+	// Evaluate execution eligibility.
+	busy := item.ActiveJob != nil || (snap != nil && (snap.Busy || snap.TendLockHeld))
+	baseMutable := h.AllowRemoteApply && !h.NeedsReconcile && snap != nil && snap.Reachable && !busy
+	if baseMutable && v.HasTend && !v.TendSchemaUnsupported && v.TendConfigError == "" {
+		pkgOK := !v.Features.Packages || (!v.TendProxmox && snap.TendSudoReady)
+		dotOK := !v.Features.Dotfiles || (v.PinnedDotRev != "" && !dotBlocked)
+		if pkgOK && dotOK {
+			v.CanRunTendFull = true
+		} else if dotBlocked && v.Features.Packages && !v.TendProxmox && snap.TendSudoReady && v.PackagesCount > 0 {
+			v.OSOnlyEligible = true
+		}
+	}
+
+	// Automated work ready for Update Fleet.
+	var planParts []string
+	if v.HasTend && !v.TendSchemaUnsupported && v.TendConfigError == "" {
+		if v.Features.Packages && !v.TendProxmox && v.PackagesCount > 0 {
+			pkgStr := fmt.Sprintf("%d OS pkg", v.PackagesCount)
+			if v.PackagesCount != 1 {
+				pkgStr += "s"
+			}
+			if v.PackagesMajor > 0 {
+				pkgStr += fmt.Sprintf(" (%d major)", v.PackagesMajor)
+			}
+			planParts = append(planParts, pkgStr)
+		}
+		if v.Features.Dotfiles && !dotBlocked && v.DotBehind > 0 {
+			cStr := fmt.Sprintf("%d dot commit", v.DotBehind)
+			if v.DotBehind != 1 {
+				cStr += "s"
+			}
+			planParts = append(planParts, cStr)
+		}
+		if v.Features.Arcus && v.ArcusSteps > 0 && !v.ArcusHasReview && (v.TendSafeArcusCapable || hasReadyPreview) && !dotBlocked {
+			sStr := fmt.Sprintf("%d safe arcus step", v.ArcusSteps)
+			if v.ArcusSteps != 1 {
+				sStr += "s"
+			}
+			planParts = append(planParts, sStr)
+		}
+		if v.Features.AUR == "aurlock" && !dotBlocked {
+			autoAUR := v.AURCleanAutoCount + v.AURApprovedInDotCount
+			if autoAUR > 0 {
+				planParts = append(planParts, fmt.Sprintf("%d AUR", autoAUR))
+			}
+		}
+	}
+	v.HasAutomatedWork = len(planParts) > 0
+	v.PlanSummaryText = strings.Join(planParts, " · ")
+	v.UpdateEligible = v.CanRunTendFull && v.HasAutomatedWork
+
+	// Compute primary state & tone (strict 4-color semantics: green, blue, amber, red).
+	switch {
+	case h.NeedsReconcile:
+		v.State, v.Label, v.Tone = "reconcile", "Reconcile", "red"
+		v.NeedsHumanAction = true
+		v.NeedsReason = "Previous mutation disconnected; refresh to verify outcome"
+		v.ChangesSummary = v.NeedsReason
+	case item.ActiveJob != nil:
+		v.State, v.Tone = "updating", "blue"
+		if item.ActiveJob.Status == "queued" {
+			v.Label = "Queued"
+		} else {
+			v.Label = "Updating"
+		}
+		if live != nil && live.Stage != "" {
+			v.ChangesSummary = "Running stage: " + live.Stage
+		} else {
+			v.ChangesSummary = strings.ReplaceAll(item.ActiveJob.Kind, "_", " ")
+		}
+	case snap == nil:
+		v.State, v.Label, v.Tone = "unchecked", "Unchecked", "muted"
+		v.ChangesSummary = "Run Refresh to inspect host"
+	case !snap.Reachable:
+		v.State, v.Label, v.Tone = "offline", "Offline", "red"
+		v.ChangesSummary = capRunes(snap.LastError, 90)
+		if v.ChangesSummary == "" {
+			v.ChangesSummary = "Host unreachable over SSH"
+		}
+	case snap.Busy || snap.TendLockHeld:
+		v.State, v.Label, v.Tone = "updating", "Busy", "blue"
+		v.ChangesSummary = "Host lock held by another run"
+	case v.TendSchemaUnsupported:
+		v.State, v.Label, v.Tone = "error", "Upgrade tend", "red"
+		v.NeedsHumanAction = true
+		v.NeedsReason = fmt.Sprintf("tend %s uses unsupported schema v%d (upgrade to v0.2+)", snap.TendVersion, v.TendSchemaVersion)
+		v.ChangesSummary = v.NeedsReason
+	case v.TendConfigError != "":
+		v.State, v.Label, v.Tone = "error", "Config error", "red"
+		v.NeedsHumanAction = true
+		v.NeedsReason = "tend config.toml error: " + v.TendConfigError
+		v.ChangesSummary = v.NeedsReason
+	case dotBlocked && (!v.HasTend || v.Features.Dotfiles):
+		v.State, v.Label, v.Tone = "dirty", "Dirty dot", "amber"
+		v.NeedsHumanAction = true
+		switch {
+		case v.DotBlockedReason != "":
+			v.NeedsReason = v.DotBlockedReason
+		case v.DotDiverged:
+			v.NeedsReason = fmt.Sprintf("dot diverged (%d ahead, %d behind)", v.DotAhead, v.DotBehind)
+		case len(v.DotDirtyFiles) > 0:
+			v.NeedsReason = fmt.Sprintf("%d dirty file(s) in dot", len(v.DotDirtyFiles))
+		default:
+			v.NeedsReason = "Uncommitted local changes in dot"
+		}
+		if v.PackagesCount > 0 {
+			v.ChangesSummary = fmt.Sprintf("%s · %d OS pkg(s)", v.NeedsReason, v.PackagesCount)
+		} else {
+			v.ChangesSummary = v.NeedsReason
+		}
+	case v.UpdateEligible:
+		v.State, v.Label, v.Tone = "ready", "Ready", "blue"
+		v.ChangesSummary = v.PlanSummaryText
+		if extra := v.humanAttentionParts(h, snap); len(extra) > 0 {
+			v.NeedsHumanAction = true
+			v.NeedsReason = strings.Join(extra, " · ")
+			v.ChangesSummary += " · " + v.NeedsReason
+		}
+	default:
+		extra := v.humanAttentionParts(h, snap)
+		if len(extra) > 0 {
+			v.NeedsHumanAction = true
+			v.NeedsReason = strings.Join(extra, " · ")
+			v.ChangesSummary = v.NeedsReason
+			if v.AURNeedsReviewCount > 0 || v.ArcusHasReview || v.DoctorIssues > 0 || (v.HasTend && v.Features.Packages && (v.TendProxmox || !snap.TendSudoReady)) || (v.HasAutomatedWork && !h.AllowRemoteApply) {
+				v.State, v.Label, v.Tone = "review", "Needs review", "amber"
+			} else {
+				v.State, v.Label, v.Tone = "restart", "Restart", "amber"
+			}
+		} else if v.HasAutomatedWork && !h.AllowRemoteApply {
+			v.State, v.Label, v.Tone = "review", "Read-only", "amber"
+			v.ChangesSummary = v.PlanSummaryText + " (remote apply off)"
+		} else if !v.HasTend && v.ArcusSteps > 0 {
+			if v.ArcusHasReview {
+				v.State, v.Label, v.Tone = "review", "Needs review", "amber"
+				v.NeedsHumanAction = true
+				v.NeedsReason = fmt.Sprintf("%d arcus step(s) require review", v.ArcusSteps)
+				v.ChangesSummary = v.NeedsReason
+			} else {
+				v.State, v.Label, v.Tone = "ready", "Ready", "blue"
+				v.ChangesSummary = fmt.Sprintf("%d arcus step(s)", v.ArcusSteps)
+			}
+		} else {
+			v.State, v.Label, v.Tone = "clean", "Clean", "green"
+			v.ChangesSummary = "Up to date"
+		}
+	}
+
+	return v
+}
+
+func (v HostVerdict) humanAttentionParts(h store.ManagedHost, snap *store.ManagedHostSnapshot) []string {
+	var parts []string
+	if v.AURNeedsReviewCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d AUR review", v.AURNeedsReviewCount))
+	}
+	if v.ArcusHasReview {
+		parts = append(parts, fmt.Sprintf("%d arcus review", v.ArcusSteps))
+	} else if v.HasTend && v.Features.Arcus && v.ArcusSteps > 0 && !v.TendSafeArcusCapable {
+		parts = append(parts, fmt.Sprintf("%d arcus step(s) (upgrade tend to 0.3+)", v.ArcusSteps))
+	}
+	if v.HasTend && v.Features.Packages {
+		if v.TendProxmox {
+			if v.PackagesCount > 0 {
+				parts = append(parts, fmt.Sprintf("%d Proxmox pkg(s) (pveupgrade)", v.PackagesCount))
+			}
+		} else if h.AllowRemoteApply && !snap.TendSudoReady {
+			parts = append(parts, "tend sudo not configured")
+		}
+	}
+	for _, svc := range v.ServicesPending {
+		parts = append(parts, "restart "+svc.Name)
+	}
+	if v.RebootRequired {
+		parts = append(parts, "reboot required")
+	}
+	if v.DoctorIssues > 0 {
+		parts = append(parts, fmt.Sprintf("%d doctor issue(s)", v.DoctorIssues))
+	}
+	return parts
+}
+
+func splitDirtyFiles(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}

@@ -44,18 +44,30 @@ type TendServicePending struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-// TendRunOptions configures BuildTendRunCmd for both Schema v1 and v2 hosts.
-type TendRunOptions struct {
-	SchemaVersion int
-	RunID         string
-	DotRev        string
-	PlanHash      string
-	ApproveClean  bool
-	SkipPackages  bool
-	Features      TendFeatures
+// TendDotStatus mirrors tend v0.3+ check canonical dotfiles readiness.
+type TendDotStatus struct {
+	Tracked    bool     `json:"tracked"`
+	Branch     string   `json:"branch,omitempty"`
+	Commit     string   `json:"commit,omitempty"`
+	Dirty      bool     `json:"dirty"`
+	DirtyFiles []string `json:"dirty_files,omitempty"`
+	Blocked    string   `json:"blocked,omitempty"`
 }
 
-// TendRestartReport mirrors `tend restart <service> --json` (v2) and `tend restart-t3 --json` (v1).
+// TendRunOptions configures BuildTendRunCmd for Schema v2 hosts.
+type TendRunOptions struct {
+	SchemaVersion  int
+	TendVersion    string
+	RunID          string
+	Mode           string // "full" (default) | "os_only"
+	DotRev         string
+	PlanHash       string
+	ApproveClean   bool
+	ApplySafeArcus bool
+	Features       TendFeatures
+}
+
+// TendRestartReport mirrors `tend restart <service> --json`.
 type TendRestartReport struct {
 	SchemaVersion int    `json:"schema_version"`
 	TendVersion   string `json:"tend_version,omitempty"`
@@ -79,11 +91,57 @@ func ResolveTendBin(snap *store.ManagedHostSnapshot) string {
 	return TendBinaryPackage
 }
 
-// TendProbeOrder always checks package-managed /usr/bin/tend before standalone
-// /usr/local/bin/tend, matching the update wrapper so migrating hosts switch to
-// /usr/bin/tend on Refresh instead of staying pinned to a stale binary.
+// TendProbeOrder returns the default probe order (/usr/bin/tend before /usr/local/bin/tend).
 func TendProbeOrder() [2]string {
 	return [2]string{TendBinaryPackage, TendBinaryLocal}
+}
+
+// TendProbeOrderFor probes cachedBin first when valid to save an SSH round-trip
+// on hosts using /usr/local/bin/tend, falling back to the alternate allowlisted path.
+func TendProbeOrderFor(cachedBin string) [2]string {
+	if cachedBin == TendBinaryLocal {
+		return [2]string{TendBinaryLocal, TendBinaryPackage}
+	}
+	return [2]string{TendBinaryPackage, TendBinaryLocal}
+}
+
+// TendVersionSupportsSafeArcus reports whether tendVersion supports `--apply-safe-arcus` (v0.3.0+ or dev).
+func TendVersionSupportsSafeArcus(ver string) bool {
+	v := strings.TrimSpace(ver)
+	if v == "" {
+		return false
+	}
+	if v == "dev" || strings.HasPrefix(v, "dev-") || strings.HasPrefix(v, "dev+") {
+		return true
+	}
+	v = strings.TrimPrefix(v, "v")
+	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+		v = v[:idx]
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	major, err1 := parseNonNegInt(parts[0])
+	minor, err2 := parseNonNegInt(parts[1])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return major > 0 || minor >= 3
+}
+
+func parseNonNegInt(s string) (int, error) {
+	if s == "" {
+		return 0, errors.New("empty")
+	}
+	n := 0
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return 0, errors.New("non-digit")
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n, nil
 }
 
 // TendFlag mirrors tend/aurlock red-flag JSON entries.
@@ -122,7 +180,7 @@ type TendRebuildItem struct {
 	Hint    string `json:"hint,omitempty"`
 }
 
-// TendAdvisories mirrors tend advisories JSON output (Schema v1 and v2).
+// TendAdvisories mirrors tend advisories JSON output (Schema v2).
 type TendAdvisories struct {
 	DoctorIssues      int                  `json:"doctor_issues"`
 	DoctorOutput      string               `json:"doctor_output,omitempty"`
@@ -134,9 +192,6 @@ type TendAdvisories struct {
 	RebuildError      string               `json:"rebuild_error,omitempty"`
 	RebootRequired    bool                 `json:"reboot_required"`
 	RebootReason      string               `json:"reboot_reason,omitempty"`
-	T3RestartPending  bool                 `json:"t3_restart_pending"`
-	T3HaveVersion     string               `json:"t3_have_version,omitempty"`
-	T3WantVersion     string               `json:"t3_want_version,omitempty"`
 	ServicesPending   []TendServicePending `json:"services_pending,omitempty"`
 	DualBinaryWarning string               `json:"dual_binary_warning,omitempty"`
 }
@@ -152,8 +207,9 @@ type TendStageResult struct {
 
 // TendApprovalSync mirrors tend Stage 7 approval sync outcome.
 type TendApprovalSync struct {
-	Status  string `json:"status"`
-	Message string `json:"message,omitempty"`
+	Status    string `json:"status"`
+	Message   string `json:"message,omitempty"`
+	PushedSHA string `json:"pushed_sha,omitempty"`
 }
 
 // TendRunReport mirrors `tend run --json` output.
@@ -173,7 +229,7 @@ type TendRunReport struct {
 	Error         string            `json:"error,omitempty"`
 }
 
-// TendCheckReport mirrors `tend check --json` output (Schema v1 and v2).
+// TendCheckReport mirrors `tend check --json` output.
 type TendCheckReport struct {
 	SchemaVersion   int                 `json:"schema_version"`
 	TendVersion     string              `json:"tend_version"`
@@ -183,6 +239,7 @@ type TendCheckReport struct {
 	OSBackend       string              `json:"os_backend"`
 	Proxmox         bool                `json:"proxmox"`
 	SudoReady       *bool               `json:"sudo_ready,omitempty"`
+	Dot             *TendDotStatus      `json:"dot,omitempty"`
 	PackagesPending []TendPackageUpdate `json:"packages_pending,omitempty"`
 	PackagesCount   int                 `json:"packages_count"`
 	PackagesMajor   int                 `json:"packages_major"`
@@ -310,16 +367,18 @@ func NewTendRunID() string {
 }
 
 func supportedTendSchema(v int) bool {
-	return v == 1 || v == 2
+	return v == 2
 }
 
-// ParseTendCheck decodes and validates `tend check --json` stdout (Schema v1 or v2).
+// ParseTendCheck decodes and validates `tend check --json` stdout.
+// Schema v1 payloads are parsed read-only without legacy feature shims so Backplane
+// can surface an "upgrade tend" notice while refusing mutations.
 func ParseTendCheck(stdout string) (TendCheckReport, error) {
 	var rep TendCheckReport
 	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
 		return TendCheckReport{}, fmt.Errorf("parse tend check json: %w", err)
 	}
-	if !supportedTendSchema(rep.SchemaVersion) {
+	if rep.SchemaVersion != 1 && rep.SchemaVersion != 2 {
 		return TendCheckReport{}, fmt.Errorf("unsupported tend check schema_version %d", rep.SchemaVersion)
 	}
 	if strings.TrimSpace(rep.TendVersion) == "" {
@@ -332,22 +391,14 @@ func ParseTendCheck(stdout string) (TendCheckReport, error) {
 	if json.Unmarshal([]byte(stdout), &lockProbe) == nil && lockProbe.LockHeld == nil {
 		rep.LockHeld = true
 	}
-	if rep.SchemaVersion == 1 {
-		rep.Features = TendFeatures{
-			Packages: true,
-			Dotfiles: true,
-			Arcus:    true,
+	if rep.Dot != nil {
+		rep.Dot.Branch = capRunes(StripControlChars(rep.Dot.Branch), 120)
+		rep.Dot.Blocked = capRunes(StripControlChars(rep.Dot.Blocked), 240)
+		if len(rep.Dot.DirtyFiles) > 50 {
+			rep.Dot.DirtyFiles = rep.Dot.DirtyFiles[:50]
 		}
-		if rep.OSBackend == "pacman" {
-			rep.Features.AUR = "aurlock"
-		}
-		if rep.Advisories.T3RestartPending && len(rep.Advisories.ServicesPending) == 0 {
-			rep.Advisories.ServicesPending = []TendServicePending{{
-				Name:        "t3code",
-				Unit:        "t3code.service",
-				HaveVersion: rep.Advisories.T3HaveVersion,
-				WantVersion: rep.Advisories.T3WantVersion,
-			}}
+		for i := range rep.Dot.DirtyFiles {
+			rep.Dot.DirtyFiles[i] = capRunes(StripControlChars(rep.Dot.DirtyFiles[i]), 240)
 		}
 	}
 	rep.ConfigError = capRunes(StripControlChars(rep.ConfigError), 300)
@@ -474,51 +525,61 @@ func BuildTendCheckCmd(tendBin string, probeSudo bool, runID string) (string, er
 	return strings.Join(parts, " "), nil
 }
 
-// BuildTendRunCmd builds the validated remote command for non-interactive `tend run`.
+// BuildTendRunCmd builds the validated remote command for non-interactive `tend run` (Schema v2).
 func BuildTendRunCmd(tendBin string, opts TendRunOptions) (string, error) {
 	if err := store.ValidateTendBin(tendBin); err != nil {
 		return "", err
 	}
+	if opts.SchemaVersion < 2 {
+		return "", fmt.Errorf("unsupported tend schema v%d; upgrade tend to v0.2+", opts.SchemaVersion)
+	}
 	if err := store.ValidateTendRunID(opts.RunID); err != nil {
 		return "", err
 	}
-	isV2 := opts.SchemaVersion >= 2
-	dotfilesEnabled := !isV2 || opts.Features.Dotfiles
-	arcusEnabled := !isV2 || opts.Features.Arcus
-	aurlockEnabled := !isV2 || opts.Features.AUR == "aurlock"
+	mode := opts.Mode
+	if mode == "" {
+		mode = "full"
+	}
+	if mode != "full" && mode != "os_only" {
+		return "", fmt.Errorf("invalid tend run mode %q", mode)
+	}
 
 	parts := []string{
 		tendBin, "run", "--non-interactive", "--json",
 		"--run-id", bpssh.ShellQuote(opts.RunID),
 	}
-	if dotfilesEnabled {
+	if mode == "os_only" {
+		if !opts.Features.Packages {
+			return "", errors.New("os_only mode requires packages feature enabled in tend config")
+		}
+		parts = append(parts, "--only", "packages,post-checks")
+		return strings.Join(parts, " "), nil
+	}
+
+	if opts.Features.Dotfiles {
 		if err := store.ValidateHexSHA(opts.DotRev, 40); err != nil {
 			return "", fmt.Errorf("invalid dot_rev: %w", err)
 		}
 		parts = append(parts, "--dot-rev", bpssh.ShellQuote(opts.DotRev))
 	}
-	if opts.SkipPackages {
-		if isV2 {
-			parts = append(parts, "--skip", "packages,aur")
-		} else {
-			parts = append(parts, "--skip", "packages,aurlock")
-		}
-	} else {
-		// If Backplane checked the host with packages = false and waived the
-		// sudo gate, explicitly skip packages so a concurrent config change on
-		// the host cannot escalate this run into a privileged OS upgrade.
-		if isV2 && !opts.Features.Packages {
-			parts = append(parts, "--skip", "packages")
-		}
-		if opts.PlanHash != "" && arcusEnabled {
+	// If Backplane checked the host with packages = false and waived the
+	// sudo gate, explicitly skip packages so a concurrent config change on
+	// the host cannot escalate this run into a privileged OS upgrade.
+	if !opts.Features.Packages {
+		parts = append(parts, "--skip", "packages")
+	}
+	if opts.Features.Arcus {
+		if opts.PlanHash != "" {
 			if err := store.ValidateHexSHA(opts.PlanHash, 64); err != nil {
 				return "", fmt.Errorf("invalid plan_hash: %w", err)
 			}
 			parts = append(parts, "--plan-hash", bpssh.ShellQuote(opts.PlanHash))
+		} else if opts.ApplySafeArcus && opts.Features.Dotfiles && TendVersionSupportsSafeArcus(opts.TendVersion) {
+			parts = append(parts, "--apply-safe-arcus")
 		}
-		if opts.ApproveClean && aurlockEnabled {
-			parts = append(parts, "--approve-clean")
-		}
+	}
+	if opts.ApproveClean && opts.Features.AUR == "aurlock" {
+		parts = append(parts, "--approve-clean")
 	}
 	return strings.Join(parts, " "), nil
 }
@@ -580,22 +641,60 @@ func BuildTendApproveAURCmd(tendBin, pkgbase, commit string, network, install bo
 }
 
 // BuildTendRestartServiceCmd builds the validated remote command for restarting a
-// watched service on either tend Schema v2 (`tend restart --json -- <name>`) or
-// legacy Schema v1 (`tend restart-t3 --json` for "t3code").
+// watched service on tend Schema v2 (`tend restart --json -- <name>`).
 func BuildTendRestartServiceCmd(tendBin string, schemaVersion int, serviceName string) (string, error) {
 	if err := store.ValidateTendBin(tendBin); err != nil {
 		return "", err
 	}
+	if schemaVersion < 2 {
+		return "", fmt.Errorf("unsupported tend schema v%d; upgrade tend to v0.2+", schemaVersion)
+	}
 	if err := store.ValidateTendServiceName(serviceName); err != nil {
 		return "", err
 	}
-	if schemaVersion <= 1 {
-		if serviceName != "t3code" {
-			return "", fmt.Errorf("tend schema v1 only supports restarting t3code (got %q)", serviceName)
-		}
-		return tendBin + " restart-t3 --json", nil
-	}
 	return strings.Join([]string{tendBin, "restart", "--json", "--", bpssh.ShellQuote(serviceName)}, " "), nil
+}
+
+// TendRunResiduals derives concise follow-up items left over after a completed tend run
+// from stage outcomes and post-check advisories (no tend schema changes required).
+func TendRunResiduals(rep TendRunReport) []string {
+	var out []string
+	for _, st := range rep.Stages {
+		switch st.Outcome {
+		case "needs_review", "blocked", "needs_approval", "needs_restart", "failed":
+			label := st.Stage
+			if st.Summary != "" {
+				label += ": " + capRunes(StripControlChars(st.Summary), 120)
+			} else {
+				label += " (" + st.Outcome + ")"
+			}
+			out = append(out, label)
+		}
+	}
+	if len(rep.NeedsApproval) > 0 {
+		names := make([]string, 0, len(rep.NeedsApproval))
+		for _, p := range rep.NeedsApproval {
+			names = append(names, p.PkgBase)
+		}
+		out = append(out, fmt.Sprintf("AUR approval needed: %s", strings.Join(names, ", ")))
+	}
+	if rep.Approvals.Status == "push_failed" || rep.Approvals.Status == "push_skipped" {
+		msg := rep.Approvals.Status
+		if rep.Approvals.Message != "" {
+			msg += ": " + capRunes(StripControlChars(rep.Approvals.Message), 100)
+		}
+		out = append(out, "approval push "+msg)
+	}
+	for _, svc := range rep.Advisories.ServicesPending {
+		out = append(out, "restart "+svc.Name)
+	}
+	if rep.Advisories.RebootRequired {
+		out = append(out, "reboot required")
+	}
+	if rep.Advisories.DoctorIssues > 0 {
+		out = append(out, fmt.Sprintf("%d doctor issue(s)", rep.Advisories.DoctorIssues))
+	}
+	return out
 }
 
 // BuildAURUpgradeSSHCommand constructs a copyable `ssh -t` command to review AUR updates locally.

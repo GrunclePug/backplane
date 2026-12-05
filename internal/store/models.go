@@ -789,47 +789,48 @@ func (h ManagedHost) TagList() []string {
 
 // ManagedHostSnapshot caches the latest arcus status -json summary for a ManagedHost.
 type ManagedHostSnapshot struct {
-	HostID               int64
-	CheckedAt            time.Time
-	Reachable            bool
-	Busy                 bool
-	SudoProbed           bool
-	SudoReady            bool
-	ArcusVersion         string
-	OSBackend            string
-	StateDir             string
-	DotTracked           bool
-	DotRepoRoot          string
-	DotBranch            string
-	DotCommit            string
-	DotDirty             bool
-	DotUpstreamCommit    string
-	DotBehind            int
-	DotAhead             int
-	DotFetchedAt         *time.Time
-	DotFetchError        string
-	PendingSteps         int
-	PendingPlanHash      string
-	RequiresInteractive  bool
-	DoctorIssues         int
-	DoctorRepairable     int
-	LastError            string
-	StatusJSON           string
-	TendVersion          string
-	TendBin              string
-	TendOSBackend        string
-	TendProxmox          bool
-	TendSudoProbed       bool
-	TendSudoReady        bool
-	TendPackagesCount    int
-	TendPackagesMajor    int
-	TendAURCount         int
-	TendAURFlagged       int
-	TendRebootRequired   bool
-	TendT3RestartPending bool
-	TendServicesPending  int
-	TendLockHeld         bool
-	TendJSON             string
+	HostID              int64
+	CheckedAt           time.Time
+	Reachable           bool
+	Busy                bool
+	SudoProbed          bool
+	SudoReady           bool
+	ArcusVersion        string
+	OSBackend           string
+	StateDir            string
+	DotTracked          bool
+	DotRepoRoot         string
+	DotBranch           string
+	DotCommit           string
+	DotDirty            bool
+	DotDirtyFiles       string // newline-delimited dirty file entries (porcelain)
+	DotUpstreamCommit   string
+	DotBehind           int
+	DotAhead            int
+	DotFetchedAt        *time.Time
+	DotFetchError       string
+	DotIncomingJSON     string // JSON array of incoming commit one-line strings
+	PendingSteps        int
+	PendingPlanHash     string
+	RequiresInteractive bool
+	DoctorIssues        int
+	DoctorRepairable    int
+	LastError           string
+	StatusJSON          string
+	TendVersion         string
+	TendBin             string
+	TendOSBackend       string
+	TendProxmox         bool
+	TendSudoProbed      bool
+	TendSudoReady       bool
+	TendPackagesCount   int
+	TendPackagesMajor   int
+	TendAURCount        int
+	TendAURFlagged      int
+	TendRebootRequired  bool
+	TendServicesPending int
+	TendLockHeld        bool
+	TendJSON            string
 }
 
 // FleetJob records a status, fetch, merge_plan, preview, apply, on, off, rollback, or tend job.
@@ -853,6 +854,7 @@ type FleetJob struct {
 	ResultPlanHash    string
 	DotCommitBefore   string
 	DotCommitAfter    string
+	AURPushedSHA      string
 	RunID             string
 	PlanJSON          string
 	StdoutLog         string
@@ -861,6 +863,15 @@ type FleetJob struct {
 	CreatedAt         time.Time
 	StartedAt         *time.Time
 	FinishedAt        *time.Time
+}
+
+// FleetBatch stores a durable one-button batch authorization for Update Fleet.
+type FleetBatch struct {
+	ID           string
+	Actor        string
+	AuthorizedAt time.Time
+	ExpiresAt    time.Time
+	Status       string // running | completed | partial | failed | cancelled
 }
 
 // AURAICacheEntry stores a cached on-demand AI second opinion for an AUR (pkgbase, commit).

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/a-h/templ"
@@ -36,19 +37,21 @@ const ctxSessionKey ctxKey = "session"
 
 // Server holds shared dependencies for HTTP handlers.
 type Server struct {
-	cfg             config.Config
-	store           *store.Store
-	ints            *integrations.Manager
-	mon             *monitor.Runner
-	fleet           *fleet.Coordinator
-	broker          *events.Broker
-	logger          *slog.Logger
-	version         string
-	loginLimiter    *loginRateLimiter
-	passwordLimiter *loginRateLimiter
-	totpLimiter     *loginRateLimiter
-	mux             *http.ServeMux
-	handler         http.Handler
+	cfg                config.Config
+	store              *store.Store
+	ints               *integrations.Manager
+	mon                *monitor.Runner
+	fleet              *fleet.Coordinator
+	broker             *events.Broker
+	logger             *slog.Logger
+	version            string
+	loginLimiter       *loginRateLimiter
+	passwordLimiter    *loginRateLimiter
+	totpLimiter        *loginRateLimiter
+	fleetAutoRefreshMu sync.Mutex
+	fleetAutoRefreshAt map[int64]time.Time
+	mux                *http.ServeMux
+	handler            http.Handler
 }
 
 // New wires routes and middleware into a ready-to-serve Server.
@@ -62,18 +65,19 @@ func New(
 	version string,
 ) *Server {
 	s := &Server{
-		cfg:             cfg,
-		store:           st,
-		ints:            ints,
-		mon:             mon,
-		fleet:           fleet.NewCoordinator(cfg, st, nil, broker, logger),
-		broker:          broker,
-		logger:          logger,
-		version:         version,
-		loginLimiter:    newLoginRateLimiter(10, 5*time.Minute),
-		passwordLimiter: newLoginRateLimiter(5, 5*time.Minute),
-		totpLimiter:     newLoginRateLimiter(5, 5*time.Minute),
-		mux:             http.NewServeMux(),
+		cfg:                cfg,
+		store:              st,
+		ints:               ints,
+		mon:                mon,
+		fleet:              fleet.NewCoordinator(cfg, st, nil, broker, logger),
+		broker:             broker,
+		logger:             logger,
+		version:            version,
+		loginLimiter:       newLoginRateLimiter(10, 5*time.Minute),
+		passwordLimiter:    newLoginRateLimiter(5, 5*time.Minute),
+		totpLimiter:        newLoginRateLimiter(5, 5*time.Minute),
+		fleetAutoRefreshAt: make(map[int64]time.Time),
+		mux:                http.NewServeMux(),
 	}
 	s.routes()
 
@@ -147,13 +151,10 @@ func (s *Server) routes() {
 	auth("POST /account/sessions/revoke", s.handleRevokeSession)
 	auth("POST /account/sessions/revoke-others", s.handleRevokeOtherSessions)
 
-	// Fleet (arcus) management.
+	// Fleet (arcus + tend) management.
 	auth("GET /fleet", s.handleFleetPage)
-	auth("GET /fleet/summary-fragment", s.handleFleetSummaryFragment)
-	auth("GET /fleet/jobs/active-fragment", s.handleFleetActiveJobsFragment)
-	auth("GET /fleet/table-fragment", s.handleFleetTableFragment)
-	auth("GET /fleet/approvals-fragment", s.handleFleetApprovalsFragment)
-	auth("GET /fleet/aur-fragment", s.handleFleetAURFragment)
+	auth("GET /fleet/live-fragment", s.handleFleetLiveFragment)
+	auth("POST /fleet/update", s.handleFleetUpdate)
 	auth("GET /fleet/aur/diff", s.handleFleetAURDiff)
 	auth("POST /fleet/aur/advise", s.handleFleetAURAdvise)
 	auth("POST /fleet/aur/approve", s.handleFleetAURApprove)
@@ -161,12 +162,9 @@ func (s *Server) routes() {
 	auth("POST /fleet/hosts/{id}/check", s.handleFleetCheckHost)
 	auth("POST /fleet/hosts/{id}/fetch", s.handleFleetFetchHost)
 	auth("POST /fleet/hosts/{id}/preview", s.handleFleetPreviewHost)
-	auth("POST /fleet/hosts/{id}/tend-run", s.handleFleetTendRunHost)
 	auth("POST /fleet/hosts/{id}/tend/restart", s.handleFleetTendRestartService)
-	auth("POST /fleet/hosts/{id}/restart-t3", s.handleFleetRestartT3Host)
 	auth("POST /fleet/jobs/{id}/cancel", s.handleFleetCancelJob)
 	auth("POST /fleet/batch/check", s.handleFleetBatchCheck)
-	auth("POST /fleet/batch/fetch", s.handleFleetBatchFetch)
 	auth("POST /fleet/hosts", s.handleFleetCreateHost)
 	auth("POST /fleet/hosts/{id}/update", s.handleFleetUpdateHost)
 	auth("POST /fleet/hosts/{id}/delete", s.handleFleetDeleteHost)
@@ -174,8 +172,6 @@ func (s *Server) routes() {
 	auth("POST /fleet/hosts/{id}/merge-plan", s.handleFleetMergePlanHost)
 	auth("POST /fleet/jobs/{id}/apply", s.handleFleetApplyJob)
 	auth("POST /fleet/jobs/{id}/detach", s.handleFleetDetachJob)
-	auth("POST /fleet/batch/merge-plan", s.handleFleetBatchMergePlan)
-	auth("POST /fleet/batch/apply", s.handleFleetBatchApply)
 
 	// Sites, Racks & Custom Templates.
 	auth("POST /sites", s.handleCreateSite)

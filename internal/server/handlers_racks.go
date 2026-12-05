@@ -1112,11 +1112,11 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		}
 	}
 
-	var fleetHostPtr *views.FleetHostViewData
+	var fleetHostPtr *views.FleetRackSummaryData
 	if !rk.IsBlueprint() {
 		if mh, err := s.store.GetManagedHostByDeviceID(ctx, dev.ID); err == nil {
-			if hv, hvErr := s.buildFleetHostViewData(ctx, mh.ID, sessionFromContext(ctx), true, "overview"); hvErr == nil {
-				fleetHostPtr = hv
+			if sum, sErr := s.buildFleetRackSummary(ctx, mh.ID); sErr == nil {
+				fleetHostPtr = sum
 			}
 		}
 	}

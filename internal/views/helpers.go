@@ -576,7 +576,7 @@ type DeviceInspectorData struct {
 	Integrations      []store.Integration
 	LiveDevices       []store.LiveDevice
 	Integration       *store.Integration
-	FleetHost         *FleetHostViewData
+	FleetHost         *FleetRackSummaryData
 	ViewFace          string
 	ActiveTab         string // overview | ports | drives | devices | outlets | arcus | settings
 	WarmingUp         bool

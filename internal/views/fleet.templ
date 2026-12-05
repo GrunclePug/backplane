@@ -10,24 +10,38 @@ import (
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-// FleetHostViewData supplies all state needed to render the shared Host Inspector
-// on both /fleet and Rack Studio's Arcus device inspector tab.
+// FleetHostItem pairs a managed host + snapshot with its canonical HostVerdict.
+type FleetHostItem struct {
+	store.ManagedHostWithStatus
+	Verdict fleet.HostVerdict
+}
+
+// FleetRackSummaryData supplies compact status for a linked host inside Rack Studio.
+type FleetRackSummaryData struct {
+	Host     store.ManagedHost
+	Snapshot *store.ManagedHostSnapshot
+	Verdict  fleet.HostVerdict
+}
+
+// FleetHostViewData supplies all state needed to render the Host Inspector on /fleet.
 type FleetHostViewData struct {
 	Host                 store.ManagedHost
 	Snapshot             *store.ManagedHostSnapshot
 	Status               *fleet.ArcusStatus
 	TendCheck            *fleet.TendCheckReport
+	Verdict              fleet.HostVerdict
 	ActiveJob            *store.FleetJob
 	LatestPreview        *store.FleetJob
 	LatestPreviewPlan    *fleet.ArcusPreview
-	LatestFetch          *store.FleetJob
-	LatestFetchResult    *fleet.FetchResult
 	LatestUnknown        *store.FleetJob
 	RecentJobs           []store.FleetJob
+	LatestRunResiduals   []string
+	DotIncomingLog       []string
 	LinkableDevices      []store.LinkableDevice
 	ApplySSHCommand      string
 	DoctorFixSSHCommand  string
 	AURUpgradeSSHCommand string
+	DirtyDotSSHCommand   string
 	TendPinnedDotRev     string
 	TendBoundPreviewID   int64
 	ApprovedAURCommits   map[string]bool
@@ -37,14 +51,22 @@ type FleetHostViewData struct {
 	TOTPConfigured       bool
 	TOTPEnabled          bool
 	Require2FAOnFleet    bool
-	EmbedInRack          bool
 	ActiveSubTab         string // overview | modules | doctor | history | jobs | settings
 }
 
 // FleetPageData supplies full page state for /fleet.
 type FleetPageData struct {
-	Hosts                 []store.ManagedHostWithStatus
+	AllHosts              []FleetHostItem
+	Hosts                 []FleetHostItem
+	AllHostIDs            []int64
+	EligibleHosts         []FleetHostItem
+	SkippedDirtyHosts     []FleetHostItem
+	NeedsYouDirty         []FleetHostItem
+	NeedsYouReviewArcus   []FleetHostItem
+	NeedsYouRestarts      []FleetHostItem
+	NeedsYouBlockers      []FleetHostItem
 	ActiveJobs            []store.FleetJob
+	LiveStages            map[int64]fleet.LiveStageProgress
 	SelectedHost          *FleetHostViewData
 	LinkableDevices       []store.LinkableDevice
 	PendingAUR            []fleet.PendingAURItem
@@ -59,34 +81,25 @@ type FleetPageData struct {
 	FilterQuery           string
 	AllTags               []string
 	SummaryTotal          int
-	SummaryReachable      int
-	SummaryUnreachable    int
-	SummaryDotTracked     int
-	SummaryDotBehind      int
-	SummaryDotDirty       int
-	SummaryDotUnfetched   int
-	SummaryPending        int
-	SummaryPendingHosts   int
-	SummaryDoctor         int
-	SummaryDoctorHosts    int
+	SummaryClean          int
+	SummaryReady          int
+	SummaryUpdating       int
+	SummaryNeedsYou       int
+	SummaryOffline        int
 	SummaryReconcile      int
-	SummaryPackagesHosts  int
-	SummaryPackagesTotal  int
+	SummaryDirty          int
 	SummaryAURNeedsReview int
 	SummaryAURFlagged     int
-	SummaryRestartHosts   int
-	LatestBatchFetchSHA   string
-	ReadyBatchPreviews    []store.FleetJob
 }
 
 templ FleetPage(meta PageMeta, data FleetPageData) {
 	@AppShell(meta) {
 		<div id="fleet-page" class="space-y-4" data-fleet-page data-selected-host-id={ selectedHostAttr(data.SelectedHost) }>
-			<!-- Slim Workbench Header (elevated status lives in the top bar; keep only action controls here) -->
+			<!-- Slim Workbench Header -->
 			<div class="border-b border-line pb-3.5 flex flex-wrap items-center justify-between gap-3">
 				<div class="flex items-baseline gap-2 min-w-0">
 					<h1 class="text-[18px] font-semibold tracking-tight text-ink">Fleet</h1>
-					<span class="font-mono text-xs text-mute">/ arcus</span>
+					<span class="font-mono text-xs text-mute">/ arcus &amp; tend</span>
 				</div>
 				<div class="flex flex-wrap items-center gap-2 text-xs">
 					if !data.TOTPConfigured {
@@ -161,124 +174,96 @@ templ FleetPage(meta PageMeta, data FleetPageData) {
 				</div>
 			} else if !data.TransportAllowed {
 				<div class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-100">
-					Remote apply and merge mutations require <code class="font-mono">BACKPLANE_SECURE_COOKIES=true</code> behind HTTPS (read-only Refresh and dry-run Previews remain available).
+					Remote updates and mutations require <code class="font-mono">BACKPLANE_SECURE_COOKIES=true</code> behind HTTPS (read-only Refresh and dry-run Previews remain available).
 				</div>
 			}
 			if !data.FleetConfigured {
 				<div class="rounded-md border border-line-strong bg-panel px-4 py-3 text-xs text-mute leading-relaxed">
 					<span class="text-ink font-medium">Fleet SSH is currently inert.</span>
-					Set <code class="font-mono text-ink">BACKPLANE_SSH_KEY_PATH</code> and <code class="font-mono text-ink">BACKPLANE_SSH_KNOWN_HOSTS</code> to enable remote <code class="font-mono text-ink">arcus</code> operations.
+					Set <code class="font-mono text-ink">BACKPLANE_SSH_KEY_PATH</code> and <code class="font-mono text-ink">BACKPLANE_SSH_KNOWN_HOSTS</code> to enable remote <code class="font-mono text-ink">arcus</code> and <code class="font-mono text-ink">tend</code> operations.
 					Note: the built-in pure-Go SSH client ignores <code class="font-mono text-ink">~/.ssh/config</code> (no <code class="font-mono text-ink">ProxyJump</code>); mount a dedicated <code class="font-mono text-ink">0600</code> key and strict <code class="font-mono text-ink">known_hosts</code> file.
 				</div>
 			}
-			<!-- Compact Semantic Summary Rail (refreshed independently on SSE fleet updates) -->
-			<div id="fleet-summary-strip">
-				@FleetSummaryStrip(data)
+			<!-- Top Verdict Bar: Single Refresh all + Single Update Fleet (N) -->
+			<div id="fleet-verdict-bar">
+				@FleetVerdictBar(data)
 			</div>
-			<!-- Active Jobs Banner (refreshed independently + 3s fallback poll while active) -->
+			<!-- Active Jobs Strip (hidden when idle) -->
 			<div id="fleet-active-jobs" data-fleet-active-jobs data-has-active-jobs={ strconv.FormatBool(len(data.ActiveJobs) > 0) }>
-				@FleetActiveJobsBanner(data.ActiveJobs)
+				@FleetActiveJobsBanner(data.ActiveJobs, data.LiveStages)
 			</div>
-			<!-- Main Fleet Grid: Host Table + Shared Host Inspector -->
+			<!-- Conditional Needs You Inbox (hidden when zero decisions) -->
+			<div id="fleet-needs-you">
+				@FleetNeedsYouInbox(data)
+			</div>
+			<!-- Main Fleet Grid: Outcome-First Host Table + Sticky Host Inspector -->
 			<div data-fleet-grid class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
 				<div data-fleet-table-col class="xl:col-span-7 space-y-4 min-w-0">
 					<div class="rounded-md border border-line bg-panel overflow-hidden">
-						<!-- Default Filter Bar (hidden while checkboxes are selected) -->
-						<div data-fleet-filter-bar class="border-b border-line bg-well/40 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-							<form method="GET" action="/fleet" class="flex flex-wrap items-center gap-2 min-w-0">
-								<input
-									type="text"
-									name="q"
-									value={ data.FilterQuery }
-									placeholder="Filter hosts…"
-									class="w-48 sm:w-56 rounded border border-line bg-base px-2.5 py-1 text-xs text-ink placeholder:text-faint focus:border-accent focus:outline-none"
-								/>
-								if len(data.AllTags) > 0 {
-									<select name="tag" class="rounded border border-line bg-base px-2 py-1 text-xs text-ink focus:border-accent focus:outline-none">
-										<option value="">All tags</option>
-										for _, tag := range data.AllTags {
-											<option value={ tag } selected?={ strings.EqualFold(data.FilterTag, tag) }>{ tag }</option>
-										}
-									</select>
-								}
-								<button type="submit" class="rounded border border-line-strong bg-raised px-2.5 py-1 text-xs text-ink hover:border-accent cursor-pointer">Filter</button>
-								if data.FilterQuery != "" || data.FilterTag != "" {
-									<a href="/fleet" class="text-xs text-mute hover:text-ink">Clear</a>
-								}
-							</form>
-							if data.FleetConfigured && len(data.Hosts) > 0 {
-								<button
-									type="button"
-									data-fleet-refresh-all="/fleet/batch/check"
-									class="rounded border border-line-strong bg-raised px-2.5 py-1 text-xs text-ink hover:border-accent cursor-pointer shrink-0"
-								>Refresh all</button>
-							}
-						</div>
-						<!-- Selection-Only Batch Bar (kept outside swappable tbody so selections survive SSE updates) -->
-						<div data-fleet-selection-bar hidden class="border-b border-accent/35 bg-accent/10 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-							<div class="flex items-center gap-2.5">
-								<span data-fleet-selection-count class="font-mono font-medium text-ink tabular">0 selected</span>
-								<button type="button" data-fleet-clear-selection class="text-mute hover:text-ink cursor-pointer">Clear</button>
+						if len(data.AllHosts) > 3 || data.FilterQuery != "" || data.FilterTag != "" {
+							<div class="border-b border-line bg-well/40 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+								<form method="GET" action="/fleet" class="flex flex-wrap items-center gap-2 min-w-0">
+									<input
+										type="text"
+										name="q"
+										value={ data.FilterQuery }
+										placeholder="Filter hosts…"
+										class="w-48 sm:w-56 rounded border border-line bg-base px-2.5 py-1 text-xs text-ink placeholder:text-faint focus:border-accent focus:outline-none"
+									/>
+									if len(data.AllTags) > 0 {
+										<select name="tag" class="rounded border border-line bg-base px-2 py-1 text-xs text-ink focus:border-accent focus:outline-none">
+											<option value="">All tags</option>
+											for _, tag := range data.AllTags {
+												<option value={ tag } selected?={ strings.EqualFold(data.FilterTag, tag) }>{ tag }</option>
+											}
+										</select>
+									}
+									<button type="submit" class="rounded border border-line-strong bg-raised px-2.5 py-1 text-xs text-ink hover:border-accent cursor-pointer">Filter</button>
+									if data.FilterQuery != "" || data.FilterTag != "" {
+										<a href="/fleet" class="text-xs text-mute hover:text-ink">Clear</a>
+									}
+								</form>
 							</div>
-							<div class="flex flex-wrap items-center gap-2">
-								<button type="button" data-fleet-batch-action="/fleet/batch/check" class="rounded border border-line-strong bg-raised px-2.5 py-1 text-xs text-ink hover:border-accent cursor-pointer" disabled?={ !data.FleetConfigured }>Refresh</button>
-								if data.TransportAllowed && data.FleetConfigured {
-									<div class="flex items-center gap-1.5">
-										<input
-											id="fleet-batch-pinned-sha"
-											type="text"
-											value={ data.LatestBatchFetchSHA }
-											placeholder="40-hex commit SHA"
-											class="w-40 rounded border border-line bg-base px-2 py-1 font-mono text-[11px] text-ink focus:border-accent focus:outline-none"
-										/>
-										<button
-											type="button"
-											data-fleet-batch-merge="/fleet/batch/merge-plan"
-											data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
-											class="rounded border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-500/25 cursor-pointer"
-										>Merge &amp; Plan…</button>
-									</div>
-								}
-							</div>
-						</div>
+						}
 						<div class="overflow-x-auto">
 							<table class="w-full text-left text-xs">
 								<thead class="border-b border-line bg-well/25 text-[11px] uppercase tracking-wider text-mute">
 									<tr>
-										<th class="pl-3.5 pr-2 py-2 w-8"><input type="checkbox" data-fleet-select-all aria-label="Select all hosts" class="rounded border-line bg-base"/></th>
-										<th class="px-2.5 py-2 font-medium">Host</th>
-										<th class="px-2.5 py-2 font-medium">State</th>
-										<th class="px-2.5 py-2 font-medium">dot</th>
-										<th class="px-2.5 py-2 font-medium">Updates</th>
-										<th class="px-2.5 py-2 font-medium">Checked</th>
-										<th class="pl-2.5 pr-3.5 py-2 font-medium text-right">Mode</th>
+										<th class="pl-3.5 pr-2.5 py-2 font-medium">Host</th>
+										<th class="px-2.5 py-2 font-medium">Status</th>
+										<th class="px-2.5 py-2 font-medium">Changes / Progress</th>
+										<th class="pl-2.5 pr-3.5 py-2 font-medium text-right">Action</th>
 									</tr>
 								</thead>
 								<tbody id="fleet-host-table-body" class="divide-y divide-line">
-									@FleetHostTableRows(data.Hosts, selectedHostID(data.SelectedHost), data.ApprovedAURCommits)
+									@FleetHostTableRows(data)
 								</tbody>
 							</table>
 						</div>
 					</div>
-					<!-- Deduplicated Fleet-wide Pending AUR Review Card -->
-					<div id="fleet-pending-aur">
-						@FleetPendingAURCard(data)
-					</div>
-					<!-- Explicit Batch Apply Reviewed Previews Panel (refreshed preserving checked preview IDs) -->
-					<div id="fleet-batch-approvals">
-						@FleetBatchApprovals(data)
-					</div>
 				</div>
-				<!-- Right Column: Sticky Shared Host Inspector -->
+				<!-- Right Column: Sticky Host Inspector -->
 				<div data-fleet-inspector-col class="xl:col-span-5 xl:sticky xl:top-6 min-w-0">
 					<div id="fleet-host-inspector" class="rounded-md border border-line bg-panel p-4">
 						if data.SelectedHost != nil {
 							@FleetHostInspector(*data.SelectedHost)
 						} else {
 							<div class="py-12 text-center text-xs text-mute">
-								Select a host on the left to inspect its <code class="font-mono text-ink">arcus</code> status, incoming <code class="font-mono text-ink">dot</code> commits, plan previews, modules, and doctor findings.
+								Select a host on the left to inspect its <code class="font-mono text-ink">tend</code> updates, <code class="font-mono text-ink">dot</code> status, <code class="font-mono text-ink">arcus</code> plan, modules, and jobs.
 							</div>
 						}
+					</div>
+				</div>
+			</div>
+			<!-- Update Fleet Confirmation Modal -->
+			<div id="fleet-update-modal" hidden class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]">
+				<div class="w-full max-w-lg rounded-md border border-line-strong bg-panel shadow-2xl overflow-hidden">
+					<div class="border-b border-line px-4 py-3 flex items-center justify-between gap-2">
+						<h2 class="text-sm font-semibold text-ink">Update Fleet</h2>
+						<button type="button" data-fleet-update-modal-close class="rounded border border-line bg-well px-2 py-0.5 text-xs text-mute hover:text-ink cursor-pointer">×</button>
+					</div>
+					<div id="fleet-update-modal-body" class="p-4">
+						@FleetUpdateModalBody(data)
 					</div>
 				</div>
 			</div>
@@ -286,129 +271,212 @@ templ FleetPage(meta PageMeta, data FleetPageData) {
 	}
 }
 
-templ FleetBatchApprovals(data FleetPageData) {
-	if len(data.ReadyBatchPreviews) > 0 {
-		<section class="rounded-md border border-accent/40 bg-panel p-4 space-y-3 text-xs">
-			<div>
-				<h2 class="text-sm font-semibold text-ink">Ready Reviewed Previews ({ strconv.Itoa(len(data.ReadyBatchPreviews)) })</h2>
-				<p class="text-[11px] text-mute mt-0.5">Batch apply executes only the checked reviewed previews sequentially (1 mutation at a time).</p>
-			</div>
-			<form method="POST" action="/fleet/batch/apply" class="space-y-2.5" data-fleet-batch-apply-form="true" data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }>
-				<div class="space-y-1.5">
-					for _, pj := range data.ReadyBatchPreviews {
-						<label class="flex items-center justify-between gap-3 rounded border border-line bg-well/60 px-3 py-2 cursor-pointer hover:border-line-strong">
-							<span class="flex items-center gap-2 min-w-0">
-								<input
-									type="checkbox"
-									name="preview_job_ids"
-									value={ strconv.FormatInt(pj.ID, 10) }
-									data-preview-summary={ batchPreviewSummary(pj) }
-									class="rounded border-line bg-base"
-								/>
-								<span class="font-medium text-ink">{ pj.HostName }</span>
-								<span class="font-mono text-[11px] text-mute">{ batchPreviewActionLabel(pj) }</span>
-							</span>
-							<span class="font-mono text-[11px] text-mute shrink-0">#{ strconv.FormatInt(pj.ID, 10) } · { shortHex(pj.ResultPlanHash, 12) }</span>
-						</label>
-					}
-				</div>
-				if data.TransportAllowed && data.FleetConfigured {
-					<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Apply Reviewed Selected</button>
-				} else {
-					<span class="text-[11px] text-amber-200">Requires HTTPS Secure cookies and configured SSH.</span>
-				}
-			</form>
-		</section>
+// FleetLiveOOBFragment bundles every live-refreshable region on /fleet into one response.
+templ FleetLiveOOBFragment(data FleetPageData, includeInspector bool) {
+	<div data-fleet-oob="fleet-verdict-bar">
+		@FleetVerdictBar(data)
+	</div>
+	<div data-fleet-oob="fleet-active-jobs" data-has-active-jobs={ strconv.FormatBool(len(data.ActiveJobs) > 0) }>
+		@FleetActiveJobsBanner(data.ActiveJobs, data.LiveStages)
+	</div>
+	<div data-fleet-oob="fleet-needs-you">
+		@FleetNeedsYouInbox(data)
+	</div>
+	<table>
+		<tbody data-fleet-oob="fleet-host-table-body">
+			@FleetHostTableRows(data)
+		</tbody>
+	</table>
+	<div data-fleet-oob="fleet-update-modal-body">
+		@FleetUpdateModalBody(data)
+	</div>
+	if includeInspector && data.SelectedHost != nil {
+		<div data-fleet-oob="fleet-host-inspector" data-inspector-host-id={ strconv.FormatInt(data.SelectedHost.Host.ID, 10) }>
+			@FleetHostInspector(*data.SelectedHost)
+		</div>
 	}
 }
 
-templ FleetSummaryStrip(data FleetPageData) {
-	<div class="rounded-md border border-line bg-panel grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-line">
-		<div class="px-4 py-2.5">
-			<div class="text-[11px] font-medium uppercase tracking-wider text-mute">Hosts</div>
-			<div class={ "font-mono text-[15px] font-semibold tabular mt-0.5 " + summaryHostsTone(data) }>
-				if data.SummaryTotal == 0 {
-					0
-				} else {
-					{ strconv.Itoa(data.SummaryReachable) }/{ strconv.Itoa(data.SummaryTotal) } <span class="text-xs font-normal">online</span>
+templ FleetVerdictBar(data FleetPageData) {
+	{{ allClean := data.SummaryTotal > 0 && len(data.EligibleHosts) == 0 && data.SummaryNeedsYou == 0 && data.SummaryUpdating == 0 && data.SummaryOffline == 0 && data.SummaryReconcile == 0 }}
+	<div class="rounded-md border border-line bg-panel px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+		<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs min-w-0">
+			<span class="font-mono font-semibold text-ink tabular">{ strconv.Itoa(data.SummaryTotal) } { hostNoun(data.SummaryTotal) }</span>
+			if allClean {
+				<span class="inline-flex items-center gap-1.5 rounded border border-good/35 bg-good/10 px-2 py-0.5 font-mono text-[11px] font-medium text-good">
+					<span class="h-1.5 w-1.5 rounded-full bg-good"></span>
+					All systems clean ✓
+				</span>
+			} else {
+				if data.SummaryReady > 0 {
+					<span class="inline-flex items-center gap-1.5 font-mono text-[11px] text-accent">
+						<span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
+						{ strconv.Itoa(data.SummaryReady) } ready
+					</span>
 				}
-			</div>
-		</div>
-		<div class="px-4 py-2.5">
-			<div class="text-[11px] font-medium uppercase tracking-wider text-mute">dot</div>
-			<div class={ "font-mono text-[15px] font-semibold tabular mt-0.5 " + summaryDotTone(data) }>
-				if data.SummaryDotBehind > 0 {
-					{ strconv.Itoa(data.SummaryDotBehind) } <span class="text-xs font-normal">behind</span>
-					if data.SummaryDotDirty > 0 {
-						<span class="text-xs font-normal text-amber-300/80">· { strconv.Itoa(data.SummaryDotDirty) } dirty</span>
-					}
-				} else if data.SummaryDotDirty > 0 {
-					{ strconv.Itoa(data.SummaryDotDirty) } <span class="text-xs font-normal">dirty</span>
-				} else if data.SummaryDotUnfetched > 0 {
-					{ strconv.Itoa(data.SummaryDotUnfetched) } <span class="text-xs font-normal">unfetched</span>
-				} else if data.SummaryDotTracked > 0 {
-					<span class="text-[13px] font-medium">All current</span>
-				} else {
-					—
+				if data.SummaryUpdating > 0 {
+					<span class="inline-flex items-center gap-1.5 font-mono text-[11px] text-accent">
+						<span class="h-1.5 w-1.5 rounded-full bg-accent sse-live"></span>
+						{ strconv.Itoa(data.SummaryUpdating) } updating
+					</span>
 				}
-			</div>
-		</div>
-		<div class="px-4 py-2.5" title={ fmt.Sprintf("%d total pending step(s)", data.SummaryPending) }>
-			<div class="text-[11px] font-medium uppercase tracking-wider text-mute">Pending</div>
-			<div class={ "font-mono text-[15px] font-semibold tabular mt-0.5 " + summaryCountTone(data.SummaryPendingHosts, "text-amber-300") }>
-				if data.SummaryPendingHosts > 0 {
-					{ strconv.Itoa(data.SummaryPendingHosts) } <span class="text-xs font-normal">{ hostNoun(data.SummaryPendingHosts) }</span>
-				} else {
-					0
+				if data.SummaryNeedsYou > 0 {
+					<a href="#fleet-needs-you" class="inline-flex items-center gap-1.5 font-mono text-[11px] text-amber-300 hover:underline">
+						<span class="h-1.5 w-1.5 rounded-full bg-warn"></span>
+						{ strconv.Itoa(data.SummaryNeedsYou) } needs you
+					</a>
 				}
-			</div>
-		</div>
-		<div class="px-4 py-2.5" title={ fmt.Sprintf("%d total doctor finding(s)", data.SummaryDoctor) }>
-			<div class="text-[11px] font-medium uppercase tracking-wider text-mute">Doctor</div>
-			<div class={ "font-mono text-[15px] font-semibold tabular mt-0.5 " + summaryCountTone(data.SummaryDoctorHosts, "text-amber-300") }>
-				if data.SummaryDoctorHosts > 0 {
-					{ strconv.Itoa(data.SummaryDoctorHosts) } <span class="text-xs font-normal">{ hostNoun(data.SummaryDoctorHosts) }</span>
-				} else {
-					0
+				if data.SummaryOffline > 0 {
+					<span class="inline-flex items-center gap-1.5 font-mono text-[11px] text-red-300">
+						<span class="h-1.5 w-1.5 rounded-full bg-bad"></span>
+						{ strconv.Itoa(data.SummaryOffline) } offline
+					</span>
 				}
-			</div>
-		</div>
-		<div class="px-4 py-2.5 col-span-2 sm:col-span-1">
-			<div class="text-[11px] font-medium uppercase tracking-wider text-mute">Reconcile</div>
-			<div class={ "font-mono text-[15px] font-semibold tabular mt-0.5 " + summaryCountTone(data.SummaryReconcile, "text-red-300") }>
 				if data.SummaryReconcile > 0 {
-					{ strconv.Itoa(data.SummaryReconcile) } <span class="text-xs font-normal">{ hostNoun(data.SummaryReconcile) }</span>
-				} else {
-					0
+					<span class="inline-flex items-center gap-1.5 rounded border border-bad/50 bg-bad/15 px-2 py-0.5 font-mono text-[11px] font-medium text-red-200">
+						<span class="h-1.5 w-1.5 rounded-full bg-bad"></span>
+						{ strconv.Itoa(data.SummaryReconcile) } reconcile
+					</span>
 				}
-			</div>
+				if data.SummaryClean > 0 && data.SummaryClean < data.SummaryTotal {
+					<span class="font-mono text-[11px] text-good/80">{ strconv.Itoa(data.SummaryClean) } clean</span>
+				}
+			}
+		</div>
+		<div class="flex flex-wrap items-center gap-2 shrink-0">
+			if data.FleetConfigured && len(data.AllHostIDs) > 0 {
+				<form method="POST" action="/fleet/batch/check" hx-post="/fleet/batch/check" hx-swap="none" class="inline">
+					<button
+						type="submit"
+						class="rounded border border-line-strong bg-raised px-3 py-1.5 text-xs font-medium text-ink hover:border-accent cursor-pointer"
+					>Refresh all</button>
+				</form>
+			}
+			if len(data.EligibleHosts) > 0 && data.FleetConfigured && data.TransportAllowed {
+				<button
+					type="button"
+					data-fleet-update-modal-open
+					class="rounded bg-accent px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover cursor-pointer"
+				>
+					Update Fleet ({ strconv.Itoa(len(data.EligibleHosts)) })
+				</button>
+			} else if len(data.EligibleHosts) > 0 {
+				<button
+					type="button"
+					disabled
+					title="Requires configured SSH and HTTPS Secure cookies"
+					class="rounded bg-raised px-3.5 py-1.5 text-xs font-medium text-faint opacity-60 cursor-not-allowed"
+				>
+					Update Fleet ({ strconv.Itoa(len(data.EligibleHosts)) })
+				</button>
+			}
 		</div>
 	</div>
 }
 
-templ FleetActiveJobsBanner(jobs []store.FleetJob) {
+templ FleetUpdateModalBody(data FleetPageData) {
+	if len(data.EligibleHosts) == 0 {
+		<div class="space-y-3 text-xs text-mute">
+			<p>No clean hosts currently have pending updates ready for a fleet run.</p>
+			<div class="flex justify-end">
+				<button type="button" data-fleet-update-modal-close class="rounded border border-line-strong bg-raised px-3 py-1.5 text-xs text-ink cursor-pointer">Close</button>
+			</div>
+		</div>
+	} else {
+		<form
+			method="POST"
+			action="/fleet/update"
+			hx-post="/fleet/update"
+			hx-swap="none"
+			data-fleet-update-modal-form
+			class="space-y-3.5 text-xs"
+		>
+			<input type="hidden" name="mode" value="full"/>
+			<p class="text-mute leading-relaxed">
+				Updates up to <strong class="text-ink">4 clean hosts in parallel</strong> (controller host last). Safe <code class="font-mono text-ink">arcus</code> steps and approved/clean AUR bumps apply automatically; review-class changes stay untouched.
+			</p>
+			<div class="space-y-1.5 max-h-56 overflow-auto">
+				for _, item := range data.EligibleHosts {
+					<input type="hidden" name="host_ids" value={ strconv.FormatInt(item.Host.ID, 10) }/>
+					<div class="rounded border border-line bg-well/60 px-3 py-2 flex items-center justify-between gap-2">
+						<div class="min-w-0">
+							<span class="font-medium text-ink">{ item.Host.Name }</span>
+							if item.Verdict.PinnedDotRev != "" {
+								<span class="ml-1.5 font-mono text-[10px] text-faint">dot:{ shortHex(item.Verdict.PinnedDotRev, 7) }</span>
+							}
+						</div>
+						<span class="font-mono text-[11px] text-accent truncate">{ item.Verdict.PlanSummaryText }</span>
+					</div>
+				}
+			</div>
+			if len(data.SkippedDirtyHosts) > 0 {
+				<div class="rounded border border-amber-500/40 bg-amber-500/10 px-3 py-2 space-y-1.5">
+					<div class="font-medium text-amber-200">
+						Skipping { strconv.Itoa(len(data.SkippedDirtyHosts)) } dirty { hostNoun(len(data.SkippedDirtyHosts)) }
+					</div>
+					for _, item := range data.SkippedDirtyHosts {
+						<div class="text-[11px] text-amber-100/90">
+							<span class="font-mono font-semibold text-amber-200">{ item.Host.Name }</span>: { item.Verdict.NeedsReason }
+							if len(item.Verdict.DotDirtyFiles) > 0 {
+								<div class="font-mono text-[10px] text-amber-200/80 pl-2 mt-0.5 truncate">
+									{ strings.Join(limitSlice(item.Verdict.DotDirtyFiles, 3), " · ") }
+								</div>
+							}
+						</div>
+					}
+				</div>
+			}
+			if data.Require2FAOnFleet {
+				<div>
+					<label for="fleet-update-totp" class="block text-[11px] font-medium text-ink mb-1">2FA verification code</label>
+					<input
+						id="fleet-update-totp"
+						type="text"
+						name="totp_code"
+						inputmode="numeric"
+						autocomplete="one-time-code"
+						required
+						placeholder="6-digit code"
+						class="w-full rounded border border-line bg-well px-3 py-1.5 font-mono text-xs text-ink focus:border-accent focus:outline-none"
+					/>
+				</div>
+			}
+			<div class="flex items-center justify-end gap-2 pt-2 border-t border-line">
+				<button type="button" data-fleet-update-modal-close class="rounded border border-line-strong bg-raised px-3 py-1.5 text-xs text-ink hover:border-accent cursor-pointer">Cancel</button>
+				<button type="submit" class="rounded bg-accent px-4 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover cursor-pointer">
+					Run Update ({ strconv.Itoa(len(data.EligibleHosts)) })
+				</button>
+			</div>
+		</form>
+	}
+}
+
+templ FleetActiveJobsBanner(jobs []store.FleetJob, liveStages map[int64]fleet.LiveStageProgress) {
 	if len(jobs) > 0 {
 		<section class="rounded-md border border-accent/35 bg-accent/8 px-3.5 py-2.5 space-y-2 text-xs">
 			<div class="flex items-center justify-between gap-2">
 				<span class="font-medium text-ink">Active Jobs ({ strconv.Itoa(len(jobs)) })</span>
-				<span class="font-mono text-[11px] text-mute">Mutations run sequentially</span>
+				<span class="font-mono text-[11px] text-mute">Up to 4 hosts in parallel</span>
 			</div>
 			<div class="space-y-1.5">
 				for _, j := range jobs {
 					<div class="flex flex-wrap items-center justify-between gap-2 rounded border border-line/80 bg-panel/90 px-3 py-1.5">
-						<div class="flex items-center gap-2 min-w-0">
+						<div class="flex flex-wrap items-center gap-2 min-w-0">
 							<span class={ fleetJobStatusClass(j.Status) }>{ j.Status }</span>
 							<span class="font-medium text-ink">{ j.HostName }</span>
 							<span class="font-mono text-mute">{ activeJobDisplayKind(j) }</span>
+							if live, ok := liveStages[j.HostID]; ok && live.JobID == j.ID && live.Stage != "" {
+								<span class="rounded border border-accent/40 bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] text-accent">{ live.Stage }</span>
+							}
 						</div>
 						<div class="flex items-center gap-2 shrink-0">
 							if j.Status == "queued" || !store.IsMutationKind(j.Kind) {
-								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/jobs/%d/cancel", j.ID)) } class="inline">
+								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/jobs/%d/cancel", j.ID)) } hx-post={ fmt.Sprintf("/fleet/jobs/%d/cancel", j.ID) } hx-swap="none" class="inline">
 									<button type="submit" class="rounded border border-line bg-raised px-2 py-0.5 text-[11px] text-mute hover:text-ink cursor-pointer">Cancel</button>
 								</form>
 							}
 							if j.Status == "running" && store.IsMutationKind(j.Kind) {
-								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/jobs/%d/detach", j.ID)) } class="inline" data-confirm="Detach local SSH connection from this running mutation? The remote process is not killed and the host will be marked needs_reconcile until a fresh Refresh succeeds.">
+								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/jobs/%d/detach", j.ID)) } hx-post={ fmt.Sprintf("/fleet/jobs/%d/detach", j.ID) } hx-swap="none" class="inline" data-confirm="Detach local SSH connection from this running mutation? The remote process is not killed and the host will be marked needs_reconcile until verified.">
 									<button type="submit" class="rounded border border-bad/50 bg-bad/20 px-2 py-0.5 text-[11px] text-red-200 hover:bg-bad/30 cursor-pointer">Detach</button>
 								</form>
 							}
@@ -420,11 +488,20 @@ templ FleetActiveJobsBanner(jobs []store.FleetJob) {
 	}
 }
 
-templ FleetHostStatePill(state hostStateBadge) {
-	<span class={ "inline-flex items-center gap-1.5 font-mono text-[11px] whitespace-nowrap " + state.TextClass } title={ state.Title }>
-		<span class={ "h-1.5 w-1.5 rounded-full shrink-0 " + state.DotClass }></span>
-		{ state.Label }
+templ FleetVerdictPill(v fleet.HostVerdict) {
+	<span class={ "inline-flex items-center gap-1.5 font-mono text-[11px] whitespace-nowrap " + verdictTextClass(v.Tone) } title={ v.ChangesSummary }>
+		<span class={ "h-1.5 w-1.5 rounded-full shrink-0 " + verdictDotClass(v.Tone, v.State == "updating") }></span>
+		{ v.Label }
 	</span>
+}
+
+templ FleetStageStepper(live *fleet.LiveStageProgress) {
+	{{ slots := live.StepperSlots() }}
+	<div class="flex flex-wrap items-center gap-1" data-fleet-stepper>
+		for _, s := range slots {
+			<span class={ stepperSlotClass(s.State) }>{ s.Label }</span>
+		}
+	</div>
 }
 
 templ FleetDotFreshnessChip(snap *store.ManagedHostSnapshot) {
@@ -434,9 +511,9 @@ templ FleetDotFreshnessChip(snap *store.ManagedHostSnapshot) {
 		} else if snap.DotBehind > 0 && snap.DotAhead > 0 {
 			<span class="rounded border border-amber-500/40 bg-amber-500/12 px-1.5 py-0.5 font-mono text-[11px] leading-none text-amber-200" title={ fmt.Sprintf("%d behind, %d ahead of upstream", snap.DotBehind, snap.DotAhead) }>↓{ strconv.Itoa(snap.DotBehind) } ↑{ strconv.Itoa(snap.DotAhead) }</span>
 		} else if snap.DotBehind > 0 {
-			<span class="rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] leading-none text-amber-200" title={ fmt.Sprintf("%d commit(s) behind upstream (%s)", snap.DotBehind, shortHex(snap.DotUpstreamCommit, 7)) }>↓{ strconv.Itoa(snap.DotBehind) } behind</span>
+			<span class="rounded border border-accent/45 bg-accent/15 px-1.5 py-0.5 font-mono text-[11px] leading-none text-accent" title={ fmt.Sprintf("%d commit(s) behind upstream (%s)", snap.DotBehind, shortHex(snap.DotUpstreamCommit, 7)) }>↓{ strconv.Itoa(snap.DotBehind) }</span>
 		} else if snap.DotAhead > 0 {
-			<span class="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[11px] leading-none text-amber-200" title={ fmt.Sprintf("%d local commit(s) ahead of upstream", snap.DotAhead) }>↑{ strconv.Itoa(snap.DotAhead) } ahead</span>
+			<span class="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[11px] leading-none text-amber-200" title={ fmt.Sprintf("%d local commit(s) ahead of upstream", snap.DotAhead) }>↑{ strconv.Itoa(snap.DotAhead) }</span>
 		} else if snap.DotFetchError != "" {
 			<span class="rounded border border-bad/40 bg-bad/10 px-1.5 py-0.5 font-mono text-[11px] leading-none text-red-300" title={ snap.DotFetchError }>fetch !</span>
 		} else if snap.DotFetchedAt != nil {
@@ -447,25 +524,23 @@ templ FleetDotFreshnessChip(snap *store.ManagedHostSnapshot) {
 	}
 }
 
-templ FleetHostTableRows(hosts []store.ManagedHostWithStatus, selectedID int64, approvedAUR map[string]bool) {
-	if len(hosts) == 0 {
+templ FleetHostTableRows(data FleetPageData) {
+	{{ selID := selectedHostID(data.SelectedHost) }}
+	if len(data.Hosts) == 0 {
 		<tr>
-			<td colspan="7" class="px-4 py-10 text-center text-xs text-mute">
-				No managed hosts registered yet. Use <span class="text-ink font-medium">+ Add host</span> above to monitor and manage <code class="font-mono text-ink">arcus</code>.
+			<td colspan="4" class="px-4 py-10 text-center text-xs text-mute">
+				No managed hosts registered yet. Use <span class="text-ink font-medium">+ Add host</span> above to monitor and update hosts.
 			</td>
 		</tr>
 	}
-	for _, item := range hosts {
-		{{ st := deriveHostState(item.Host, item.Snapshot, item.ActiveJob) }}
+	for _, item := range data.Hosts {
+		{{ v := item.Verdict }}
 		<tr
-			class={ fleetRowClass(item.Host.ID == selectedID) }
+			class={ fleetRowClass(item.Host.ID == selID) }
 			data-fleet-host-row={ strconv.FormatInt(item.Host.ID, 10) }
 			data-fleet-host-name={ item.Host.Name }
 		>
-			<td class="pl-3.5 pr-2 py-2.5 align-middle">
-				<input type="checkbox" name="host_ids" value={ strconv.FormatInt(item.Host.ID, 10) } data-host-name={ item.Host.Name } class="rounded border-line bg-base"/>
-			</td>
-			<td class="px-2.5 py-2.5 align-middle">
+			<td class="pl-3.5 pr-2.5 py-2.5 align-middle">
 				<div class="flex flex-wrap items-center gap-1.5">
 					<a
 						href={ templ.SafeURL(fmt.Sprintf("/fleet?host=%d", item.Host.ID)) }
@@ -480,118 +555,166 @@ templ FleetHostTableRows(hosts []store.ManagedHostWithStatus, selectedID int64, 
 						{ item.Host.Name }
 					</a>
 					if item.Host.DeviceName != "" && item.Host.RackID != nil {
-						<a href={ templ.SafeURL(fmt.Sprintf("/racks/%d", *item.Host.RackID)) } class="inline-block rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[11px] leading-none text-accent hover:border-accent/60 whitespace-nowrap">{ item.Host.RackName } / { item.Host.DeviceName }</a>
+						<a href={ templ.SafeURL(fmt.Sprintf("/racks/%d", *item.Host.RackID)) } data-fleet-row-action class="inline-block rounded border border-line bg-well px-1.5 py-0.5 text-[10px] leading-none text-mute hover:text-ink whitespace-nowrap">{ item.Host.RackName } / { item.Host.DeviceName }</a>
 					}
 				</div>
-				if len(item.Host.TagList()) > 0 {
-					<div class="flex flex-wrap items-center gap-1 mt-1">
-						for _, tag := range item.Host.TagList() {
-							<span class="rounded border border-line bg-well px-1.5 py-0.5 text-[11px] leading-none text-mute">{ tag }</span>
-						}
-					</div>
-				}
-			</td>
-			<td class="px-2.5 py-2.5 align-middle">
-				@FleetHostStatePill(st)
+				<div class="flex flex-wrap items-center gap-1.5 mt-0.5 font-mono text-[10px] text-faint">
+					if item.Snapshot != nil && item.Snapshot.DotTracked && item.Snapshot.DotCommit != "" {
+						<span title={ item.Snapshot.DotCommit }>dot:{ shortHex(item.Snapshot.DotCommit, 7) }</span>
+					}
+					if item.Snapshot != nil && !item.Snapshot.CheckedAt.IsZero() {
+						<span title={ item.Snapshot.CheckedAt.UTC().Format("2006-01-02 15:04:05 UTC") }>· { formatShortAge(item.Snapshot.CheckedAt) }</span>
+					}
+					if !item.Host.AllowRemoteApply && item.Host.Enabled {
+						<span>· plan-only</span>
+					}
+				</div>
 			</td>
 			<td class="px-2.5 py-2.5 align-middle whitespace-nowrap">
-				if item.Snapshot != nil && item.Snapshot.DotTracked {
-					<div class="flex items-center gap-1.5">
-						<span class="font-mono text-xs text-ink tabular" title={ item.Snapshot.DotCommit }>{ shortHex(item.Snapshot.DotCommit, 7) }</span>
-						@FleetDotFreshnessChip(item.Snapshot)
-					</div>
+				@FleetVerdictPill(v)
+			</td>
+			<td class="px-2.5 py-2.5 align-middle">
+				if item.ActiveJob != nil && item.ActiveJob.Kind == "tend_run" {
+					@FleetStageStepper(v.LiveStage)
 				} else {
-					<span class="font-mono text-xs text-faint">—</span>
+					<div class="text-[11px] text-mute leading-snug break-words">{ v.ChangesSummary }</div>
 				}
 			</td>
-			<td class="px-2.5 py-2.5 align-middle font-mono text-[11px] tabular whitespace-nowrap">
-				if item.Snapshot != nil && item.Snapshot.Reachable {
-					if item.Snapshot.PendingSteps == 0 && item.Snapshot.DoctorIssues == 0 && item.Snapshot.TendPackagesCount == 0 && item.Snapshot.TendAURCount == 0 && !item.Snapshot.TendRebootRequired && item.Snapshot.TendServicesPending == 0 && !item.Snapshot.TendT3RestartPending {
-						<span class="text-faint">—</span>
-					} else {
-						if item.Snapshot.TendPackagesCount > 0 {
-							<div class="text-amber-200">
-								{ strconv.Itoa(item.Snapshot.TendPackagesCount) } { pkgNoun(item.Snapshot.TendPackagesCount) }
-								if item.Snapshot.TendPackagesMajor > 0 {
-									<span class="text-red-300 ml-0.5">*</span>
-								}
-							</div>
+			<td class="pl-2.5 pr-3.5 py-2.5 align-middle text-right whitespace-nowrap" data-fleet-row-action>
+				if !item.Host.Enabled || item.Host.RackMode == "blueprint" {
+					<span class="font-mono text-[11px] text-faint">—</span>
+				} else if item.ActiveJob != nil {
+					<span class="font-mono text-[11px] text-accent">Running…</span>
+				} else if v.UpdateEligible && data.FleetConfigured && data.TransportAllowed {
+					<form
+						method="POST"
+						action="/fleet/update"
+						hx-post="/fleet/update"
+						hx-swap="none"
+						class="inline"
+						data-confirm={ fmt.Sprintf("Run Update on %s?\n\n%s", item.Host.Name, v.PlanSummaryText) }
+						data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
+					>
+						<input type="hidden" name="host_ids" value={ strconv.FormatInt(item.Host.ID, 10) }/>
+						<input type="hidden" name="mode" value="full"/>
+						if v.PinnedDotRev != "" {
+							<input type="hidden" name="dot_rev" value={ v.PinnedDotRev }/>
 						}
-						{{ aurTotal, aurReview, aurFlagged, aurAuto, aurApprovedDot := hostTableAURCounts(item, approvedAUR) }}
-						if aurTotal > 0 {
-							if aurFlagged > 0 {
-								<div class="text-red-300" title="Flagged AUR updates need review">{ strconv.Itoa(aurTotal) } AUR !</div>
-							} else if aurReview > 0 {
-								<div class="text-amber-300" title="AUR updates need manual review">{ strconv.Itoa(aurTotal) } AUR</div>
-							} else if aurAuto > 0 || aurApprovedDot > 0 {
-								<div class="text-good/90" title="Approved in dot or clean bumps that auto-approve on Full Update">{ strconv.Itoa(aurTotal) } AUR ready</div>
-							}
-						}
-						if item.Snapshot.PendingSteps > 0 {
-							<div class="text-amber-300">{ strconv.Itoa(item.Snapshot.PendingSteps) } { stepNoun(item.Snapshot.PendingSteps) }</div>
-						}
-						if item.Snapshot.DoctorIssues > 0 {
-							<div class="text-amber-300">{ strconv.Itoa(item.Snapshot.DoctorIssues) } doctor</div>
-						}
-						if item.Snapshot.TendRebootRequired {
-							<div class="text-amber-200">reboot</div>
-						}
-						if item.Snapshot.TendServicesPending > 0 {
-							<div class="text-accent">{ strconv.Itoa(item.Snapshot.TendServicesPending) } { svcRestartNoun(item.Snapshot.TendServicesPending) }</div>
-						} else if item.Snapshot.TendT3RestartPending {
-							<div class="text-accent">1 svc restart</div>
-						}
-					}
+						<button type="submit" class="rounded bg-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-accent-hover cursor-pointer">Update</button>
+					</form>
+				} else if v.OSOnlyEligible && data.FleetConfigured && data.TransportAllowed {
+					<form
+						method="POST"
+						action="/fleet/update"
+						hx-post="/fleet/update"
+						hx-swap="none"
+						class="inline"
+						data-confirm={ fmt.Sprintf("Run OS packages only on %s (%d pkg)? Skips dotfiles, arcus, and AUR.", item.Host.Name, v.PackagesCount) }
+						data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
+					>
+						<input type="hidden" name="host_ids" value={ strconv.FormatInt(item.Host.ID, 10) }/>
+						<input type="hidden" name="mode" value="os_only"/>
+						<button type="submit" class="rounded border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25 cursor-pointer">OS only</button>
+					</form>
+				} else if len(v.ServicesPending) > 0 && item.Host.AllowRemoteApply && !item.Host.NeedsReconcile && data.FleetConfigured && data.TransportAllowed {
+					{{ svc := v.ServicesPending[0] }}
+					<form
+						method="POST"
+						action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/tend/restart", item.Host.ID)) }
+						hx-post={ fmt.Sprintf("/fleet/hosts/%d/tend/restart", item.Host.ID) }
+						hx-swap="none"
+						class="inline"
+						data-confirm={ tendRestartConfirmText(item.Host.Name, svc) }
+						data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
+					>
+						<input type="hidden" name="service" value={ svc.Name }/>
+						<button type="submit" class="rounded border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25 cursor-pointer">Restart { svc.Name }</button>
+					</form>
+				} else if (v.State == "reconcile" || v.State == "offline" || v.State == "unchecked") && data.FleetConfigured {
+					<form
+						method="POST"
+						action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/check", item.Host.ID)) }
+						hx-post={ fmt.Sprintf("/fleet/hosts/%d/check", item.Host.ID) }
+						hx-swap="none"
+						class="inline"
+					>
+						<button type="submit" class="rounded border border-line-strong bg-raised px-2.5 py-1 text-[11px] text-ink hover:border-accent cursor-pointer">Refresh</button>
+					</form>
+				} else if v.State == "clean" {
+					<span class="font-mono text-xs text-good" title="Up to date">✓</span>
 				} else {
-					<span class="text-faint">—</span>
-				}
-			</td>
-			<td class="px-2.5 py-2.5 align-middle font-mono text-[11px] text-mute tabular whitespace-nowrap">
-				if item.Snapshot != nil && !item.Snapshot.CheckedAt.IsZero() {
-					<span title={ item.Snapshot.CheckedAt.UTC().Format("2006-01-02 15:04:05 UTC") }>{ formatShortAge(item.Snapshot.CheckedAt) }</span>
-				} else {
-					<span class="text-faint">—</span>
-				}
-			</td>
-			<td class="pl-2.5 pr-3.5 py-2.5 align-middle text-right font-mono text-[11px] whitespace-nowrap">
-				if !item.Host.Enabled {
-					<span class="rounded border border-line bg-well px-1.5 py-0.5 text-faint">Disabled</span>
-				} else if item.Host.AllowRemoteApply {
-					<span class="rounded border border-line-strong bg-well px-1.5 py-0.5 text-ink">Remote</span>
-					if item.Snapshot != nil && item.Snapshot.SudoProbed && !item.Snapshot.SudoReady {
-						<div class="text-[11px] text-red-300 mt-0.5" title="Non-interactive sudo check failed">sudo !</div>
-					}
-				} else {
-					<span class="rounded border border-line bg-well px-1.5 py-0.5 text-mute">Plan-only</span>
+					<a
+						href={ templ.SafeURL(fmt.Sprintf("/fleet?host=%d", item.Host.ID)) }
+						hx-get={ fmt.Sprintf("/fleet/hosts/%d/inspector", item.Host.ID) }
+						hx-target="#fleet-host-inspector"
+						hx-swap="innerHTML"
+						hx-push-url={ fmt.Sprintf("/fleet?host=%d", item.Host.ID) }
+						class="rounded border border-line bg-well px-2.5 py-1 text-[11px] text-mute hover:text-ink"
+					>Inspect</a>
 				}
 			</td>
 		</tr>
 	}
 }
 
+// FleetRackSummaryCard replaces the duplicated ?embed=rack inspector inside Rack Studio.
+templ FleetRackSummaryCard(data FleetRackSummaryData) {
+	<div class="rounded-md border border-line bg-well/50 p-3.5 space-y-3 text-xs">
+		<div class="flex items-center justify-between gap-2">
+			<div class="min-w-0">
+				<div class="font-semibold text-ink truncate">{ data.Host.Name }</div>
+				<div class="font-mono text-[11px] text-mute truncate">{ data.Host.SSHUser }&#64;{ data.Host.Address }:{ strconv.Itoa(data.Host.SSHPort) }</div>
+			</div>
+			@FleetVerdictPill(data.Verdict)
+		</div>
+		<div class="text-[11px] text-mute leading-relaxed">
+			{ data.Verdict.ChangesSummary }
+		</div>
+		<div class="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-faint">
+			if data.Snapshot != nil && data.Snapshot.DotTracked && data.Snapshot.DotCommit != "" {
+				<span>dot:{ shortHex(data.Snapshot.DotCommit, 7) }</span>
+			}
+			if data.Snapshot != nil && data.Snapshot.TendVersion != "" {
+				<span>· tend v{ data.Snapshot.TendVersion }</span>
+			}
+			if data.Snapshot != nil && !data.Snapshot.CheckedAt.IsZero() {
+				<span>· checked { formatRelativeAge(data.Snapshot.CheckedAt) }</span>
+			}
+		</div>
+		<div class="pt-1 border-t border-line flex items-center justify-between gap-2">
+			<span class="font-mono text-[10px] text-faint">
+				if data.Host.AllowRemoteApply {
+					Remote updates enabled
+				} else {
+					Plan-only
+				}
+			</span>
+			<a
+				href={ templ.SafeURL(fmt.Sprintf("/fleet?host=%d", data.Host.ID)) }
+				class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
+			>Open in Fleet →</a>
+		</div>
+	</div>
+}
+
 templ FleetHostInspector(data FleetHostViewData) {
-	{{ subTab := normalizeFleetSubTab(data.ActiveSubTab, data.EmbedInRack) }}
-	{{ hostState := deriveHostState(data.Host, data.Snapshot, data.ActiveJob) }}
+	{{ subTab := normalizeFleetSubTab(data.ActiveSubTab) }}
+	{{ v := data.Verdict }}
 	{{ mergeSHA := upstreamCommitForMerge(data) }}
 	{{ needsRefreshFirst := data.Host.NeedsReconcile || data.Snapshot == nil || !data.Snapshot.Reachable }}
 	{{ hasActivePreview := data.LatestPreview != nil && data.LatestPreviewPlan != nil }}
-	{{ dotNeedsMerge := data.Host.AllowRemoteApply && data.TransportAllowed && data.FleetConfigured && data.Snapshot != nil && data.Snapshot.DotTracked && data.Snapshot.DotBehind > 0 && data.Snapshot.DotAhead == 0 && !data.Snapshot.DotDirty && mergeSHA != "" }}
-	{{ previewIsPrimary := !hasActivePreview && !dotNeedsMerge && data.Snapshot != nil && !data.Snapshot.DotDirty && data.Snapshot.PendingSteps > 0 }}
 	<div
 		class="space-y-4"
 		data-fleet-tabs-root
 		data-active-tab={ subTab }
 		data-fleet-inspector-host-id={ strconv.FormatInt(data.Host.ID, 10) }
-		if data.EmbedInRack {
-			data-arcus-rack-host-id={ strconv.FormatInt(data.Host.ID, 10) }
-		}
 	>
 		<!-- Inspector Header -->
 		<div class="space-y-2.5">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<div class="flex flex-wrap items-center gap-2 min-w-0">
 					<h2 class="text-[16px] font-semibold tracking-tight text-ink truncate">{ data.Host.Name }</h2>
-					@FleetHostStatePill(hostState)
+					@FleetVerdictPill(v)
 					if !data.Host.Enabled {
 						<span class="rounded border border-line bg-well px-1.5 py-0.5 font-mono text-[11px] text-faint">Disabled</span>
 					} else if data.Host.AllowRemoteApply {
@@ -600,9 +723,6 @@ templ FleetHostInspector(data FleetHostViewData) {
 						<span class="rounded border border-line bg-well px-1.5 py-0.5 font-mono text-[11px] text-mute">Plan-only</span>
 					}
 				</div>
-				if data.EmbedInRack {
-					<a href={ templ.SafeURL(fmt.Sprintf("/fleet?host=%d", data.Host.ID)) } class="rounded border border-line bg-well px-2 py-1 text-[11px] text-mute hover:text-ink shrink-0">Open in Fleet</a>
-				}
 			</div>
 			<div class="font-mono text-[11px] text-mute flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
 				<span>{ data.Host.SSHUser }&#64;{ data.Host.Address }:{ strconv.Itoa(data.Host.SSHPort) }</span>
@@ -623,12 +743,9 @@ templ FleetHostInspector(data FleetHostViewData) {
 					}
 				}
 			</div>
-			<!-- Action Row: Unified Refresh + Single Contextual Primary CTA -->
+			<!-- Action Row: Refresh + Preview Apply -->
 			<div class="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
-				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/check", data.Host.ID)) } class="inline">
-					if data.EmbedInRack {
-						<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-					}
+				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/check", data.Host.ID)) } hx-post={ fmt.Sprintf("/fleet/hosts/%d/check", data.Host.ID) } hx-swap="none" class="inline">
 					<button
 						type="submit"
 						class={ refreshButtonClass(needsRefreshFirst) }
@@ -636,14 +753,11 @@ templ FleetHostInspector(data FleetHostViewData) {
 					>Refresh</button>
 				</form>
 				if !needsRefreshFirst {
-					<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/preview", data.Host.ID)) } class="inline">
+					<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/preview", data.Host.ID)) } hx-post={ fmt.Sprintf("/fleet/hosts/%d/preview", data.Host.ID) } hx-swap="none" class="inline">
 						<input type="hidden" name="action" value="apply"/>
-						if data.EmbedInRack {
-							<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-						}
 						<button
 							type="submit"
-							class={ previewButtonClass(previewIsPrimary) }
+							class="rounded border border-line-strong bg-raised px-2.5 py-1.5 text-xs text-ink hover:border-accent cursor-pointer disabled:opacity-50"
 							disabled?={ !data.FleetConfigured || !data.Host.Enabled }
 						>
 							if hasActivePreview {
@@ -663,11 +777,8 @@ templ FleetHostInspector(data FleetHostViewData) {
 		if data.Host.NeedsReconcile {
 			<div class="rounded-md border border-bad/50 bg-bad/15 p-3 text-xs text-red-200 space-y-2">
 				<div class="font-semibold">Reconciliation required (previous mutation outcome unknown)</div>
-				<p class="text-[11px] text-red-100/90">Run a fresh <strong>Refresh</strong> and confirm the host is reachable, unlocked, and error-free before clearing reconciliation to re-enable mutations.</p>
-				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/reconcile", data.Host.ID)) }>
-					if data.EmbedInRack {
-						<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-					}
+				<p class="text-[11px] text-red-100/90">Backplane retries verification automatically; you can also click <strong>Refresh</strong> and clear reconciliation once the host is reachable and unlocked.</p>
+				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/reconcile", data.Host.ID)) } hx-post={ fmt.Sprintf("/fleet/hosts/%d/reconcile", data.Host.ID) } hx-swap="none">
 					<button type="submit" class="rounded border border-red-400/50 bg-bad/25 px-3 py-1 text-xs font-medium text-red-100 hover:bg-bad/40 cursor-pointer">Clear reconcile flag</button>
 				</form>
 			</div>
@@ -677,7 +788,7 @@ templ FleetHostInspector(data FleetHostViewData) {
 				{ data.Snapshot.LastError }
 			</div>
 		}
-		<!-- Compact 1-word Sub-tab Bar (fits both /fleet and Rack Studio 368px inspector cleanly) -->
+		<!-- Sub-tab Bar -->
 		<div class="bp-tab-bar overflow-x-auto" role="tablist">
 			<button type="button" role="tab" aria-selected={ strconv.FormatBool(subTab == "overview") } data-fleet-tab="overview" class="bp-tab">Overview</button>
 			<button type="button" role="tab" aria-selected={ strconv.FormatBool(subTab == "modules") } data-fleet-tab="modules" class="bp-tab">Modules</button>
@@ -689,17 +800,24 @@ templ FleetHostInspector(data FleetHostViewData) {
 			</button>
 			<button type="button" role="tab" aria-selected={ strconv.FormatBool(subTab == "history") } data-fleet-tab="history" class="bp-tab">History</button>
 			<button type="button" role="tab" aria-selected={ strconv.FormatBool(subTab == "jobs") } data-fleet-tab="jobs" class="bp-tab">Jobs</button>
-			if !data.EmbedInRack {
-				<button type="button" role="tab" aria-selected={ strconv.FormatBool(subTab == "settings") } data-fleet-tab="settings" class="bp-tab">Settings</button>
-			}
+			<button type="button" role="tab" aria-selected={ strconv.FormatBool(subTab == "settings") } data-fleet-tab="settings" class="bp-tab">Settings</button>
 		</div>
-		<!-- SUB-TAB: OVERVIEW (Guided checklist -> UPDATES -> DOTFILES -> PLAN) -->
+		<!-- SUB-TAB: OVERVIEW -->
 		<div data-fleet-panel="overview" hidden?={ subTab != "overview" } class="space-y-4 text-xs">
-			<!-- Guided "To get clean" checklist -->
+			if data.ActiveJob != nil && data.ActiveJob.Kind == "tend_run" {
+				<div class="rounded border border-accent/40 bg-accent/10 p-3 space-y-2">
+					<div class="flex items-center justify-between gap-2 text-[11px]">
+						<span class="font-medium text-ink">Update in progress</span>
+						<span class="font-mono text-accent">#{ strconv.FormatInt(data.ActiveJob.ID, 10) }</span>
+					</div>
+					@FleetStageStepper(v.LiveStage)
+				</div>
+			}
+			<!-- Guided Status Checklist -->
 			@FleetHostCleanChecklist(data)
-			<!-- 0. SYSTEM UPDATES (tend) -->
+			<!-- 1. SYSTEM UPDATES (tend) -->
 			@FleetHostTendSection(data)
-			<!-- 1. DOTFILES -->
+			<!-- 2. DOTFILES -->
 			<section class="space-y-2.5">
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<span class="fleet-section-label">Dotfiles</span>
@@ -722,23 +840,43 @@ templ FleetHostInspector(data FleetHostViewData) {
 					</div>
 				}
 				if data.Snapshot != nil && data.Snapshot.DotTracked {
+					if v.DotDirty {
+						<div class="rounded border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-1.5 text-[11px]">
+							<div class="font-medium text-amber-200">Uncommitted changes in <code class="font-mono">dot</code> — skipped by Update Fleet</div>
+							if len(v.DotDirtyFiles) > 0 {
+								<ul class="font-mono text-[10px] text-amber-100/90 space-y-0.5 max-h-28 overflow-auto">
+									for _, f := range v.DotDirtyFiles {
+										<li>{ f }</li>
+									}
+								</ul>
+							}
+							if data.DirtyDotSSHCommand != "" {
+								<code class="block rounded border border-line bg-base px-2 py-1 font-mono text-[10px] text-ink select-all break-all">{ data.DirtyDotSSHCommand }</code>
+							}
+						</div>
+					} else if v.DotDiverged {
+						<div class="rounded border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-1.5 text-[11px] text-amber-200">
+							<div>Branch diverged ({ strconv.Itoa(data.Snapshot.DotAhead) } ahead, { strconv.Itoa(data.Snapshot.DotBehind) } behind) — reconcile over SSH.</div>
+							if data.DirtyDotSSHCommand != "" {
+								<code class="block rounded border border-line bg-base px-2 py-1 font-mono text-[10px] text-ink select-all break-all">{ data.DirtyDotSSHCommand }</code>
+							}
+						</div>
+					}
 					if data.Snapshot.DotBehind > 0 {
 						<div class="space-y-2">
 							<div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
 								<span class="font-mono text-ink">
 									{ shortHex(data.Snapshot.DotCommit, 7) }
 									<span class="text-mute mx-1">→</span>
-									<span class="text-amber-200">{ shortHex(mergeSHA, 7) }</span>
+									<span class="text-accent">{ shortHex(mergeSHA, 7) }</span>
 								</span>
-								<span class="text-mute">
-									if data.Snapshot.DotFetchedAt != nil {
-										fetched { formatRelativeAge(*data.Snapshot.DotFetchedAt) }
-									}
-								</span>
+								if data.Snapshot.DotFetchedAt != nil {
+									<span class="text-mute">fetched { formatRelativeAge(*data.Snapshot.DotFetchedAt) }</span>
+								}
 							</div>
-							if data.LatestFetchResult != nil && len(data.LatestFetchResult.IncomingLog) > 0 {
+							if len(data.DotIncomingLog) > 0 {
 								<div class="rounded border border-line bg-well/60 divide-y divide-line/60 max-h-36 overflow-auto">
-									for _, line := range data.LatestFetchResult.IncomingLog {
+									for _, line := range data.DotIncomingLog {
 										{{ sha, subject := splitCommitLine(line) }}
 										<div class="px-2.5 py-1.5 flex items-baseline gap-2 min-w-0">
 											if sha != "" {
@@ -749,89 +887,42 @@ templ FleetHostInspector(data FleetHostViewData) {
 									}
 								</div>
 							}
-							if data.Snapshot.DotDirty {
-								<div class="text-[11px] text-amber-200">
-									Working tree has uncommitted changes — commit or clean <code class="font-mono">dot</code> on this host before merging.
-								</div>
-							} else if data.Snapshot.DotAhead > 0 {
-								<div class="text-[11px] text-amber-200">
-									Branch has diverged ({ strconv.Itoa(data.Snapshot.DotAhead) } local ahead, { strconv.Itoa(data.Snapshot.DotBehind) } behind) — reconcile git history over SSH before fast-forward merging.
-								</div>
-							} else if data.Host.AllowRemoteApply {
-								if data.TransportAllowed && data.FleetConfigured {
-									if mergeSHA != "" {
-										<div class="flex flex-wrap items-center gap-2 pt-0.5">
-											<form
-												method="POST"
-												action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/merge-plan", data.Host.ID)) }
-												class="inline"
-												data-confirm={ fmt.Sprintf("Fast-forward merge dot to %s on %s and run arcus apply -n -json? Merging dot updates live symlinked home dotfiles immediately.", shortHex(mergeSHA, 10), data.Host.Name) }
-												data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
-											>
-												if data.EmbedInRack {
-													<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-												}
-												<input type="hidden" name="pinned_sha" value={ mergeSHA }/>
-												<button type="submit" class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
-													Merge to { shortHex(mergeSHA, 7) } &amp; Plan
-												</button>
-											</form>
-										</div>
-									}
-									<details class="pt-0.5">
-										<summary class="text-[11px] text-mute hover:text-ink cursor-pointer select-none">Pin a different commit…</summary>
-										<form
-											method="POST"
-											action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/merge-plan", data.Host.ID)) }
-											class="flex flex-wrap items-center gap-2 mt-2"
-											data-confirm="Fast-forward merge dot to the pinned commit SHA and run arcus apply -n -json? Merging dot updates live symlinked home dotfiles immediately."
-											data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
-										>
-											if data.EmbedInRack {
-												<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-											}
-											<input
-												type="text"
-												name="pinned_sha"
-												required
-												value={ mergeSHA }
-												placeholder="40-hex commit SHA"
-												class="flex-1 min-w-[180px] rounded border border-line bg-well px-2.5 py-1 font-mono text-[11px] text-ink focus:border-accent focus:outline-none"
-											/>
-											<button type="submit" class="rounded border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-xs text-amber-100 hover:bg-amber-500/25 cursor-pointer">Merge &amp; Plan</button>
-										</form>
-									</details>
-								} else {
-									<div class="text-[11px] text-mute">Requires HTTPS Secure cookies and configured SSH to run Merge &amp; Plan.</div>
-								}
-							} else {
-								<div class="text-[11px] text-mute">Plan-only host: pull <code class="font-mono text-ink">dot</code> locally over SSH to update symlinked dotfiles.</div>
+							<!-- Legacy Merge & Plan button ONLY on non-tend hosts -->
+							if !v.HasTend && !v.DotDirty && !v.DotDiverged && data.Host.AllowRemoteApply && data.TransportAllowed && data.FleetConfigured && mergeSHA != "" {
+								<form
+									method="POST"
+									action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/merge-plan", data.Host.ID)) }
+									class="inline"
+									data-confirm={ fmt.Sprintf("Fast-forward merge dot to %s on %s and run arcus apply -n -json?", shortHex(mergeSHA, 10), data.Host.Name) }
+									data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
+								>
+									<input type="hidden" name="pinned_sha" value={ mergeSHA }/>
+									<button type="submit" class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
+										Merge to { shortHex(mergeSHA, 7) } &amp; Plan
+									</button>
+								</form>
 							}
 						</div>
-					} else if data.Snapshot.DotDirty {
-						<div class="text-[11px] text-amber-200">
-							Uncommitted local changes in <code class="font-mono">dot</code>. Remote merge and apply are paused until the working tree is clean.
-						</div>
-					} else if data.Snapshot.DotAhead > 0 {
+					} else if !v.DotDirty && data.Snapshot.DotAhead > 0 {
 						<div class="text-[11px] text-amber-200">
 							{ strconv.Itoa(data.Snapshot.DotAhead) } local commit(s) ahead of <code class="font-mono">origin/{ dotBranchName(data) }</code>.
 						</div>
-					} else if data.Snapshot.DotFetchedAt != nil {
+					} else if !v.DotDirty && data.Snapshot.DotFetchedAt != nil {
 						<div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
 							<span class="text-good">Up to date with <code class="font-mono">origin/{ dotBranchName(data) }</code></span>
 							<span class="font-mono text-mute">fetched { formatRelativeAge(*data.Snapshot.DotFetchedAt) }</span>
 						</div>
-					} else {
+					} else if !v.DotDirty {
 						<div class="text-[11px] text-mute">
-							Upstream has not been fetched yet — click <strong class="text-ink font-medium">Refresh</strong> to check for incoming commits.
+							Click <strong class="text-ink font-medium">Refresh</strong> to check upstream <code class="font-mono">dot</code>.
 						</div>
 					}
 				}
 			</section>
-			<!-- 2. PLAN / REVIEWED PREVIEW -->
+			<!-- 3. PLAN / REVIEWED PREVIEW -->
 			<section class="border-t border-line pt-4 space-y-2.5">
 				<div class="flex flex-wrap items-center justify-between gap-2">
-					<span class="fleet-section-label">Plan</span>
+					<span class="fleet-section-label">Plan (arcus)</span>
 					if data.LatestPreview != nil && data.LatestPreviewPlan != nil {
 						<span class="font-mono text-[11px] text-mute" title={ data.LatestPreviewPlan.PlanHash }>
 							#{ strconv.FormatInt(data.LatestPreview.ID, 10) } · { shortHex(data.LatestPreviewPlan.PlanHash, 12) }
@@ -909,7 +1000,7 @@ templ FleetHostInspector(data FleetHostViewData) {
 						}
 						if data.LatestPreviewPlan.RequiresInteractive {
 							<div class="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-100 space-y-1">
-								<div class="font-medium">Interactive terminal required (AUR / own-build steps):</div>
+								<div class="font-medium">Interactive terminal required:</div>
 								<ul class="list-disc pl-4">
 									for _, reason := range data.LatestPreviewPlan.InteractiveReasons {
 										<li>{ reason }</li>
@@ -917,13 +1008,9 @@ templ FleetHostInspector(data FleetHostViewData) {
 								</ul>
 							</div>
 						}
-						<!-- Apply button OR copyable ssh -t fallback -->
 						<div class="border-t border-line pt-3 space-y-2">
 							if canRemoteApplyPreview(data) {
 								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/jobs/%d/apply", data.LatestPreview.ID)) } data-confirm={ applyConfirmText(data) } data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }>
-									if data.EmbedInRack {
-										<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-									}
 									<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
 										Apply Reviewed Plan
 									</button>
@@ -940,24 +1027,37 @@ templ FleetHostInspector(data FleetHostViewData) {
 						</div>
 					</div>
 				} else if data.Snapshot != nil && data.Snapshot.Reachable {
-					if data.Snapshot.PendingSteps > 0 {
-						<p class="text-[11px] text-amber-200">
-							{ strconv.Itoa(data.Snapshot.PendingSteps) } pending { stepNoun(data.Snapshot.PendingSteps) } on last check. Click <strong class="text-ink font-medium">Preview Apply</strong> to inspect steps and file diffs.
-						</p>
-					} else if data.Snapshot.DotTracked && data.Snapshot.DotBehind > 0 {
+					if v.ArcusHasReview {
+						<div class="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-100 space-y-1">
+							<div class="font-medium">{ strconv.Itoa(v.ArcusSteps) } { stepNoun(v.ArcusSteps) } require review:</div>
+							if len(v.ArcusReviewReasons) > 0 {
+								<ul class="list-disc pl-4 font-mono text-[10px]">
+									for _, r := range v.ArcusReviewReasons {
+										<li>{ r }</li>
+									}
+								</ul>
+							}
+							<div class="text-amber-200/90">Click <strong class="text-ink">Preview Apply</strong> above to review diffs and apply.</div>
+						</div>
+					} else if data.Snapshot.PendingSteps > 0 {
 						<p class="text-[11px] text-mute">
-							No pending steps at checked-out commit <code class="font-mono text-ink">{ shortHex(data.Snapshot.DotCommit, 7) }</code>. Merge incoming <code class="font-mono text-ink">dot</code> commits above to plan updates.
+							{ strconv.Itoa(data.Snapshot.PendingSteps) } routine { stepNoun(data.Snapshot.PendingSteps) } pending.
+							if v.HasTend && v.TendSafeArcusCapable {
+								Will apply automatically on <strong class="text-ink font-medium">Update</strong>.
+							} else {
+								Click <strong class="text-ink font-medium">Preview Apply</strong> to inspect and apply.
+							}
 						</p>
 					} else {
 						<p class="text-[11px] text-mute">
-							No pending steps. Click <strong class="text-ink font-medium">Preview Apply</strong> (or preview a module, profile, or rollback) to generate a reviewed plan.
+							No pending <code class="font-mono text-ink">arcus</code> steps.
 						</p>
 					}
 				} else {
-					<p class="text-[11px] text-mute">Click <strong class="text-ink font-medium">Refresh</strong> above to inspect this host's current status and <code class="font-mono text-ink">dot</code> version.</p>
+					<p class="text-[11px] text-mute">Click <strong class="text-ink font-medium">Refresh</strong> above to inspect this host.</p>
 				}
 			</section>
-			<!-- 3. DOCTOR SUMMARY (shown inline on Overview when findings exist) -->
+			<!-- 4. DOCTOR SUMMARY -->
 			if data.Snapshot != nil && data.Snapshot.DoctorIssues > 0 {
 				<section class="border-t border-line pt-4 space-y-2">
 					<span class="fleet-section-label">Doctor</span>
@@ -996,18 +1096,12 @@ templ FleetHostInspector(data FleetHostViewData) {
 										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/preview", data.Host.ID)) } class="inline">
 											<input type="hidden" name="action" value="off"/>
 											<input type="hidden" name="target" value={ p.Name }/>
-											if data.EmbedInRack {
-												<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-											}
 											<button type="submit" class="rounded border border-line bg-raised px-2 py-0.5 text-[11px] text-mute hover:text-ink cursor-pointer">Preview Off</button>
 										</form>
 									} else {
 										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/preview", data.Host.ID)) } class="inline">
 											<input type="hidden" name="action" value="on"/>
 											<input type="hidden" name="target" value={ p.Name }/>
-											if data.EmbedInRack {
-												<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-											}
 											<button type="submit" class="rounded border border-line bg-raised px-2 py-0.5 text-[11px] text-ink hover:border-accent cursor-pointer">Preview On</button>
 										</form>
 									}
@@ -1044,18 +1138,12 @@ templ FleetHostInspector(data FleetHostViewData) {
 												<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/preview", data.Host.ID)) } class="inline">
 													<input type="hidden" name="action" value="off"/>
 													<input type="hidden" name="target" value={ m.Name }/>
-													if data.EmbedInRack {
-														<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-													}
 													<button type="submit" class="rounded border border-line bg-raised px-2 py-0.5 text-[11px] text-mute hover:text-ink cursor-pointer">Off</button>
 												</form>
 											} else {
 												<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/preview", data.Host.ID)) } class="inline">
 													<input type="hidden" name="action" value="on"/>
 													<input type="hidden" name="target" value={ m.Name }/>
-													if data.EmbedInRack {
-														<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-													}
 													<button type="submit" class="rounded border border-line bg-raised px-2 py-0.5 text-[11px] text-ink hover:border-accent cursor-pointer">On</button>
 												</form>
 											}
@@ -1116,9 +1204,6 @@ templ FleetHostInspector(data FleetHostViewData) {
 							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/preview", data.Host.ID)) } class="shrink-0">
 								<input type="hidden" name="action" value="rollback"/>
 								<input type="hidden" name="target" value={ h.Hash }/>
-								if data.EmbedInRack {
-									<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-								}
 								<button type="submit" class="rounded border border-line bg-raised px-2 py-1 text-[11px] text-ink hover:border-accent cursor-pointer">Preview Rollback</button>
 							</form>
 						</div>
@@ -1132,11 +1217,15 @@ templ FleetHostInspector(data FleetHostViewData) {
 				<div class="text-mute">No jobs recorded for this host yet.</div>
 			} else {
 				for _, j := range data.RecentJobs {
+					{{ residuals := jobResiduals(j) }}
 					<details class="rounded border border-line bg-well/50 p-2.5">
 						<summary class="cursor-pointer flex flex-wrap items-center justify-between gap-2">
-							<span class="flex items-center gap-2">
+							<span class="flex flex-wrap items-center gap-2">
 								<span class={ fleetJobStatusClass(j.Status) }>{ j.Status }</span>
 								<span class="font-mono text-ink">#{ strconv.FormatInt(j.ID, 10) } { activeJobDisplayKind(j) }</span>
+								if len(residuals) > 0 {
+									<span class="rounded border border-amber-500/40 bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">{ strconv.Itoa(len(residuals)) } follow-up</span>
+								}
 								if j.TargetRef != "" && j.TargetRef != "refresh" && j.TargetRef != "probe-sudo" && j.TargetRef != "probe-sudo+refresh" {
 									<span class="font-mono text-[11px] text-mute truncate max-w-[140px]">{ j.TargetRef }</span>
 								}
@@ -1147,8 +1236,25 @@ templ FleetHostInspector(data FleetHostViewData) {
 							if j.ErrorText != "" {
 								<div class="text-red-300 break-words">error: { j.ErrorText }</div>
 							}
+							if len(residuals) > 0 {
+								<div class="rounded border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-amber-200 space-y-0.5">
+									<div class="font-semibold">Follow-up items:</div>
+									for _, r := range residuals {
+										<div>• { r }</div>
+									}
+								</div>
+							}
 							if j.ResultPlanHash != "" {
 								<div class="text-mute">plan_hash: { j.ResultPlanHash }</div>
+							}
+							if j.AURPushedSHA != "" {
+								<div class="text-good">aur_pushed_sha: { shortHex(j.AURPushedSHA, 12) }</div>
+							}
+							if j.PlanJSON != "" && j.Kind == "tend_run" {
+								<div>
+									<div class="text-mute mb-0.5">report</div>
+									<pre class="max-h-48 overflow-auto rounded bg-base p-2 text-ink whitespace-pre-wrap">{ j.PlanJSON }</pre>
+								</div>
 							}
 							if j.StdoutLog != "" {
 								<div>
@@ -1167,154 +1273,116 @@ templ FleetHostInspector(data FleetHostViewData) {
 				}
 			}
 		</div>
-		<!-- SUB-TAB: SETTINGS (Fleet page only) -->
-		if !data.EmbedInRack {
-			<div data-fleet-panel="settings" hidden?={ subTab != "settings" } class="space-y-4 text-xs">
-				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/update", data.Host.ID)) } class="space-y-3">
-					<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-						<div>
-							<label class="block text-mute mb-1">Host name</label>
-							<input type="text" name="name" value={ data.Host.Name } required class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none"/>
-						</div>
-						<div>
-							<label class="block text-mute mb-1">Address</label>
-							<input type="text" name="address" value={ data.Host.Address } required class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink focus:border-accent focus:outline-none"/>
-						</div>
-						<div>
-							<label class="block text-mute mb-1">SSH user</label>
-							<input type="text" name="ssh_user" value={ data.Host.SSHUser } required class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink focus:border-accent focus:outline-none"/>
-						</div>
-						<div>
-							<label class="block text-mute mb-1">SSH port</label>
-							<input type="number" name="ssh_port" value={ strconv.Itoa(data.Host.SSHPort) } min="1" max="65535" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink focus:border-accent focus:outline-none"/>
-						</div>
-						<div>
-							<label class="block text-mute mb-1">Tags</label>
-							<input type="text" name="tags" value={ data.Host.Tags } class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none"/>
-						</div>
-						<div>
-							<label class="block text-mute mb-1">Linked rack device</label>
-							<select name="device_id" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none">
-								<option value="">None (unlinked)</option>
-								for _, dev := range data.LinkableDevices {
-									<option value={ strconv.FormatInt(dev.DeviceID, 10) } selected?={ data.Host.DeviceID != nil && *data.Host.DeviceID == dev.DeviceID }>{ dev.RackName } — { dev.DeviceName }</option>
-								}
-							</select>
-						</div>
+		<!-- SUB-TAB: SETTINGS -->
+		<div data-fleet-panel="settings" hidden?={ subTab != "settings" } class="space-y-4 text-xs">
+			<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/update", data.Host.ID)) } class="space-y-3">
+				<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+					<div>
+						<label class="block text-mute mb-1">Host name</label>
+						<input type="text" name="name" value={ data.Host.Name } required class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none"/>
 					</div>
 					<div>
-						<label class="block text-mute mb-1">Notes</label>
-						<input type="text" name="notes" value={ data.Host.Notes } class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none"/>
+						<label class="block text-mute mb-1">Address</label>
+						<input type="text" name="address" value={ data.Host.Address } required class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink focus:border-accent focus:outline-none"/>
 					</div>
-					<div class="space-y-2">
+					<div>
+						<label class="block text-mute mb-1">SSH user</label>
+						<input type="text" name="ssh_user" value={ data.Host.SSHUser } required class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink focus:border-accent focus:outline-none"/>
+					</div>
+					<div>
+						<label class="block text-mute mb-1">SSH port</label>
+						<input type="number" name="ssh_port" value={ strconv.Itoa(data.Host.SSHPort) } min="1" max="65535" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink focus:border-accent focus:outline-none"/>
+					</div>
+					<div>
+						<label class="block text-mute mb-1">Tags</label>
+						<input type="text" name="tags" value={ data.Host.Tags } class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none"/>
+					</div>
+					<div>
+						<label class="block text-mute mb-1">Linked rack device</label>
+						<select name="device_id" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none">
+							<option value="">None (unlinked)</option>
+							for _, dev := range data.LinkableDevices {
+								<option value={ strconv.FormatInt(dev.DeviceID, 10) } selected?={ data.Host.DeviceID != nil && *data.Host.DeviceID == dev.DeviceID }>{ dev.RackName } — { dev.DeviceName }</option>
+							}
+						</select>
+					</div>
+				</div>
+				<div>
+					<label class="block text-mute mb-1">Notes</label>
+					<input type="text" name="notes" value={ data.Host.Notes } class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none"/>
+				</div>
+				<div class="space-y-2">
+					<label class="inline-flex items-center gap-2 text-ink">
+						<input type="checkbox" name="enabled" value="1" checked?={ data.Host.Enabled } class="rounded border-line bg-well"/>
+						Enabled
+					</label>
+					<div>
 						<label class="inline-flex items-center gap-2 text-ink">
-							<input type="checkbox" name="enabled" value="1" checked?={ data.Host.Enabled } class="rounded border-line bg-well"/>
-							Enabled
+							<input type="checkbox" name="allow_remote_apply" value="1" checked?={ data.Host.AllowRemoteApply } disabled?={ !data.Host.AllowRemoteApply && !data.TransportAllowed } class="rounded border-line bg-well"/>
+							Allow remote apply <span class="text-mute">(opt-in for Update Fleet &amp; safe arcus apply; requires HTTPS)</span>
 						</label>
-						<div>
-							<label class="inline-flex items-center gap-2 text-ink">
-								<input type="checkbox" name="allow_remote_apply" value="1" checked?={ data.Host.AllowRemoteApply } disabled?={ !data.Host.AllowRemoteApply && !data.TransportAllowed } class="rounded border-line bg-well"/>
-								Allow remote apply <span class="text-mute">(opt-in host; requires HTTPS)</span>
-							</label>
-						</div>
-						<div class="pl-5 space-y-1">
-							<label class="inline-flex items-start gap-2 text-ink">
-								<input type="checkbox" name="allow_auto_approve_clean_aur" value="1" checked?={ data.Host.AllowAutoApproveCleanAUR } disabled?={ !data.Host.AllowRemoteApply || !data.TransportAllowed } class="rounded border-line bg-well mt-0.5"/>
-								<span>
-									Auto-approve strict clean AUR bumps (<code class="font-mono">--approve-clean</code>)
-									<span class="block text-[11px] text-mute">Only pure version/checksum bumps with zero red flags. Approvals commit to <code class="font-mono">dot</code> and propagate fleet-wide; resets if SSH target changes or on backup import.</span>
-								</span>
-							</label>
-						</div>
 					</div>
-					<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Save host settings</button>
-				</form>
-				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/delete", data.Host.ID)) } class="border-t border-line pt-3" data-confirm={ fmt.Sprintf("Delete managed host %s and its job history?", data.Host.Name) }>
-					<button type="submit" class="rounded border border-bad/50 bg-bad/15 px-3 py-1.5 text-xs text-red-200 hover:bg-bad/25 cursor-pointer">Delete host</button>
-				</form>
-			</div>
-		}
+					<div class="pl-5 space-y-1">
+						<label class="inline-flex items-start gap-2 text-ink">
+							<input type="checkbox" name="allow_auto_approve_clean_aur" value="1" checked?={ data.Host.AllowAutoApproveCleanAUR } disabled?={ !data.Host.AllowRemoteApply || !data.TransportAllowed } class="rounded border-line bg-well mt-0.5"/>
+							<span>
+								Auto-approve strict clean AUR bumps (<code class="font-mono">--approve-clean</code>)
+								<span class="block text-[11px] text-mute">Only pure version/checksum bumps with zero red flags. Approvals commit to <code class="font-mono">dot</code> and propagate fleet-wide; resets if SSH target changes or on backup import.</span>
+							</span>
+						</label>
+					</div>
+				</div>
+				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Save host settings</button>
+			</form>
+			<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/delete", data.Host.ID)) } class="border-t border-line pt-3" data-confirm={ fmt.Sprintf("Delete managed host %s and its job history?", data.Host.Name) }>
+				<button type="submit" class="rounded border border-bad/50 bg-bad/15 px-3 py-1.5 text-xs text-red-200 hover:bg-bad/25 cursor-pointer">Delete host</button>
+			</form>
+		</div>
 	</div>
 }
 
-type hostStateBadge struct {
-	Label     string
-	TextClass string
-	DotClass  string
-	Title     string
-}
-
-func deriveHostState(host store.ManagedHost, snap *store.ManagedHostSnapshot, active *store.FleetJob) hostStateBadge {
-	if !host.Enabled {
-		return hostStateBadge{Label: "Disabled", TextClass: "text-faint", DotClass: "bg-faint"}
-	}
-	if host.NeedsReconcile {
-		return hostStateBadge{Label: "Reconcile", TextClass: "text-red-300", DotClass: "bg-bad", Title: "Previous mutation outcome unknown; refresh and clear reconcile flag"}
-	}
-	if active != nil {
-		return hostStateBadge{Label: activeJobVerb(active), TextClass: "text-accent", DotClass: "bg-accent sse-live"}
-	}
-	if snap == nil {
-		return hostStateBadge{Label: "Unchecked", TextClass: "text-mute", DotClass: "bg-faint"}
-	}
-	if !snap.Reachable {
-		return hostStateBadge{Label: "Unreachable", TextClass: "text-red-300", DotClass: "bg-bad", Title: snap.LastError}
-	}
-	if snap.Busy {
-		return hostStateBadge{Label: "Busy", TextClass: "text-amber-300", DotClass: "bg-warn", Title: "Another arcus process holds the state lock"}
-	}
-	if snap.DotTracked && snap.DotDirty {
-		return hostStateBadge{Label: "Dirty", TextClass: "text-amber-300", DotClass: "bg-warn", Title: "dot working tree has uncommitted changes"}
-	}
-	if snap.DotTracked && snap.DotBehind > 0 && snap.DotAhead > 0 {
-		return hostStateBadge{Label: "Diverged", TextClass: "text-amber-300", DotClass: "bg-warn", Title: fmt.Sprintf("dot is %d behind and %d ahead of upstream", snap.DotBehind, snap.DotAhead)}
-	}
-	if snap.DotTracked && snap.DotBehind > 0 {
-		return hostStateBadge{Label: "Behind", TextClass: "text-amber-300", DotClass: "bg-warn", Title: fmt.Sprintf("dot is %d commit(s) behind upstream", snap.DotBehind)}
-	}
-	if snap.PendingSteps > 0 {
-		return hostStateBadge{Label: "Pending", TextClass: "text-amber-300", DotClass: "bg-warn", Title: fmt.Sprintf("%d pending arcus step(s)", snap.PendingSteps)}
-	}
-	if snap.DoctorIssues > 0 {
-		return hostStateBadge{Label: "Doctor", TextClass: "text-amber-300", DotClass: "bg-warn", Title: fmt.Sprintf("%d arcus doctor issue(s)", snap.DoctorIssues)}
-	}
-	if snap.DotTracked && snap.DotFetchedAt == nil {
-		return hostStateBadge{Label: "Online", TextClass: "text-ink", DotClass: "bg-mute", Title: "Reachable; click Refresh to check upstream dot commits"}
-	}
-	return hostStateBadge{Label: "In sync", TextClass: "text-good", DotClass: "bg-good"}
-}
-
-func activeJobVerb(j *store.FleetJob) string {
-	if j == nil {
-		return "Running…"
-	}
-	switch j.Kind {
-	case "status":
-		if strings.Contains(j.TargetRef, "refresh") {
-			return "Refreshing…"
-		}
-		return "Checking…"
-	case "fetch":
-		return "Fetching…"
-	case "preview":
-		return "Previewing…"
-	case "merge_plan":
-		return "Merging…"
-	case "apply":
-		return "Applying…"
-	case "tend_run":
-		return "Updating…"
-	case "tend_approve_aur":
-		return "Approving AUR…"
-	case "tend_restart_service":
-		if j.TargetRef != "" {
-			return "Restarting " + j.TargetRef + "…"
-		}
-		return "Restarting service…"
-	case "tend_restart_t3":
-		return "Restarting T3…"
+func verdictTextClass(tone string) string {
+	switch tone {
+	case "green":
+		return "text-good"
+	case "blue":
+		return "text-accent"
+	case "amber":
+		return "text-amber-300"
+	case "red":
+		return "text-red-300"
 	default:
-		return j.Kind + "…"
+		return "text-mute"
+	}
+}
+
+func verdictDotClass(tone string, live bool) string {
+	pulse := ""
+	if live {
+		pulse = " sse-live"
+	}
+	switch tone {
+	case "green":
+		return "bg-good" + pulse
+	case "blue":
+		return "bg-accent" + pulse
+	case "amber":
+		return "bg-warn" + pulse
+	case "red":
+		return "bg-bad" + pulse
+	default:
+		return "bg-faint"
+	}
+}
+
+func stepperSlotClass(state string) string {
+	switch state {
+	case "done":
+		return "rounded border border-good/35 bg-good/12 px-1.5 py-0.5 font-mono text-[10px] text-good"
+	case "active":
+		return "rounded border border-accent/60 bg-accent/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent"
+	default:
+		return "rounded border border-line bg-well/50 px-1.5 py-0.5 font-mono text-[10px] text-faint"
 	}
 }
 
@@ -1324,54 +1392,41 @@ func activeJobDisplayKind(j store.FleetJob) string {
 	}
 	switch j.Kind {
 	case "tend_run":
-		if j.Action == "no_packages" {
-			return "update (no pkgs)"
+		if j.Action == "os_only" {
+			return "os packages only"
 		}
-		return "full update"
+		return "update"
 	case "tend_approve_aur":
+		if j.Action == "install" {
+			return "aur approve & install"
+		}
 		return "aur approve"
 	case "tend_restart_service":
 		if j.TargetRef != "" {
 			return "restart " + j.TargetRef
 		}
 		return "restart service"
-	case "tend_restart_t3":
-		return "restart t3"
 	}
 	return j.Kind
 }
 
-func summaryHostsTone(d FleetPageData) string {
-	if d.SummaryTotal == 0 {
-		return "text-faint"
+func jobResiduals(j store.FleetJob) []string {
+	if j.Kind != "tend_run" || j.PlanJSON == "" || (j.Status != "succeeded" && j.Status != "failed") {
+		return nil
 	}
-	if d.SummaryUnreachable > 0 {
-		return "text-red-300"
+	rep, err := fleet.ParseTendRun(j.PlanJSON)
+	if err != nil {
+		return nil
 	}
-	if d.SummaryReachable == d.SummaryTotal {
-		return "text-good"
-	}
-	return "text-ink"
+	return fleet.TendRunResiduals(rep)
 }
 
-func summaryDotTone(d FleetPageData) string {
-	if d.SummaryDotBehind > 0 || d.SummaryDotDirty > 0 {
-		return "text-amber-300"
+func limitSlice(items []string, max int) []string {
+	if len(items) <= max {
+		return items
 	}
-	if d.SummaryDotUnfetched > 0 {
-		return "text-mute"
-	}
-	if d.SummaryDotTracked > 0 {
-		return "text-good"
-	}
-	return "text-faint"
-}
-
-func summaryCountTone(n int, nonZeroClass string) string {
-	if n > 0 {
-		return nonZeroClass
-	}
-	return "text-faint"
+	out := append([]string(nil), items[:max]...)
+	return append(out, fmt.Sprintf("+%d more", len(items)-max))
 }
 
 func hostNoun(n int) string {
@@ -1465,9 +1520,6 @@ func dotBranchName(d FleetHostViewData) string {
 	if d.Snapshot != nil && d.Snapshot.DotBranch != "" {
 		return d.Snapshot.DotBranch
 	}
-	if d.LatestFetchResult != nil && d.LatestFetchResult.Branch != "" {
-		return d.LatestFetchResult.Branch
-	}
 	if d.Status != nil && d.Status.Dot.Branch != "" {
 		return d.Status.Dot.Branch
 	}
@@ -1475,9 +1527,6 @@ func dotBranchName(d FleetHostViewData) string {
 }
 
 func upstreamCommitForMerge(d FleetHostViewData) string {
-	if d.LatestFetchResult != nil && store.ValidateHexSHA(d.LatestFetchResult.UpstreamCommit, 40) == nil {
-		return d.LatestFetchResult.UpstreamCommit
-	}
 	if d.Snapshot != nil && store.ValidateHexSHA(d.Snapshot.DotUpstreamCommit, 40) == nil {
 		return d.Snapshot.DotUpstreamCommit
 	}
@@ -1485,13 +1534,6 @@ func upstreamCommitForMerge(d FleetHostViewData) string {
 }
 
 func refreshButtonClass(primary bool) string {
-	if primary {
-		return "rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer disabled:opacity-50"
-	}
-	return "rounded border border-line-strong bg-raised px-2.5 py-1.5 text-xs text-ink hover:border-accent cursor-pointer disabled:opacity-50"
-}
-
-func previewButtonClass(primary bool) string {
 	if primary {
 		return "rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer disabled:opacity-50"
 	}
@@ -1510,13 +1552,6 @@ func selectedHostID(h *FleetHostViewData) int64 {
 		return 0
 	}
 	return h.Host.ID
-}
-
-func derefInt64(p *int64) int64 {
-	if p == nil {
-		return 0
-	}
-	return *p
 }
 
 func shortHex(s string, n int) string {
@@ -1548,14 +1583,10 @@ func fleetJobStatusClass(status string) string {
 	}
 }
 
-func normalizeFleetSubTab(tab string, embedInRack bool) string {
+func normalizeFleetSubTab(tab string) string {
 	switch strings.TrimSpace(tab) {
-	case "modules", "doctor", "history", "jobs":
+	case "modules", "doctor", "history", "jobs", "settings":
 		return strings.TrimSpace(tab)
-	case "settings":
-		if !embedInRack {
-			return "settings"
-		}
 	}
 	return "overview"
 }
@@ -1574,30 +1605,6 @@ func applyConfirmText(d FleetHostViewData) string {
 	}
 	return fmt.Sprintf("Apply reviewed preview #%d (%s, plan %s) on %s?",
 		d.LatestPreview.ID, act, shortHex(d.LatestPreviewPlan.PlanHash, 12), d.Host.Name)
-}
-
-func batchPreviewActionLabel(pj store.FleetJob) string {
-	if pj.Kind == "merge_plan" {
-		if pj.TargetRef != "" {
-			return fmt.Sprintf("apply (merged %s)", shortHex(pj.TargetRef, 10))
-		}
-		return "apply (merged)"
-	}
-	act := pj.Action
-	if act == "" {
-		act = "apply"
-	}
-	if pj.TargetRef != "" {
-		act += " " + pj.TargetRef
-	}
-	if pj.ForceFlag {
-		act += " -f"
-	}
-	return act
-}
-
-func batchPreviewSummary(pj store.FleetJob) string {
-	return fmt.Sprintf("%s: #%d %s (%s)", pj.HostName, pj.ID, batchPreviewActionLabel(pj), shortHex(pj.ResultPlanHash, 12))
 }
 
 func remoteApplyBlockReason(d FleetHostViewData) string {
@@ -1626,7 +1633,7 @@ func remoteApplyBlockReason(d FleetHostViewData) string {
 		return "dot repository must be tracked and clean to apply remotely."
 	}
 	if d.LatestPreviewPlan.RequiresInteractive {
-		return "Plan contains AUR or own-build steps; run interactively over SSH."
+		return "Plan requires interactive terminal; run over SSH."
 	}
 	if d.Snapshot == nil || !d.Snapshot.SudoReady {
 		return "Non-interactive sudo readiness not verified yet; run Refresh first."

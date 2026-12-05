@@ -21,6 +21,8 @@ const (
 	MaxQueueDepth = 64
 	// DefaultReadTimeout bounds SSH execution time for read-only status/fetch/preview jobs.
 	DefaultReadTimeout = 60 * time.Second
+	// fleetMutConcurrency is the fixed v1 parallel mutation cap across distinct hosts.
+	fleetMutConcurrency = 4
 )
 
 var (
@@ -67,21 +69,24 @@ type Coordinator struct {
 	broker *events.Broker
 	logger *slog.Logger
 
-	readTimeout    time.Duration
-	keepaliveEvery time.Duration
-	keepaliveStall time.Duration
+	readTimeout      time.Duration
+	keepaliveEvery   time.Duration
+	keepaliveStall   time.Duration
+	reconcileBackoff []time.Duration
 
 	readSem chan struct{}
 	mutSem  chan struct{}
 
-	mu           sync.Mutex
-	admitMu      sync.RWMutex
-	admitStopped bool
-	inFlight     int
-	shuttingDown bool
-	hostSems     map[int64]chan struct{}
-	hostBlocked  map[int64]bool
-	running      map[int64]*runningHandle
+	mu                sync.Mutex
+	admitMu           sync.RWMutex
+	admitStopped      bool
+	inFlight          int
+	shuttingDown      bool
+	hostSems          map[int64]chan struct{}
+	hostBlocked       map[int64]bool
+	running           map[int64]*runningHandle
+	liveStages        map[int64]LiveStageProgress
+	reconcileWatching map[int64]bool
 
 	bgCtx         context.Context
 	bgCancel      context.CancelFunc
@@ -102,19 +107,22 @@ func NewCoordinator(cfg config.Config, st *store.Store, dialer bpssh.Dialer, bro
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &Coordinator{
-		cfg:         cfg,
-		store:       st,
-		dialer:      dialer,
-		broker:      broker,
-		logger:      logger,
-		readTimeout: DefaultReadTimeout,
-		readSem:     make(chan struct{}, readConc),
-		mutSem:      make(chan struct{}, 1),
-		hostSems:    make(map[int64]chan struct{}),
-		hostBlocked: make(map[int64]bool),
-		running:     make(map[int64]*runningHandle),
-		bgCtx:       bgCtx,
-		bgCancel:    bgCancel,
+		cfg:               cfg,
+		store:             st,
+		dialer:            dialer,
+		broker:            broker,
+		logger:            logger,
+		readTimeout:       DefaultReadTimeout,
+		reconcileBackoff:  []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 60 * time.Second, 120 * time.Second},
+		readSem:           make(chan struct{}, readConc),
+		mutSem:            make(chan struct{}, fleetMutConcurrency),
+		hostSems:          make(map[int64]chan struct{}),
+		hostBlocked:       make(map[int64]bool),
+		running:           make(map[int64]*runningHandle),
+		liveStages:        make(map[int64]LiveStageProgress),
+		reconcileWatching: make(map[int64]bool),
+		bgCtx:             bgCtx,
+		bgCancel:          bgCancel,
 	}
 }
 
@@ -123,7 +131,8 @@ func (c *Coordinator) Configured() bool {
 	return c.dialer != nil
 }
 
-// RecoverOrphans marks any stale running/queued fleet jobs left over from a prior crash.
+// RecoverOrphans marks any stale running/queued fleet jobs left over from a prior crash
+// and schedules bounded background reconciliation for hosts with outcome_unknown tend runs.
 func (c *Coordinator) RecoverOrphans(ctx context.Context) error {
 	unknown, cancelled, err := c.store.RecoverOrphanedFleetJobs(ctx)
 	if err != nil {
@@ -131,6 +140,18 @@ func (c *Coordinator) RecoverOrphans(ctx context.Context) error {
 	}
 	if unknown > 0 || cancelled > 0 {
 		c.logger.Warn("recovered orphaned fleet jobs on startup", "outcome_unknown", unknown, "cancelled", cancelled)
+	}
+	if c.dialer != nil {
+		if hosts, err := c.store.ListManagedHosts(ctx); err == nil {
+			for _, h := range hosts {
+				if !h.Enabled || !h.NeedsReconcile || h.RackMode == "blueprint" {
+					continue
+				}
+				if _, uErr := c.store.FindLatestUnknownTendRun(ctx, h.ID); uErr == nil {
+					c.scheduleReconcileWatch(h.ID)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -260,6 +281,108 @@ func (c *Coordinator) publishFleet(detail string) {
 	if c.broker != nil {
 		c.broker.Publish("fleet", detail)
 	}
+}
+
+// LiveStageForHost returns a copy of the current live stage progress for hostID, or nil if none.
+func (c *Coordinator) LiveStageForHost(hostID int64) *LiveStageProgress {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.liveStages[hostID]
+	if !ok {
+		return nil
+	}
+	cp := p
+	cp.Stages = append([]string(nil), p.Stages...)
+	return &cp
+}
+
+// LiveStages returns a snapshot of all hosts with active stage progress.
+func (c *Coordinator) LiveStages() map[int64]LiveStageProgress {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[int64]LiveStageProgress, len(c.liveStages))
+	for k, p := range c.liveStages {
+		cp := p
+		cp.Stages = append([]string(nil), p.Stages...)
+		out[k] = cp
+	}
+	return out
+}
+
+func (c *Coordinator) setLiveStage(hostID, jobID int64, stage string) {
+	c.mu.Lock()
+	cur := c.liveStages[hostID]
+	if cur.JobID != jobID {
+		cur = LiveStageProgress{JobID: jobID, HostID: hostID}
+	}
+	cur.Stage = stage
+	cur.UpdatedAt = time.Now().UTC()
+	seen := false
+	for _, s := range cur.Stages {
+		if s == stage {
+			seen = true
+			break
+		}
+	}
+	if !seen {
+		cur.Stages = append(cur.Stages, stage)
+	}
+	c.liveStages[hostID] = cur
+	c.mu.Unlock()
+	c.publishFleet(fmt.Sprintf("host:%d:job:%d:stage:%s", hostID, jobID, stage))
+}
+
+func (c *Coordinator) clearLiveStage(hostID, jobID int64) {
+	c.mu.Lock()
+	if cur, ok := c.liveStages[hostID]; ok && (jobID == 0 || cur.JobID == jobID) {
+		delete(c.liveStages, hostID)
+	}
+	c.mu.Unlock()
+}
+
+func (c *Coordinator) scheduleReconcileWatch(hostID int64) {
+	if c.dialer == nil || len(c.reconcileBackoff) == 0 {
+		return
+	}
+	c.mu.Lock()
+	if c.shuttingDown || c.reconcileWatching[hostID] {
+		c.mu.Unlock()
+		return
+	}
+	c.reconcileWatching[hostID] = true
+	delays := append([]time.Duration(nil), c.reconcileBackoff...)
+	c.mu.Unlock()
+
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			delete(c.reconcileWatching, hostID)
+			c.mu.Unlock()
+		}()
+		for _, d := range delays {
+			timer := time.NewTimer(d)
+			select {
+			case <-c.bgCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			host, err := c.store.GetManagedHost(c.bgCtx, hostID)
+			if err != nil || !host.Enabled || !host.NeedsReconcile || host.RackMode == "blueprint" {
+				return
+			}
+			if _, err := c.store.FindLatestUnknownTendRun(c.bgCtx, hostID); err != nil {
+				return
+			}
+			if !c.isHostBusy(hostID) {
+				if _, err := c.EnqueueRefresh(c.bgCtx, hostID, "reconciler", "", false); err != nil {
+					if errors.Is(err, ErrShuttingDown) {
+						return
+					}
+				}
+			}
+		}
+	}()
 }
 
 // EnqueueCheck schedules a read-only offline `arcus status -json` check (used by background polling).
@@ -547,20 +670,9 @@ func (c *Coordinator) spawn(job store.FleetJob) {
 
 func (c *Coordinator) runJob(job store.FleetJob) {
 	isMut := store.IsMutationKind(job.Kind)
-	hostSem := c.hostSem(job.HostID)
 
-	// Acquire per-host exclusive lock while respecting shutdown cancellation before Start.
-	select {
-	case hostSem <- struct{}{}:
-	case <-c.bgCtx.Done():
-		if changed, err := c.markQueuedTerminalDurable(job.ID, job.HostID, isMut, true, "cancelled during shutdown"); err == nil && changed {
-			c.publishFleet(fmt.Sprintf("host:%d:job:%d:cancelled", job.HostID, job.ID))
-		}
-		return
-	}
-	defer func() { <-hostSem }()
-
-	// Acquire read or single-slot mutation semaphore.
+	// Acquire global read/mutation pool slot BEFORE the per-host lock so queued
+	// mutations waiting for a slot never starve read-only checks/diffs on other hosts.
 	sem := c.readSem
 	if isMut {
 		sem = c.mutSem
@@ -574,6 +686,18 @@ func (c *Coordinator) runJob(job store.FleetJob) {
 		return
 	}
 	defer func() { <-sem }()
+
+	// Acquire per-host exclusive lock while respecting shutdown cancellation before Start.
+	hostSem := c.hostSem(job.HostID)
+	select {
+	case hostSem <- struct{}{}:
+	case <-c.bgCtx.Done():
+		if changed, err := c.markQueuedTerminalDurable(job.ID, job.HostID, isMut, true, "cancelled during shutdown"); err == nil && changed {
+			c.publishFleet(fmt.Sprintf("host:%d:job:%d:cancelled", job.HostID, job.ID))
+		}
+		return
+	}
+	defer func() { <-hostSem }()
 
 	// Re-check shutdown admission state AFTER acquiring semaphores (select is pseudo-random when both are ready),
 	// holding admitMu.RLock across the queued->running DB transition so StopAdmission waits for any in-flight
@@ -760,10 +884,10 @@ func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, jo
 	_ = c.store.UpsertManagedHostSnapshot(context.Background(), snap, host.ConfigVersion)
 
 	// On manual Refresh, also run a read-only `git fetch --prune` while holding the host slot so
-	// upstream dot freshness (behind/ahead/incoming log) is immediately visible without a second click.
+	// upstream dot freshness (behind/ahead/incoming log/dirty files) is immediately stored on the snapshot.
 	// Fetch failures are recorded on dot_fetch_error without failing the overall status check.
 	if refreshUpstream && st.Dot.Tracked && !st.Busy && strings.TrimSpace(st.Dot.RepoRoot) != "" && ctx.Err() == nil {
-		c.runInlineDotFetch(ctx, host, job, st.Dot.RepoRoot)
+		c.runInlineDotFetch(ctx, host, st.Dot.RepoRoot)
 	}
 
 	// Gracefully probe allowlisted tend paths (/usr/bin/tend, /usr/local/bin/tend) if installed.
@@ -781,10 +905,10 @@ func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, jo
 	})
 }
 
-func (c *Coordinator) runInlineDotFetch(ctx context.Context, host store.ManagedHost, parentJob store.FleetJob, dotRepoRoot string) {
+func (c *Coordinator) runInlineDotFetch(ctx context.Context, host store.ManagedHost, dotRepoRoot string) {
 	script, err := BuildFetchScript(dotRepoRoot)
 	if err != nil {
-		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, 0, 0, err.Error(), time.Now().UTC())
+		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, "", 0, 0, "", err.Error(), time.Now().UTC())
 		return
 	}
 	res, runErr := bpssh.RunShell(ctx, c.dialer, sshTarget(host), script, c.readOpts())
@@ -796,40 +920,26 @@ func (c *Coordinator) runInlineDotFetch(ctx context.Context, host store.ManagedH
 		if res.StdoutTruncated {
 			errText = "fetch output exceeded 4 MiB limit"
 		}
-		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, 0, 0, errText, time.Now().UTC())
+		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, "", 0, 0, "", errText, time.Now().UTC())
 		return
 	}
 	parsed, err := ParseFetchOutput(res.Stdout)
 	if err != nil {
-		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, 0, 0, err.Error(), time.Now().UTC())
+		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, "", 0, 0, "", err.Error(), time.Now().UTC())
 		return
 	}
-	now := time.Now().UTC()
+	incomingJSON := ""
+	if len(parsed.IncomingLog) > 0 {
+		if b, mErr := json.Marshal(parsed.IncomingLog); mErr == nil {
+			incomingJSON = string(b)
+		}
+	}
 	_ = c.store.UpdateManagedHostDotFetch(
 		context.Background(), host.ID, host.ConfigVersion,
-		parsed.Branch, parsed.LocalCommit, parsed.UpstreamCommit, parsed.Dirty,
-		parsed.Behind, parsed.Ahead, "", now,
+		parsed.Branch, parsed.LocalCommit, parsed.UpstreamCommit,
+		parsed.Dirty, strings.Join(parsed.DirtyFiles, "\n"),
+		parsed.Behind, parsed.Ahead, incomingJSON, "", time.Now().UTC(),
 	)
-	// Record a succeeded fetch job row so Merge & Plan can pin this verified upstream SHA immediately.
-	rawParsed, _ := json.Marshal(parsed)
-	if fj, err := c.store.CreateFleetJob(context.Background(), store.FleetJob{
-		HostID:            host.ID,
-		BatchID:           parentJob.BatchID,
-		Kind:              "fetch",
-		Actor:             parentJob.Actor,
-		Status:            "running",
-		HostConfigVersion: host.ConfigVersion,
-		HostMutationSeq:   host.MutationSeq,
-	}); err == nil {
-		_ = c.store.CompleteFleetJob(context.Background(), fj.ID, store.FleetJobCompletion{
-			Status:          "succeeded",
-			DotCommitBefore: parsed.LocalCommit,
-			DotCommitAfter:  parsed.UpstreamCommit,
-			PlanJSON:        string(rawParsed),
-			StdoutLog:       CapJobLog(res.Stdout),
-			StderrLog:       CapJobLog(res.Stderr),
-		})
-	}
 }
 
 func snapshotFromStatus(hostID int64, st ArcusStatus, rawJSON string) store.ManagedHostSnapshot {
@@ -865,6 +975,7 @@ func snapshotFromStatus(hostID int64, st ArcusStatus, rawJSON string) store.Mana
 		DotBranch:           st.Dot.Branch,
 		DotCommit:           st.Dot.Commit,
 		DotDirty:            st.Dot.Dirty,
+		DotDirtyFiles:       strings.Join(st.Dot.DirtyFiles, "\n"),
 		PendingSteps:        len(st.Plan.Steps),
 		PendingPlanHash:     st.Plan.PlanHash,
 		RequiresInteractive: st.Plan.RequiresInteractive,
@@ -903,7 +1014,7 @@ func (c *Coordinator) execFetch(ctx context.Context, host store.ManagedHost, job
 			status = "cancelled"
 			errText = "cancelled"
 		} else {
-			_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, 0, 0, errText, time.Now().UTC())
+			_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, "", 0, 0, "", errText, time.Now().UTC())
 		}
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 			Status:    status,
@@ -915,7 +1026,7 @@ func (c *Coordinator) execFetch(ctx context.Context, host store.ManagedHost, job
 	}
 	parsed, err := ParseFetchOutput(res.Stdout)
 	if err != nil {
-		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, 0, 0, err.Error(), time.Now().UTC())
+		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, "", 0, 0, "", err.Error(), time.Now().UTC())
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 			Status:    "failed",
 			StdoutLog: CapJobLog(res.Stdout),
@@ -924,10 +1035,17 @@ func (c *Coordinator) execFetch(ctx context.Context, host store.ManagedHost, job
 		})
 		return
 	}
+	incomingJSON := ""
+	if len(parsed.IncomingLog) > 0 {
+		if b, mErr := json.Marshal(parsed.IncomingLog); mErr == nil {
+			incomingJSON = string(b)
+		}
+	}
 	_ = c.store.UpdateManagedHostDotFetch(
 		context.Background(), host.ID, host.ConfigVersion,
-		parsed.Branch, parsed.LocalCommit, parsed.UpstreamCommit, parsed.Dirty,
-		parsed.Behind, parsed.Ahead, "", time.Now().UTC(),
+		parsed.Branch, parsed.LocalCommit, parsed.UpstreamCommit,
+		parsed.Dirty, strings.Join(parsed.DirtyFiles, "\n"),
+		parsed.Behind, parsed.Ahead, incomingJSON, "", time.Now().UTC(),
 	)
 	rawParsed, _ := json.Marshal(parsed)
 	_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
@@ -1231,7 +1349,9 @@ func (c *Coordinator) refreshSnapshotQuietly(ctx context.Context, host store.Man
 	if ctx.Err() != nil {
 		return
 	}
-	rCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	// Give post-run refresh a full 60s budget so tend check (which runs up to 50s)
+	// never gets cut off mid-flight and leaves tend_lock_held=1.
+	rCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	res, err := c.dialer.Run(rCtx, sshTarget(host), BuildStatusCmd(false), c.readOpts())
 	if err != nil || res.StdoutTruncated {
@@ -1242,6 +1362,9 @@ func (c *Coordinator) refreshSnapshotQuietly(ctx context.Context, host store.Man
 		return
 	}
 	_ = c.store.UpsertManagedHostSnapshot(rCtx, snapshotFromStatus(host.ID, st, res.Stdout), host.ConfigVersion)
+	if st.Dot.Tracked && !st.Busy && strings.TrimSpace(st.Dot.RepoRoot) != "" && rCtx.Err() == nil {
+		c.runInlineDotFetch(rCtx, host, st.Dot.RepoRoot)
+	}
 	if !st.Busy && rCtx.Err() == nil {
 		c.runInlineTendCheck(rCtx, host, false)
 	}

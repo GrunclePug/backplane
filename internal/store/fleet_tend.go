@@ -51,9 +51,9 @@ type tendSnapshotMeta struct {
 }
 
 func parseTendSnapshotMeta(raw string) tendSnapshotMeta {
-	// Default matches tend Schema v1 (packages, dotfiles, and arcus all enabled).
+	// Default to Schema v2 metadata when TendJSON is empty.
 	def := tendSnapshotMeta{
-		SchemaVersion:   1,
+		SchemaVersion:   2,
 		PackagesEnabled: true,
 		DotfilesEnabled: true,
 		ArcusEnabled:    true,
@@ -87,7 +87,7 @@ func parseTendSnapshotMeta(raw string) tendSnapshotMeta {
 			ArcusEnabled:    doc.Features.Arcus,
 		}
 	}
-	return def
+	return tendSnapshotMeta{SchemaVersion: doc.SchemaVersion}
 }
 
 // ValidateTendRunID checks that id is safe as a tend --run-id value.
@@ -108,21 +108,23 @@ func ValidateAURPkgBase(pkgbase string) error {
 
 // TendSnapshotUpdate holds tend check fields persisted onto managed_host_snapshots.
 type TendSnapshotUpdate struct {
-	Version          string
-	TendBin          string
-	OSBackend        string
-	Proxmox          bool
-	SudoProbed       bool
-	SudoReady        bool
-	PackagesCount    int
-	PackagesMajor    int
-	AURCount         int
-	AURFlagged       int
-	RebootRequired   bool
-	T3RestartPending bool
-	ServicesPending  int
-	LockHeld         bool
-	TendJSON         string
+	Version         string
+	TendBin         string
+	OSBackend       string
+	Proxmox         bool
+	SudoProbed      bool
+	SudoReady       bool
+	PackagesCount   int
+	PackagesMajor   int
+	AURCount        int
+	AURFlagged      int
+	RebootRequired  bool
+	ServicesPending int
+	LockHeld        bool
+	TendJSON        string
+	DotDirtySet     bool   // true when tend check reported canonical dot readiness
+	DotDirty        bool   // canonical dirty status from tend check
+	DotDirtyFiles   string // newline-delimited dirty file paths from tend check
 }
 
 // UpdateManagedHostTendSnapshot updates tend status columns on a host's snapshot,
@@ -175,9 +177,6 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 		tendBin = ""
 	}
 	servicesPending := u.ServicesPending
-	if servicesPending == 0 && u.T3RestartPending {
-		servicesPending = 1
-	}
 
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE managed_host_snapshots
@@ -200,16 +199,19 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 		     tend_aur_count = ?,
 		     tend_aur_flagged = ?,
 		     tend_reboot_required = ?,
-		     tend_t3_restart_pending = ?,
+		     tend_t3_restart_pending = 0,
 		     tend_services_pending = ?,
 		     tend_lock_held = ?,
-		     tend_json = ?
+		     tend_json = ?,
+		     dot_dirty = CASE WHEN ? != 0 THEN ? ELSE dot_dirty END,
+		     dot_dirty_files = CASE WHEN ? != 0 THEN ? ELSE dot_dirty_files END
 		 WHERE host_id = ?`,
 		u.Version, tendBin, tendBin, u.OSBackend, boolToInt(u.Proxmox),
 		boolToInt(u.SudoProbed), tendBin, tendBin, tendBin,
 		boolToInt(u.SudoProbed), boolToInt(u.SudoReady), tendBin, tendBin, tendBin,
 		u.PackagesCount, u.PackagesMajor, u.AURCount, u.AURFlagged,
-		boolToInt(u.RebootRequired), boolToInt(u.T3RestartPending), servicesPending, boolToInt(u.LockHeld), u.TendJSON,
+		boolToInt(u.RebootRequired), servicesPending, boolToInt(u.LockHeld), u.TendJSON,
+		boolToInt(u.DotDirtySet), boolToInt(u.DotDirty), boolToInt(u.DotDirtySet), u.DotDirtyFiles,
 		hostID,
 	); err != nil {
 		return fmt.Errorf("update tend snapshot %d: %w", hostID, err)
@@ -250,21 +252,27 @@ func (s *Store) MarkManagedHostTendLockUnknown(ctx context.Context, hostID, expe
 	return tx.Commit()
 }
 
-// CreateTendRunJob atomically validates unlocked session, host opt-in/reconcile/live-rack
-// invariants, pinned dot revision, and (when previewJobID > 0 and !skipPackages) claims the
-// single-use plain-apply preview matching dotRev before inserting a queued tend_run job.
+// CreateTendRunJob atomically validates session/batch auth, host opt-in/reconcile/live-rack
+// invariants, Schema v2 support, clean pinned dot revision (unless mode == "os_only"), and
+// optional single-use plain-apply preview claim before inserting a queued tend_run job.
 func (s *Store) CreateTendRunJob(
 	ctx context.Context,
 	hostID int64,
-	actor, sessionTokenHash, batchID, runID, dotRev string,
-	skipPackages bool,
+	actor, sessionTokenHash, batchID, runID, dotRev, mode string,
 	previewJobID int64,
 	validatePreview func(host ManagedHost, snap ManagedHostSnapshot, preview FleetJob) error,
 ) (FleetJob, error) {
 	if err := ValidateTendRunID(runID); err != nil {
 		return FleetJob{}, err
 	}
-	if dotRev != "" {
+	if mode == "" {
+		mode = "full"
+	}
+	if mode != "full" && mode != "os_only" {
+		return FleetJob{}, fmt.Errorf("invalid tend_run mode %q", mode)
+	}
+	osOnly := mode == "os_only"
+	if dotRev != "" && !osOnly {
 		if err := ValidateHexSHA(dotRev, 40); err != nil {
 			return FleetJob{}, fmt.Errorf("invalid dot_rev: %w", err)
 		}
@@ -277,7 +285,17 @@ func (s *Store) CreateTendRunJob(
 	defer func() { _ = tx.Rollback() }()
 
 	now := time.Now().UTC()
-	if err := verifyUnlockedSessionTx(ctx, tx, sessionTokenHash, now); err != nil {
+	if batchID != "" {
+		if err := verifyBatchAuthTx(ctx, tx, batchID, now); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				if serr := verifyUnlockedSessionTx(ctx, tx, sessionTokenHash, now); serr != nil {
+					return FleetJob{}, serr
+				}
+			} else {
+				return FleetJob{}, err
+			}
+		}
+	} else if err := verifyUnlockedSessionTx(ctx, tx, sessionTokenHash, now); err != nil {
 		return FleetJob{}, err
 	}
 	host, err := loadManagedHostTx(ctx, tx, hostID)
@@ -292,41 +310,38 @@ func (s *Store) CreateTendRunJob(
 		return FleetJob{}, fmt.Errorf("%w: host %s has no detected tend binary; install /usr/bin/tend or /usr/local/bin/tend and run Refresh", ErrConflict, host.Name)
 	}
 	tendMeta := parseTendSnapshotMeta(snap.TendJSON)
+	if tendMeta.SchemaVersion < 2 {
+		return FleetJob{}, fmt.Errorf("%w: host %s runs unsupported tend schema v%d; upgrade tend to v0.2+", ErrConflict, host.Name, tendMeta.SchemaVersion)
+	}
 	if tendMeta.ConfigError != "" {
 		return FleetJob{}, fmt.Errorf("%w: host %s has a tend config error (%s); fix config.toml and run Refresh", ErrConflict, host.Name, tendMeta.ConfigError)
 	}
-	if !skipPackages && tendMeta.PackagesEnabled {
+	if osOnly && !tendMeta.PackagesEnabled {
+		return FleetJob{}, fmt.Errorf("%w: host %s has OS packages disabled in tend config", ErrConflict, host.Name)
+	}
+	if tendMeta.PackagesEnabled {
 		if snap.TendProxmox {
-			return FleetJob{}, fmt.Errorf("%w: host %s is Proxmox VE; run pveupgrade manually or use Update (no packages)", ErrConflict, host.Name)
+			return FleetJob{}, fmt.Errorf("%w: host %s is Proxmox VE; run pveupgrade manually", ErrConflict, host.Name)
 		}
 		if !snap.TendSudoReady {
 			return FleetJob{}, fmt.Errorf("%w: host %s tend sudo check has not passed; configure /etc/sudoers.d/tend and run Refresh", ErrConflict, host.Name)
 		}
 	}
 
-	if tendMeta.DotfilesEnabled {
+	if !osOnly && tendMeta.DotfilesEnabled {
+		if snap.DotDirty {
+			return FleetJob{}, fmt.Errorf("%w: host %s has uncommitted local changes in dot; clean dot or run OS packages only", ErrConflict, host.Name)
+		}
+		if snap.DotAhead > 0 && snap.DotBehind > 0 {
+			return FleetJob{}, fmt.Errorf("%w: host %s dotfiles branch has diverged (%d ahead, %d behind)", ErrConflict, host.Name, snap.DotAhead, snap.DotBehind)
+		}
 		if err := ValidateHexSHA(dotRev, 40); err != nil {
 			return FleetJob{}, fmt.Errorf("invalid dot_rev: %w", err)
 		}
-		// Verify dotRev matches either the host's current clean snapshot commit OR its latest
-		// succeeded fetch upstream commit at the current config_version.
-		dotRevMatched := snap.DotTracked && !snap.DotDirty && snap.DotCommit == dotRev
+		// Match directly against the host's current clean snapshot (no fetch-job row fallback).
+		dotRevMatched := snap.DotTracked && (snap.DotCommit == dotRev || (snap.DotUpstreamCommit != "" && snap.DotUpstreamCommit == dotRev))
 		if !dotRevMatched {
-			var fetchCommitAfter string
-			var fetchCfgVer int64
-			ferr := tx.QueryRowContext(ctx,
-				`SELECT dot_commit_after, host_config_version
-				 FROM fleet_jobs
-				 WHERE host_id = ? AND kind = 'fetch' AND status = 'succeeded'
-				 ORDER BY id DESC LIMIT 1`,
-				host.ID,
-			).Scan(&fetchCommitAfter, &fetchCfgVer)
-			if ferr == nil && fetchCfgVer == host.ConfigVersion && fetchCommitAfter == dotRev {
-				dotRevMatched = true
-			}
-		}
-		if !dotRevMatched {
-			return FleetJob{}, fmt.Errorf("%w: pinned dot commit %s does not match %s's latest Refresh/Fetch state; run Refresh first", ErrConflict, dotRev[:10], host.Name)
+			return FleetJob{}, fmt.Errorf("%w: pinned dot commit %s does not match %s's latest Refresh state; run Refresh first", ErrConflict, dotRev[:10], host.Name)
 		}
 	} else {
 		dotRev = ""
@@ -334,7 +349,7 @@ func (s *Store) CreateTendRunJob(
 
 	var planHash string
 	var claimedPreviewID any
-	if previewJobID > 0 && !skipPackages && tendMeta.ArcusEnabled && tendMeta.DotfilesEnabled {
+	if previewJobID > 0 && !osOnly && tendMeta.ArcusEnabled && tendMeta.DotfilesEnabled {
 		pRow := tx.QueryRowContext(ctx,
 			`SELECT `+selectFleetJobCols+`
 			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
@@ -395,10 +410,6 @@ func (s *Store) CreateTendRunJob(
 		claimedPreviewID = preview.ID
 	}
 
-	action := "full"
-	if skipPackages {
-		action = "no_packages"
-	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO fleet_jobs (
 			host_id, batch_id, kind, actor, session_token_hash, status,
@@ -406,7 +417,7 @@ func (s *Store) CreateTendRunJob(
 			host_config_version, host_mutation_seq, expected_plan_hash, dot_commit_before, run_id
 		) VALUES (?, ?, 'tend_run', ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		host.ID, batchID, actor, sessionTokenHash,
-		action, dotRev, boolToInt(host.AllowAutoApproveCleanAUR && !skipPackages), claimedPreviewID,
+		mode, dotRev, boolToInt(host.AllowAutoApproveCleanAUR && !osOnly), claimedPreviewID,
 		host.ConfigVersion, host.MutationSeq, planHash, snap.DotCommit, runID,
 	)
 	if err != nil {
@@ -590,12 +601,74 @@ func (s *Store) PutAURAICache(ctx context.Context, e AURAICacheEntry) error {
 	return nil
 }
 
+// CreateFleetBatch records a durable one-button Update Fleet batch authorization
+// after verifying the submitting session is unlocked.
+func (s *Store) CreateFleetBatch(ctx context.Context, id, actor, sessionTokenHash string, ttl time.Duration) (FleetBatch, error) {
+	if strings.TrimSpace(id) == "" {
+		return FleetBatch{}, errors.New("batch id is required")
+	}
+	if ttl <= 0 {
+		ttl = 2 * time.Hour
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return FleetBatch{}, fmt.Errorf("begin create fleet batch: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().UTC()
+	if err := verifyUnlockedSessionTx(ctx, tx, sessionTokenHash, now); err != nil {
+		return FleetBatch{}, err
+	}
+	b := FleetBatch{
+		ID:           id,
+		Actor:        actor,
+		AuthorizedAt: now,
+		ExpiresAt:    now.Add(ttl),
+		Status:       "running",
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO fleet_batches (id, actor, authorized_at, expires_at, status) VALUES (?, ?, ?, ?, ?)`,
+		b.ID, b.Actor, b.AuthorizedAt, b.ExpiresAt, b.Status,
+	); err != nil {
+		return FleetBatch{}, fmt.Errorf("insert fleet batch: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return FleetBatch{}, err
+	}
+	return b, nil
+}
+
+// UpdateFleetBatchStatus updates the terminal/current status of a fleet batch.
+func (s *Store) UpdateFleetBatchStatus(ctx context.Context, id, status string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE fleet_batches SET status = ? WHERE id = ?`, status, id)
+	return err
+}
+
+func verifyBatchAuthTx(ctx context.Context, tx *sql.Tx, batchID string, now time.Time) error {
+	var expiresAt time.Time
+	var status string
+	err := tx.QueryRowContext(ctx, `SELECT expires_at, status FROM fleet_batches WHERE id = ?`, batchID).Scan(&expiresAt, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("load fleet batch %s: %w", batchID, err)
+	}
+	if status == "cancelled" {
+		return fmt.Errorf("%w: fleet update batch was cancelled", ErrConflict)
+	}
+	if !now.Before(expiresAt.UTC()) {
+		return fmt.Errorf("%w: fleet update batch authorization expired; start a new update", ErrSessionLocked)
+	}
+	return nil
+}
+
 // ListApprovedAURCommits returns a set of "pkgbase@commit" keys that have been
 // approved and pushed to dot by a succeeded tend_approve_aur job. Used so peer
 // hosts with stale pre-pull snapshots do not keep prompting for re-review.
 func (s *Store) ListApprovedAURCommits(ctx context.Context) (map[string]bool, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT target_ref, error_text
+		`SELECT target_ref, aur_pushed_sha, error_text
 		 FROM fleet_jobs
 		 WHERE kind = 'tend_approve_aur' AND status = 'succeeded' AND target_ref != ''
 		 ORDER BY id DESC LIMIT 200`,
@@ -606,10 +679,15 @@ func (s *Store) ListApprovedAURCommits(ctx context.Context) (map[string]bool, er
 	defer rows.Close()
 	out := make(map[string]bool)
 	for rows.Next() {
-		var targetRef, errText string
-		if err := rows.Scan(&targetRef, &errText); err != nil {
+		var targetRef, pushedSHA, errText string
+		if err := rows.Scan(&targetRef, &pushedSHA, &errText); err != nil {
 			return nil, err
 		}
+		if pushedSHA != "" {
+			out[targetRef] = true
+			continue
+		}
+		// Backward-compatible fallback for pre-v0.15.0 succeeded approval rows.
 		if strings.Contains(errText, "dot-push") {
 			continue
 		}

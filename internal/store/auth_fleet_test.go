@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base32"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -646,7 +647,7 @@ func TestFleetDotFreshnessPersistenceAndReconciliation(t *testing.T) {
 
 	// UpdateManagedHostDotFetch with stale config_version must be ignored.
 	fetchedAt := time.Now().UTC().Truncate(time.Second)
-	if err := st.UpdateManagedHostDotFetch(ctx, host.ID, host.ConfigVersion+99, "master", shaOld, shaNew, false, 3, 0, "", fetchedAt); err != nil {
+	if err := st.UpdateManagedHostDotFetch(ctx, host.ID, host.ConfigVersion+99, "master", shaOld, shaNew, false, "", 3, 0, "", "", fetchedAt); err != nil {
 		t.Fatalf("stale UpdateManagedHostDotFetch: %v", err)
 	}
 	snap, _ := st.GetManagedHostSnapshot(ctx, host.ID)
@@ -654,8 +655,8 @@ func TestFleetDotFreshnessPersistenceAndReconciliation(t *testing.T) {
 		t.Fatalf("expected stale config_version fetch write ignored, got %+v", snap)
 	}
 
-	// Matching config_version persists behind/upstream/fetched_at.
-	if err := st.UpdateManagedHostDotFetch(ctx, host.ID, host.ConfigVersion, "master", shaOld, shaNew, false, 3, 0, "", fetchedAt); err != nil {
+	// Matching config_version persists behind/upstream/fetched_at/incoming_json.
+	if err := st.UpdateManagedHostDotFetch(ctx, host.ID, host.ConfigVersion, "master", shaOld, shaNew, false, "", 3, 0, `["2222222 commit"]`, "", fetchedAt); err != nil {
 		t.Fatalf("UpdateManagedHostDotFetch: %v", err)
 	}
 	snap, _ = st.GetManagedHostSnapshot(ctx, host.ID)
@@ -692,7 +693,95 @@ func TestFleetDotFreshnessPersistenceAndReconciliation(t *testing.T) {
 		t.Fatalf("UpsertManagedHostSnapshot moved elsewhere: %v", err)
 	}
 	snap, _ = st.GetManagedHostSnapshot(ctx, host.ID)
-	if snap.DotUpstreamCommit != "" || snap.DotFetchedAt != nil || snap.DotBehind != 0 || snap.DotAhead != 0 {
+	if snap.DotUpstreamCommit != "" || snap.DotFetchedAt != nil || snap.DotBehind != 0 || snap.DotAhead != 0 || snap.DotIncomingJSON != "" {
 		t.Fatalf("expected unrelated commit to clear stale upstream metadata, got %+v", snap)
+	}
+}
+
+func TestFleetBatchAuthSurvivesIdleLockAndDirtyProxmoxGates(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	u, err := st.CreateInitialUser(ctx, "admin", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawTok, err := st.CreateSession(ctx, u.ID, time.Hour, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := st.GetSession(ctx, rawTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("a", 40)
+	v2JSON := `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","lock_held":false}`
+
+	host, err := st.CreateManagedHost(ctx, ManagedHost{
+		Name: "arch-clean", Address: "192.0.2.50", SSHPort: 22, SSHUser: "ops", Enabled: true, AllowRemoteApply: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.UpsertManagedHostSnapshot(ctx, ManagedHostSnapshot{
+		HostID: host.ID, Reachable: true, DotTracked: true, DotBranch: "master", DotCommit: sha,
+	}, host.ConfigVersion)
+	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, TendSnapshotUpdate{
+		Version: "0.3.0", TendBin: TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, LockHeld: false, TendJSON: v2JSON,
+	})
+
+	// 1. Durable batch auth survives session idle-lock!
+	batch, err := st.CreateFleetBatch(ctx, "upd-batch-1", "admin", sess.TokenHash, 2*time.Hour)
+	if err != nil {
+		t.Fatalf("CreateFleetBatch: %v", err)
+	}
+	batchJob, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, batch.ID, "run-batch-1", sha, "full", 0, nil)
+	if err != nil {
+		t.Fatalf("CreateTendRunJob batch: %v", err)
+	}
+	standaloneJob, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-single-1", sha, "full", 0, nil)
+	if err != nil {
+		t.Fatalf("CreateTendRunJob standalone: %v", err)
+	}
+	if _, err := st.LockSession(ctx, rawTok); err != nil {
+		t.Fatalf("LockSession: %v", err)
+	}
+	if _, _, err := st.StartMutationJob(ctx, standaloneJob.ID); !errors.Is(err, ErrSessionLocked) {
+		t.Fatalf("expected standalone job to fail with ErrSessionLocked after lock, got %v", err)
+	}
+	if _, _, err := st.StartMutationJob(ctx, batchJob.ID); err != nil {
+		t.Fatalf("expected batch job to survive idle lock, got %v", err)
+	}
+
+	if _, err := st.UnlockSession(ctx, rawTok, "password", "password123"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Dirty dot blocks full mode, allows os_only mode!
+	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, TendSnapshotUpdate{
+		Version: "0.3.0", TendBin: TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true,
+		DotDirtySet: true, DotDirty: true, DotDirtyFiles: " M config/arcus/foo", TendJSON: v2JSON,
+	})
+	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-dirty-full", sha, "full", 0, nil); err == nil {
+		t.Fatal("expected full tend_run rejected on dirty dot")
+	}
+	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-dirty-os", "", "os_only", 0, nil); err != nil {
+		t.Fatalf("expected os_only allowed on dirty dot, got %v", err)
+	}
+
+	// 3. Proxmox blocks packages-enabled tend_run; Schema v1 blocks all tend_run.
+	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, TendSnapshotUpdate{
+		Version: "0.3.0", TendBin: TendBinaryPackage, OSBackend: "apt", Proxmox: true, SudoProbed: true, SudoReady: true,
+		DotDirtySet: true, DotDirty: false, TendJSON: v2JSON,
+	})
+	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-pve", sha, "full", 0, nil); err == nil {
+		t.Fatal("expected Proxmox host rejected for tend_run")
+	}
+	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, TendSnapshotUpdate{
+		Version: "0.1.0", TendBin: TendBinaryLocal, OSBackend: "pacman", Proxmox: false, SudoProbed: true, SudoReady: true,
+		TendJSON: `{"schema_version":1,"tend_version":"0.1.0","lock_held":false}`,
+	})
+	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-v1", sha, "full", 0, nil); err == nil {
+		t.Fatal("expected Schema v1 host rejected for tend_run")
 	}
 }

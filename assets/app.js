@@ -26,8 +26,6 @@
   let confirmRestoreFocus = null;
   let fleetRefreshDeferred = false;
   let fleetInspectorForceDeferred = false;
-  let rackArcusRefreshDeferred = false;
-  let rackArcusForceDeferred = false;
 
   function isConfirmModalOpen() {
     const modal = document.getElementById("bp-confirm-modal");
@@ -79,8 +77,6 @@
     if (!cancelled) {
       fleetRefreshDeferred = false;
       fleetInspectorForceDeferred = false;
-      rackArcusRefreshDeferred = false;
-      rackArcusForceDeferred = false;
       return;
     }
     if (fleetInspectorForceDeferred) {
@@ -89,13 +85,7 @@
     }
     if (fleetRefreshDeferred && !fleetRefreshInFlight) {
       fleetRefreshDeferred = false;
-      refreshFleetViews();
-    }
-    if (rackArcusRefreshDeferred || rackArcusForceDeferred) {
-      const forceRack = rackArcusForceDeferred;
-      rackArcusRefreshDeferred = false;
-      rackArcusForceDeferred = false;
-      refreshRackArcusInspector(forceRack);
+      scheduleFleetLiveRefresh();
     }
   }
 
@@ -163,32 +153,6 @@
         return;
       }
     }
-    const batchForm = e.target.closest("form[data-fleet-batch-apply-form]");
-    if (batchForm && !isHTMXForm(batchForm)) {
-      if (batchForm.dataset.confirmed === "1") {
-        delete batchForm.dataset.confirmed;
-        return;
-      }
-      e.preventDefault();
-      const checked = [...batchForm.querySelectorAll('input[name="preview_job_ids"]:checked')];
-      if (checked.length === 0) {
-        showToast("Select at least one reviewed preview to apply.", true);
-        return;
-      }
-      const lines = checked.map((cb) => "• " + (cb.dataset.previewSummary || "#" + cb.value));
-      const msg = `Apply ${checked.length} reviewed preview${checked.length === 1 ? "" : "s"} sequentially?\n\n${lines.join("\n")}`;
-      const needTOTP = batchForm.dataset.confirmTotp === "true";
-      openConfirmModal(
-        msg,
-        (totpCode) => {
-          if (needTOTP && totpCode) setHiddenField(batchForm, "totp_code", totpCode);
-          batchForm.dataset.confirmed = "1";
-          batchForm.requestSubmit();
-        },
-        needTOTP
-      );
-      return;
-    }
     const form = e.target.closest("form[data-confirm]");
     if (!form || isHTMXForm(form)) return;
     if (form.dataset.confirmed === "1") {
@@ -209,12 +173,32 @@
   });
 
   document.addEventListener("htmx:confirm", (e) => {
-    const msg = e.detail?.elt?.dataset?.confirm;
+    const elt = e.detail?.elt;
+    if (!elt) return;
+    if (elt.matches?.("form[data-aur-approve-form]")) {
+      const expected = elt.dataset.expectedPkgbase || "";
+      const typed = elt.querySelector('input[name="confirm_pkgbase"]')?.value?.trim() || "";
+      if (expected && typed !== expected) {
+        e.preventDefault();
+        showToast(`Type "${expected}" exactly to confirm AUR approval.`, true);
+        elt.querySelector('input[name="confirm_pkgbase"]')?.focus();
+        return;
+      }
+    }
+    const msg = elt.dataset?.confirm;
     if (!msg) return;
     e.preventDefault();
-    openConfirmModal(msg, () => {
-      e.detail.issueRequest(true);
-    });
+    const needTOTP = elt.dataset.confirmTotp === "true";
+    openConfirmModal(
+      msg,
+      (totpCode) => {
+        if (needTOTP && totpCode && elt.tagName === "FORM") {
+          setHiddenField(elt, "totp_code", totpCode);
+        }
+        e.detail.issueRequest(true);
+      },
+      needTOTP
+    );
   });
 
   let lastPortClickTs = -1000;
@@ -2382,10 +2366,38 @@
     }
   });
 
-  // --- Fleet (arcus) Sub-Tabs, Batch Actions & Non-Destructive Live Refresh ---
-  let fleetJobPollTimer = null;
+  // --- Fleet Sub-Tabs, Update Fleet Modal & Single-Fetch OOB Live Refresh ---
   let fleetRefreshInFlight = false;
+  let fleetRefreshDebounce = null;
   let fleetInspGen = 0;
+
+  function isFleetUpdateModalOpen() {
+    const modal = document.getElementById("fleet-update-modal");
+    return Boolean(modal && !modal.hidden);
+  }
+
+  function openFleetUpdateModal() {
+    const modal = document.getElementById("fleet-update-modal");
+    if (!modal) return;
+    modal.hidden = false;
+    const totp = modal.querySelector("#fleet-update-totp");
+    if (totp) {
+      totp.value = "";
+      totp.focus();
+    }
+  }
+
+  function closeFleetUpdateModal() {
+    const modal = document.getElementById("fleet-update-modal");
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    const totp = modal.querySelector("#fleet-update-totp");
+    if (totp) totp.value = "";
+    if (fleetRefreshDeferred && !fleetRefreshInFlight) {
+      fleetRefreshDeferred = false;
+      scheduleFleetLiveRefresh();
+    }
+  }
 
   function activateFleetTab(root, targetTab) {
     if (!root || !targetTab) return;
@@ -2408,33 +2420,20 @@
     });
   }
 
-  function syncFleetSelectionBar() {
-    const page = document.getElementById("fleet-page");
-    if (!page) return;
-    const boxes = [...document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]')];
-    const checked = boxes.filter((cb) => cb.checked);
-    const filterBar = page.querySelector("[data-fleet-filter-bar]");
-    const selBar = page.querySelector("[data-fleet-selection-bar]");
-    const countEl = page.querySelector("[data-fleet-selection-count]");
-    const selAll = page.querySelector("[data-fleet-select-all]");
-    if (filterBar && selBar) {
-      const hasSel = checked.length > 0;
-      filterBar.hidden = hasSel;
-      selBar.hidden = !hasSel;
-    }
-    if (countEl) {
-      countEl.textContent = `${checked.length} selected`;
-    }
-    if (selAll) {
-      selAll.checked = boxes.length > 0 && checked.length === boxes.length;
-      selAll.indeterminate = checked.length > 0 && checked.length < boxes.length;
-    }
-  }
-
   document.addEventListener("click", (e) => {
     const openAddHost = document.querySelector("details[data-fleet-add-host][open]");
     if (openAddHost && !openAddHost.contains(e.target)) {
       openAddHost.removeAttribute("open");
+    }
+
+    if (e.target.closest?.("[data-fleet-update-modal-open]")) {
+      openFleetUpdateModal();
+      return;
+    }
+
+    if (e.target.closest?.("[data-fleet-update-modal-close]") || e.target.id === "fleet-update-modal") {
+      closeFleetUpdateModal();
+      return;
     }
 
     const tabBtn = e.target.closest?.("[data-fleet-tab]");
@@ -2459,7 +2458,7 @@
     }
 
     const hostRow = e.target.closest?.("tr[data-fleet-host-row]");
-    if (hostRow && !e.target.closest?.("input, label, a, button, select, textarea")) {
+    if (hostRow && !e.target.closest?.("[data-fleet-row-action], input, label, a, button, select, textarea")) {
       const link = hostRow.querySelector("[data-fleet-row-link]");
       if (link) {
         syncFleetSelectedRow(hostRow.dataset.fleetHostRow);
@@ -2468,199 +2467,23 @@
       return;
     }
 
-    const clearSelBtn = e.target.closest?.("[data-fleet-clear-selection]");
-    if (clearSelBtn) {
-      document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]').forEach((cb) => {
-        cb.checked = false;
-      });
-      syncFleetSelectionBar();
-      return;
-    }
-
     const reloadBtn = e.target.closest?.("[data-fleet-reload-inspector]");
     if (reloadBtn) {
-      const rackWrap = reloadBtn.closest("#rack-arcus-inspector");
-      if (rackWrap) {
-        refreshRackArcusInspector(true);
-      } else {
-        reloadFleetInspectorForce();
-      }
+      reloadFleetInspectorForce();
       return;
-    }
-
-    const refreshAllBtn = e.target.closest?.("[data-fleet-refresh-all]");
-    if (refreshAllBtn) {
-      const allIDs = [...document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]')].map((cb) => cb.value);
-      if (allIDs.length === 0) return;
-      submitFleetBatch(refreshAllBtn.dataset.fleetRefreshAll, null, allIDs);
-      return;
-    }
-
-    const batchBtn = e.target.closest?.("[data-fleet-batch-action]");
-    if (batchBtn) {
-      submitFleetBatch(batchBtn.dataset.fleetBatchAction, null);
-      return;
-    }
-
-    const mergeBtn = e.target.closest?.("[data-fleet-batch-merge]");
-    if (mergeBtn) {
-      const checkedBoxes = [...document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]:checked')];
-      if (checkedBoxes.length === 0) {
-        showToast("Select at least one host first", true);
-        return;
-      }
-      const sha = document.getElementById("fleet-batch-pinned-sha")?.value?.trim() || "";
-      if (!/^[0-9a-f]{40}$/.test(sha)) {
-        showToast("Enter a valid 40-char lowercase hex commit SHA", true);
-        return;
-      }
-      const names = checkedBoxes.map((cb) => cb.dataset.hostName || `#${cb.value}`);
-      const ids = checkedBoxes.map((cb) => cb.value);
-      const msg =
-        `Fast-forward merge dot to ${sha.slice(0, 10)} and run arcus apply -n -json on ${names.length} host${names.length === 1 ? "" : "s"}?\n\n` +
-        names.map((n) => "• " + n).join("\n") +
-        "\n\nMerging dot updates live symlinked home dotfiles immediately.";
-      const needTOTP = mergeBtn.dataset.confirmTotp === "true";
-      openConfirmModal(
-        msg,
-        (totpCode) => {
-          submitFleetBatch(mergeBtn.dataset.fleetBatchMerge, sha, ids, totpCode);
-        },
-        needTOTP
-      );
     }
   });
 
-  document.addEventListener("change", (e) => {
-    const selAll = e.target.closest?.("[data-fleet-select-all]");
-    if (selAll) {
-      document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]').forEach((cb) => {
-        cb.checked = selAll.checked;
-      });
-      syncFleetSelectionBar();
-      return;
-    }
-    if (e.target.matches?.('#fleet-host-table-body input[name="host_ids"]')) {
-      syncFleetSelectionBar();
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && isFleetUpdateModalOpen()) {
+      closeFleetUpdateModal();
     }
   });
 
-  function submitFleetBatch(actionURL, pinnedSHA, explicitIDs = null, totpCode = "") {
-    const checked =
-      explicitIDs ||
-      [...document.querySelectorAll('#fleet-host-table-body input[name="host_ids"]:checked')].map((cb) => cb.value);
-    if (checked.length === 0) {
-      showToast("Select at least one host first", true);
-      return;
-    }
-    const form = document.createElement("form");
-    form.method = "POST";
-    form.action = actionURL;
-    const retInp = document.createElement("input");
-    retInp.type = "hidden";
-    retInp.name = "return_to";
-    retInp.value = window.location.pathname + window.location.search;
-    form.appendChild(retInp);
-    if (totpCode) {
-      const codeInp = document.createElement("input");
-      codeInp.type = "hidden";
-      codeInp.name = "totp_code";
-      codeInp.value = totpCode;
-      form.appendChild(codeInp);
-    }
-    checked.forEach((id) => {
-      const inp = document.createElement("input");
-      inp.type = "hidden";
-      inp.name = "host_ids";
-      inp.value = id;
-      form.appendChild(inp);
-    });
-    if (pinnedSHA !== null) {
-      if (!/^[0-9a-f]{40}$/.test(pinnedSHA)) {
-        showToast("Enter a valid 40-char lowercase hex commit SHA", true);
-        return;
-      }
-      const shaInp = document.createElement("input");
-      shaInp.type = "hidden";
-      shaInp.name = "pinned_sha";
-      shaInp.value = pinnedSHA;
-      form.appendChild(shaInp);
-    }
-    document.body.appendChild(form);
-    form.submit();
-  }
-
-  function syncFleetJobPoller() {
-    const activeBox = document.getElementById("fleet-active-jobs");
-    const hasActive = activeBox?.dataset.hasActiveJobs === "true";
-    if (hasActive && !fleetJobPollTimer) {
-      fleetJobPollTimer = setInterval(() => {
-        refreshFleetViews();
-      }, 3000);
-    } else if (!hasActive && fleetJobPollTimer) {
-      clearInterval(fleetJobPollTimer);
-      fleetJobPollTimer = null;
-    }
-  }
-
-  function stopFleetJobPoller() {
-    if (fleetJobPollTimer) {
-      clearInterval(fleetJobPollTimer);
-      fleetJobPollTimer = null;
-    }
-  }
-
+  // Never treat expanded <details> (Config drift / Needs rebuild) as active text editing.
   function isEditingContainer(el) {
     if (!el) return false;
-    if (el.contains(document.activeElement) && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) {
-      return true;
-    }
-    return !!el.querySelector("details[open]");
-  }
-
-  async function refreshRackArcusInspector(force = false) {
-    const rackArcus = document.getElementById("rack-arcus-inspector");
-    const hostId = rackArcus?.dataset.arcusRackHostId;
-    if (!rackArcus || !hostId) return;
-    const panel = rackArcus.closest("#bp-dev-panel-arcus");
-    if (panel && panel.hidden) return;
-    // Never silently hot-swap an open reviewed preview/Apply form out from under the admin.
-    if (!force && rackArcus.querySelector("[data-reviewed-preview-id]")) {
-      const banner = rackArcus.querySelector("[data-fleet-stale-banner]");
-      if (banner) banner.hidden = false;
-      return;
-    }
-    if (isConfirmModalOpen()) {
-      rackArcusRefreshDeferred = true;
-      if (force) rackArcusForceDeferred = true;
-      return;
-    }
-    if (!force && isEditingContainer(rackArcus)) return;
-    const curTab = rackArcus.querySelector("[data-fleet-tabs-root]")?.dataset.activeTab || "overview";
-    const gen = ++fleetInspGen;
-    try {
-      const res = await fetch(`/fleet/hosts/${encodeURIComponent(hostId)}/inspector?embed=rack&tab=${encodeURIComponent(curTab)}`, {
-        headers: { "HX-Request": "true", "X-Backplane-Passive": "1" },
-      });
-      if (res.status === 423 || res.headers.get("X-Backplane-Locked") === "true") {
-        showLockOverlay("idle");
-        return;
-      }
-      if (!res.ok) return;
-      const html = await res.text();
-      const latestEl = document.getElementById("rack-arcus-inspector");
-      if (!latestEl || gen !== fleetInspGen || latestEl.dataset.arcusRackHostId !== hostId) return;
-      if (isConfirmModalOpen()) {
-        rackArcusRefreshDeferred = true;
-        if (force) rackArcusForceDeferred = true;
-        return;
-      }
-      if (!force && (isEditingContainer(latestEl) || latestEl.querySelector("[data-reviewed-preview-id]"))) return;
-      latestEl.innerHTML = html;
-      if (window.htmx) window.htmx.process(latestEl);
-    } catch {
-      // Ignore transient refresh errors; next SSE tick will retry.
-    }
+    return Boolean(el.contains(document.activeElement) && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName));
   }
 
   async function reloadFleetInspectorForce() {
@@ -2692,126 +2515,95 @@
     }
   }
 
+  function scheduleFleetLiveRefresh() {
+    if (!document.getElementById("fleet-page")) return;
+    if (fleetRefreshDebounce) return;
+    fleetRefreshDebounce = setTimeout(() => {
+      fleetRefreshDebounce = null;
+      refreshFleetViews();
+    }, 150);
+  }
+
   async function refreshFleetViews() {
     const page = document.getElementById("fleet-page");
-    if (!page || fleetRefreshInFlight) return;
+    if (!page || fleetRefreshInFlight) {
+      if (page && fleetRefreshInFlight) fleetRefreshDeferred = true;
+      return;
+    }
     fleetRefreshInFlight = true;
     try {
-      const qs = window.location.search || "";
-      const passive = { headers: { "X-Backplane-Passive": "1" } };
-      const [sumRes, jobsRes, tblRes, appRes, aurRes] = await Promise.all([
-        fetch("/fleet/summary-fragment" + qs, passive),
-        fetch("/fleet/jobs/active-fragment", passive),
-        fetch("/fleet/table-fragment" + qs, passive),
-        fetch("/fleet/approvals-fragment" + qs, passive),
-        fetch("/fleet/aur-fragment" + qs, passive),
-      ]);
-      if ([sumRes, jobsRes, tblRes, appRes, aurRes].some((r) => r.status === 423 || r.headers.get("X-Backplane-Locked") === "true")) {
+      const params = new URLSearchParams(window.location.search);
+      const insp = document.getElementById("fleet-host-inspector");
+      const root = insp?.querySelector("[data-fleet-tabs-root]");
+      const hostId = root?.dataset.fleetInspectorHostId || page.dataset.selectedHostId || "";
+      const curTab = root?.dataset.activeTab || "overview";
+      if (hostId) params.set("host", hostId);
+      if (curTab) params.set("tab", curTab);
+
+      const hasOpenPreview = Boolean(insp?.querySelector("[data-reviewed-preview-id]"));
+      const skipInspector = !insp || !hostId || hasOpenPreview || curTab === "settings" || isEditingContainer(insp);
+      if (skipInspector) {
+        params.set("skip_inspector", "1");
+      }
+      if (hasOpenPreview) {
+        const banner = insp.querySelector("[data-fleet-stale-banner]");
+        if (banner) banner.hidden = false;
+      }
+
+      const gen = ++fleetInspGen;
+      const res = await fetch("/fleet/live-fragment?" + params.toString(), {
+        headers: { "X-Backplane-Passive": "1" },
+      });
+      if (res.status === 423 || res.headers.get("X-Backplane-Locked") === "true") {
         showLockOverlay("idle");
         return;
       }
-      if (sumRes.ok) {
-        const html = await sumRes.text();
-        const sumEl = document.getElementById("fleet-summary-strip");
-        if (sumEl) sumEl.innerHTML = html;
+      if (!res.ok) return;
+      const html = await res.text();
+      if (isConfirmModalOpen()) {
+        fleetRefreshDeferred = true;
+        return;
       }
-      if (jobsRes.ok) {
-        const html = await jobsRes.text();
-        if (isConfirmModalOpen()) {
-          fleetRefreshDeferred = true;
-        } else {
-          const jobsEl = document.getElementById("fleet-active-jobs");
-          if (jobsEl) {
-            const count = parseInt(jobsRes.headers.get("X-Fleet-Active-Count") || "0", 10);
-            jobsEl.dataset.hasActiveJobs = count > 0 ? "true" : "false";
-            jobsEl.innerHTML = html;
-            if (window.htmx) window.htmx.process(jobsEl);
-          }
+      const tpl = document.createElement("template");
+      tpl.innerHTML = html;
+
+      const swapRegion = (id, guardFn) => {
+        const incoming = tpl.content.querySelector(`[data-fleet-oob="${id}"]`);
+        const target = document.getElementById(id);
+        if (!incoming || !target) return;
+        if (guardFn && !guardFn(target, incoming)) return;
+        if (id === "fleet-active-jobs") {
+          target.dataset.hasActiveJobs = incoming.dataset.hasActiveJobs || "false";
         }
-      }
-      if (tblRes.ok) {
-        const html = await tblRes.text();
-        const tbody = document.getElementById("fleet-host-table-body");
-        if (tbody) {
-          const checkedIDs = new Set([...tbody.querySelectorAll('input[name="host_ids"]:checked')].map((cb) => cb.value));
-          tbody.innerHTML = html;
-          tbody.querySelectorAll('input[name="host_ids"]').forEach((cb) => {
-            if (checkedIDs.has(cb.value)) cb.checked = true;
-          });
-          syncFleetSelectionBar();
-          if (window.htmx) window.htmx.process(tbody);
-        }
-      }
-      if (appRes.ok) {
-        const html = await appRes.text();
-        if (isConfirmModalOpen()) {
-          fleetRefreshDeferred = true;
-        } else {
-          const appEl = document.getElementById("fleet-batch-approvals");
-          if (appEl) {
-            const checkedPreviews = new Set([...appEl.querySelectorAll('input[name="preview_job_ids"]:checked')].map((cb) => cb.value));
-            appEl.innerHTML = html;
-            appEl.querySelectorAll('input[name="preview_job_ids"]').forEach((cb) => {
-              if (checkedPreviews.has(cb.value)) cb.checked = true;
-            });
-            if (window.htmx) window.htmx.process(appEl);
-          }
-        }
-      }
-      if (aurRes.ok) {
-        const html = await aurRes.text();
-        const aurEl = document.getElementById("fleet-pending-aur");
-        if (aurEl) {
-          if (isConfirmModalOpen()) {
-            fleetRefreshDeferred = true;
-          } else if (!aurEl.querySelector("details[open]") && !isEditingContainer(aurEl)) {
-            aurEl.innerHTML = html;
-            if (window.htmx) window.htmx.process(aurEl);
-          }
-        }
-      }
-      const insp = document.getElementById("fleet-host-inspector");
-      const root = insp?.querySelector("[data-fleet-tabs-root]");
-      const hostId = root?.dataset.fleetInspectorHostId;
-      const curTab = root?.dataset.activeTab || "overview";
-      if (insp && hostId) {
-        if (isConfirmModalOpen()) {
-          fleetRefreshDeferred = true;
-        } else if (insp.querySelector("[data-reviewed-preview-id]")) {
-          // Never silently hot-swap an open reviewed preview / Apply form out from under the admin.
-          const banner = insp.querySelector("[data-fleet-stale-banner]");
-          if (banner) banner.hidden = false;
-        } else if (curTab !== "settings" && !isEditingContainer(insp)) {
-          const gen = ++fleetInspGen;
-          const inspRes = await fetch(`/fleet/hosts/${encodeURIComponent(hostId)}/inspector?tab=${encodeURIComponent(curTab)}`);
-          if (inspRes.ok) {
-            const html = await inspRes.text();
-            const latestInsp = document.getElementById("fleet-host-inspector");
-            const latestRoot = latestInsp?.querySelector("[data-fleet-tabs-root]");
-            if (isConfirmModalOpen()) {
-              fleetRefreshDeferred = true;
-            } else if (
-              latestInsp &&
-              gen === fleetInspGen &&
-              latestRoot?.dataset.fleetInspectorHostId === hostId &&
-              latestRoot?.dataset.activeTab === curTab &&
-              !isEditingContainer(latestInsp) &&
-              !latestInsp.querySelector("[data-reviewed-preview-id]")
-            ) {
-              latestInsp.innerHTML = html;
-              if (window.htmx) window.htmx.process(latestInsp);
-            }
-          }
-        }
+        target.innerHTML = incoming.innerHTML;
+        if (window.htmx) window.htmx.process(target);
+      };
+
+      swapRegion("fleet-verdict-bar");
+      swapRegion("fleet-active-jobs");
+      swapRegion("fleet-needs-you", (target) => !target.querySelector("details[open]") && !isEditingContainer(target));
+      swapRegion("fleet-host-table-body");
+      swapRegion("fleet-update-modal-body", () => !isFleetUpdateModalOpen());
+      if (!skipInspector) {
+        swapRegion("fleet-host-inspector", (target, incoming) => {
+          const latestRoot = target.querySelector("[data-fleet-tabs-root]");
+          return (
+            gen === fleetInspGen &&
+            incoming.dataset.inspectorHostId === hostId &&
+            latestRoot?.dataset.fleetInspectorHostId === hostId &&
+            latestRoot?.dataset.activeTab === curTab &&
+            !isEditingContainer(target) &&
+            !target.querySelector("[data-reviewed-preview-id]")
+          );
+        });
       }
     } catch {
       // Ignore transient network errors.
     } finally {
       fleetRefreshInFlight = false;
-      syncFleetJobPoller();
       if (fleetRefreshDeferred && !isConfirmModalOpen()) {
         fleetRefreshDeferred = false;
-        refreshFleetViews();
+        scheduleFleetLiveRefresh();
       }
     }
   }
@@ -2902,9 +2694,13 @@
     }
     setLockCardError(card, "");
     closeConfirmModal(false);
+    closeFleetUpdateModal();
+    if (fleetRefreshDebounce) {
+      clearTimeout(fleetRefreshDebounce);
+      fleetRefreshDebounce = null;
+    }
     hidePortCard();
     if (sseController) sseController.pause();
-    stopFleetJobPoller();
     document.body.classList.add("bp-locked");
     ov.hidden = false;
     switchLockCardMethod(card, card?.dataset.lockDefaultMethod || "password");
@@ -2922,7 +2718,7 @@
     lastServerPingAt = Date.now();
     hasUnreportedActivity = false;
     if (sseController) sseController.resume();
-    syncFleetJobPoller();
+    scheduleFleetLiveRefresh();
   }
 
   async function lockSessionNow(reason = "manual") {
@@ -3149,6 +2945,12 @@
 
   function startFallbackPolling() {
     if (fallbackTimer) return;
+    if (document.getElementById("fleet-page")) {
+      fallbackTimer = setInterval(() => {
+        scheduleFleetLiveRefresh();
+      }, 10000);
+      return;
+    }
     const rawSec = parseInt(document.body?.dataset?.refreshSec || "0", 10);
     if (!rawSec || rawSec < 2) return;
     fallbackTimer = setInterval(() => {
@@ -3185,7 +2987,6 @@
         activeES = null;
       }
       stopFallbackPolling();
-      stopFleetJobPoller();
     }
 
     function open() {
@@ -3210,10 +3011,9 @@
         // Refresh from SQLite only on actual SSE reconnects, never on initial page open.
         if (hasConnectedOnce) {
           if (document.getElementById("fleet-page")) {
-            refreshFleetViews();
+            scheduleFleetLiveRefresh();
           } else if (document.getElementById("rack-studio")) {
             patchRackTelemetry();
-            refreshRackArcusInspector();
           } else {
             document.body.dispatchEvent(new CustomEvent("backplane:refresh", { detail: { topic: "reconnect" } }));
           }
@@ -3224,13 +3024,8 @@
       const handleUpdate = (topic) => {
         if (isLockOverlayOpen()) return;
         if (topic === "fleet") {
-          if (document.getElementById("rack-studio")) {
-            refreshRackArcusInspector();
-            return;
-          }
           if (document.getElementById("fleet-page")) {
-            refreshFleetViews();
-            return;
+            scheduleFleetLiveRefresh();
           }
           return;
         }
@@ -3322,8 +3117,6 @@
     syncWidgetFormFields();
     connectSSE();
     startClock();
-    syncFleetJobPoller();
-    syncFleetSelectionBar();
     initLockAndAuthControls();
     document.documentElement.dataset.bpReady = "1";
 
@@ -3345,6 +3138,20 @@
     if (rackId) {
       refreshRackElevations(rackId);
     }
+  });
+
+  document.body.addEventListener("bpToast", (e) => {
+    const detail = e.detail || {};
+    if (detail.message) {
+      showToast(String(detail.message), Boolean(detail.isError));
+    }
+  });
+
+  document.body.addEventListener("bpFleetDirty", () => {
+    if (isFleetUpdateModalOpen()) {
+      closeFleetUpdateModal();
+    }
+    scheduleFleetLiveRefresh();
   });
 
   // Prevent out-of-order elevation refreshes from undoing a newer Front/Rear/Split face switch.

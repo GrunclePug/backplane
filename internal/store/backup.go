@@ -1306,6 +1306,7 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 		}
 		deletes := []string{
 			`DELETE FROM fleet_jobs`,
+			`DELETE FROM fleet_batches`,
 			`DELETE FROM managed_host_snapshots`,
 			`DELETE FROM managed_hosts`,
 			`DELETE FROM dashboard_widgets`,

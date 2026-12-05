@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -433,8 +434,8 @@ func (s *Store) ClearHostReconcile(ctx context.Context, hostID int64) error {
 
 const selectSnapshotCols = `
 	host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
-	dot_tracked, dot_repo_root, dot_branch, dot_commit, dot_dirty,
-	dot_upstream_commit, dot_behind, dot_ahead, dot_fetched_at, dot_fetch_error,
+	dot_tracked, dot_repo_root, dot_branch, dot_commit, dot_dirty, dot_dirty_files,
+	dot_upstream_commit, dot_behind, dot_ahead, dot_fetched_at, dot_fetch_error, dot_incoming_json,
 	pending_steps, pending_plan_hash,
 	requires_interactive, doctor_issues, doctor_repairable, last_error, status_json,
 	tend_version, tend_bin, tend_os_backend, tend_proxmox, tend_sudo_probed, tend_sudo_ready,
@@ -493,10 +494,10 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO managed_host_snapshots (
 			host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
-			dot_tracked, dot_repo_root, dot_branch, dot_commit, dot_dirty,
+			dot_tracked, dot_repo_root, dot_branch, dot_commit, dot_dirty, dot_dirty_files,
 			pending_steps, pending_plan_hash,
 			requires_interactive, doctor_issues, doctor_repairable, last_error, status_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(host_id) DO UPDATE SET
 			checked_at = excluded.checked_at,
 			reachable = excluded.reachable,
@@ -511,6 +512,7 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 			dot_branch = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_branch ELSE managed_host_snapshots.dot_branch END,
 			dot_commit = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_commit ELSE managed_host_snapshots.dot_commit END,
 			dot_dirty = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_dirty ELSE managed_host_snapshots.dot_dirty END,
+			dot_dirty_files = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_dirty_files ELSE managed_host_snapshots.dot_dirty_files END,
 			dot_upstream_commit = CASE
 				WHEN excluded.reachable = 0 OR excluded.busy != 0 THEN managed_host_snapshots.dot_upstream_commit
 				WHEN excluded.dot_tracked = 0 THEN ''
@@ -541,6 +543,12 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 				WHEN excluded.dot_commit = managed_host_snapshots.dot_commit THEN managed_host_snapshots.dot_fetch_error
 				ELSE ''
 			END,
+			dot_incoming_json = CASE
+				WHEN excluded.reachable = 0 OR excluded.busy != 0 THEN managed_host_snapshots.dot_incoming_json
+				WHEN excluded.dot_tracked = 0 THEN ''
+				WHEN excluded.dot_commit = managed_host_snapshots.dot_commit THEN managed_host_snapshots.dot_incoming_json
+				ELSE ''
+			END,
 			pending_steps = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.pending_steps ELSE managed_host_snapshots.pending_steps END,
 			pending_plan_hash = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.pending_plan_hash ELSE managed_host_snapshots.pending_plan_hash END,
 			requires_interactive = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.requires_interactive ELSE managed_host_snapshots.requires_interactive END,
@@ -551,7 +559,7 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 			tend_lock_held = CASE WHEN managed_host_snapshots.tend_version <> '' THEN 1 ELSE managed_host_snapshots.tend_lock_held END`,
 		snap.HostID, snap.CheckedAt.UTC(), boolToInt(snap.Reachable), boolToInt(snap.Busy),
 		boolToInt(snap.SudoProbed), boolToInt(snap.SudoReady), snap.ArcusVersion, snap.OSBackend, snap.StateDir,
-		boolToInt(snap.DotTracked), snap.DotRepoRoot, snap.DotBranch, snap.DotCommit, boolToInt(snap.DotDirty),
+		boolToInt(snap.DotTracked), snap.DotRepoRoot, snap.DotBranch, snap.DotCommit, boolToInt(snap.DotDirty), snap.DotDirtyFiles,
 		snap.PendingSteps, snap.PendingPlanHash, boolToInt(snap.RequiresInteractive),
 		snap.DoctorIssues, snap.DoctorRepairable, snap.LastError, snap.StatusJSON,
 	)
@@ -568,8 +576,9 @@ func (s *Store) UpdateManagedHostDotFetch(
 	hostID, expectedConfigVersion int64,
 	branch, localCommit, upstreamCommit string,
 	dirty bool,
+	dirtyFiles string,
 	behind, ahead int,
-	fetchErr string,
+	incomingJSON, fetchErr string,
 	fetchedAt time.Time,
 ) error {
 	if fetchedAt.IsZero() {
@@ -610,16 +619,51 @@ func (s *Store) UpdateManagedHostDotFetch(
 		 SET dot_branch = CASE WHEN ? <> '' THEN ? ELSE dot_branch END,
 		     dot_commit = CASE WHEN ? <> '' THEN ? ELSE dot_commit END,
 		     dot_dirty = ?,
+		     dot_dirty_files = ?,
 		     dot_upstream_commit = ?,
 		     dot_behind = ?,
 		     dot_ahead = ?,
 		     dot_fetched_at = ?,
-		     dot_fetch_error = ''
+		     dot_fetch_error = '',
+		     dot_incoming_json = ?
 		 WHERE host_id = ?`,
-		branch, branch, localCommit, localCommit, boolToInt(dirty),
-		upstreamCommit, behind, ahead, fetchedAt.UTC(), hostID,
+		branch, branch, localCommit, localCommit, boolToInt(dirty), dirtyFiles,
+		upstreamCommit, behind, ahead, fetchedAt.UTC(), incomingJSON, hostID,
 	); err != nil {
 		return fmt.Errorf("update dot fetch %d: %w", hostID, err)
+	}
+	return tx.Commit()
+}
+
+// UpdateManagedHostDotPushedSHA records a newly pushed dotfiles approval SHA on a host's
+// snapshot so post-approval refreshes do not wipe upstream freshness back to unfetched.
+func (s *Store) UpdateManagedHostDotPushedSHA(ctx context.Context, hostID, expectedConfigVersion int64, pushedSHA string, at time.Time) error {
+	if err := ValidateHexSHA(pushedSHA, 40); err != nil {
+		return nil
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if expectedConfigVersion > 0 {
+		var curVersion int64
+		if err := tx.QueryRowContext(ctx, `SELECT config_version FROM managed_hosts WHERE id = ?`, hostID).Scan(&curVersion); err != nil || curVersion != expectedConfigVersion {
+			return nil
+		}
+	}
+	_, err = tx.ExecContext(ctx,
+		`UPDATE managed_host_snapshots
+		 SET dot_commit = ?, dot_upstream_commit = ?, dot_behind = 0, dot_ahead = 0,
+		     dot_fetched_at = ?, dot_fetch_error = '', dot_incoming_json = ''
+		 WHERE host_id = ? AND dot_tracked != 0`,
+		pushedSHA, pushedSHA, at.UTC(), hostID,
+	)
+	if err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -698,7 +742,7 @@ const selectFleetJobCols = `
 	j.id, j.host_id, COALESCE(h.name, ''), j.batch_id, j.kind, j.actor, j.session_token_hash, j.status,
 	j.action, j.target_ref, j.force_flag, j.preview_job_id, j.consumed_at,
 	j.host_config_version, j.host_mutation_seq, j.expected_plan_hash, j.result_plan_hash,
-	j.dot_commit_before, j.dot_commit_after, j.run_id, j.plan_json, j.stdout_log, j.stderr_log, j.error_text,
+	j.dot_commit_before, j.dot_commit_after, j.aur_pushed_sha, j.run_id, j.plan_json, j.stdout_log, j.stderr_log, j.error_text,
 	j.created_at, j.started_at, j.finished_at`
 
 func scanFleetJob(scanner interface{ Scan(...any) error }) (FleetJob, error) {
@@ -710,7 +754,7 @@ func scanFleetJob(scanner interface{ Scan(...any) error }) (FleetJob, error) {
 		&j.ID, &j.HostID, &j.HostName, &j.BatchID, &j.Kind, &j.Actor, &j.SessionTokenHash, &j.Status,
 		&j.Action, &j.TargetRef, &force, &previewID, &consumedAt,
 		&j.HostConfigVersion, &j.HostMutationSeq, &j.ExpectedPlanHash, &j.ResultPlanHash,
-		&j.DotCommitBefore, &j.DotCommitAfter, &j.RunID, &j.PlanJSON, &j.StdoutLog, &j.StderrLog, &j.ErrorText,
+		&j.DotCommitBefore, &j.DotCommitAfter, &j.AURPushedSHA, &j.RunID, &j.PlanJSON, &j.StdoutLog, &j.StderrLog, &j.ErrorText,
 		&j.CreatedAt, &startedAt, &finishedAt,
 	); err != nil {
 		return FleetJob{}, err
@@ -1100,29 +1144,21 @@ func (s *Store) CreateMergePlanJob(
 	if err != nil || !snap.DotTracked || strings.TrimSpace(snap.DotRepoRoot) == "" || strings.TrimSpace(snap.StateDir) == "" {
 		return FleetJob{}, fmt.Errorf("%w: run Check first on a host with a tracked dot repo and state_dir", ErrConflict)
 	}
-
-	// Tie pinnedSHA strictly to this host's latest succeeded fetch at its current config_version.
-	var fetchCommitAfter, fetchPlanJSON string
-	var fetchCfgVer int64
-	err = tx.QueryRowContext(ctx,
-		`SELECT dot_commit_after, plan_json, host_config_version
-		 FROM fleet_jobs
-		 WHERE host_id = ? AND kind = 'fetch' AND status = 'succeeded'
-		 ORDER BY id DESC LIMIT 1`,
-		host.ID,
-	).Scan(&fetchCommitAfter, &fetchPlanJSON, &fetchCfgVer)
-	if errors.Is(err, sql.ErrNoRows) {
-		return FleetJob{}, fmt.Errorf("%w: run Fetch on %s before running Merge & Plan", ErrConflict, host.Name)
+	if snap.DotDirty {
+		return FleetJob{}, fmt.Errorf("%w: host %s has uncommitted local changes in dot", ErrConflict, host.Name)
 	}
-	if err != nil {
-		return FleetJob{}, fmt.Errorf("load latest fetch for %s: %w", host.Name, err)
+	if snap.DotAhead > 0 {
+		return FleetJob{}, fmt.Errorf("%w: host %s has %d unpushed local dot commit(s)", ErrConflict, host.Name, snap.DotAhead)
 	}
-	if fetchCfgVer != host.ConfigVersion {
-		return FleetJob{}, fmt.Errorf("%w: host %s configuration changed since last Fetch; run Fetch again", ErrConflict, host.Name)
+	if snap.DotFetchedAt == nil || snap.DotUpstreamCommit == "" || strings.TrimSpace(snap.DotBranch) == "" {
+		return FleetJob{}, fmt.Errorf("%w: run Refresh on %s before running Merge & Plan", ErrConflict, host.Name)
 	}
-	if fetchCommitAfter != pinnedSHA {
-		return FleetJob{}, fmt.Errorf("%w: pinned commit %s does not match %s's latest fetched upstream commit (%s)", ErrConflict, pinnedSHA[:10], host.Name, fetchCommitAfter)
+	if snap.DotUpstreamCommit != pinnedSHA {
+		return FleetJob{}, fmt.Errorf("%w: pinned commit %s does not match %s's latest fetched upstream commit (%s)", ErrConflict, pinnedSHA[:10], host.Name, snap.DotUpstreamCommit)
 	}
+	metaJSON, _ := json.Marshal(struct {
+		Branch string `json:"branch"`
+	}{Branch: snap.DotBranch})
 
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO fleet_jobs (
@@ -1131,7 +1167,7 @@ func (s *Store) CreateMergePlanJob(
 			host_config_version, host_mutation_seq, dot_commit_before, plan_json
 		) VALUES (?, ?, 'merge_plan', ?, ?, 'queued', 'apply', ?, 0, ?, ?, ?, ?)`,
 		host.ID, batchID, actor, sessionTokenHash,
-		pinnedSHA, host.ConfigVersion, host.MutationSeq, snap.DotCommit, fetchPlanJSON,
+		pinnedSHA, host.ConfigVersion, host.MutationSeq, snap.DotCommit, string(metaJSON),
 	)
 	if err != nil {
 		return FleetJob{}, fmt.Errorf("insert merge_plan job: %w", err)
@@ -1187,7 +1223,18 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 		return FleetJob{}, ManagedHost{}, reason
 	}
 
-	if err := verifyUnlockedSessionTx(ctx, tx, job.SessionTokenHash, now); err != nil {
+	if job.BatchID != "" {
+		if err := verifyBatchAuthTx(ctx, tx, job.BatchID, now); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				// Legacy non-fleet_batches batch_id (e.g. batch apply/merge): keep session unlock check.
+				if serr := verifyUnlockedSessionTx(ctx, tx, job.SessionTokenHash, now); serr != nil {
+					return failTx(serr)
+				}
+			} else {
+				return failTx(err)
+			}
+		}
+	} else if err := verifyUnlockedSessionTx(ctx, tx, job.SessionTokenHash, now); err != nil {
 		return failTx(err)
 	}
 	host, err := loadManagedHostTx(ctx, tx, job.HostID)
@@ -1204,6 +1251,12 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 		if snapErr != nil || !snap.DotTracked || strings.TrimSpace(snap.DotRepoRoot) == "" || strings.TrimSpace(snap.StateDir) == "" {
 			return failTx(fmt.Errorf("%w: host snapshot missing tracked dot_repo_root or state_dir", ErrConflict))
 		}
+		if snap.DotDirty {
+			return failTx(fmt.Errorf("%w: host %s has uncommitted local changes in dot", ErrConflict, host.Name))
+		}
+		if snap.DotAhead > 0 {
+			return failTx(fmt.Errorf("%w: host %s has %d unpushed local dot commit(s)", ErrConflict, host.Name, snap.DotAhead))
+		}
 	case "tend_run":
 		if snapErr != nil || strings.TrimSpace(snap.TendVersion) == "" {
 			return failTx(fmt.Errorf("%w: host %s has no detected tend binary; run Refresh first", ErrConflict, host.Name))
@@ -1212,11 +1265,27 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 			return failTx(fmt.Errorf("%w: host %s changed since tend run was queued; refresh and retry", ErrConflict, host.Name))
 		}
 		tendMeta := parseTendSnapshotMeta(snap.TendJSON)
+		if tendMeta.SchemaVersion < 2 {
+			return failTx(fmt.Errorf("%w: host %s runs unsupported tend schema v%d; upgrade tend to v0.2+", ErrConflict, host.Name, tendMeta.SchemaVersion))
+		}
 		if tendMeta.ConfigError != "" {
 			return failTx(fmt.Errorf("%w: host %s has a tend config error (%s); fix config.toml and run Refresh", ErrConflict, host.Name, tendMeta.ConfigError))
 		}
-		if job.Action != "no_packages" && tendMeta.PackagesEnabled && !snap.TendSudoReady {
-			return failTx(fmt.Errorf("%w: host %s tend sudo probe has not passed; configure tend sudoers and run Refresh", ErrConflict, host.Name))
+		if tendMeta.PackagesEnabled {
+			if snap.TendProxmox {
+				return failTx(fmt.Errorf("%w: host %s is Proxmox VE; run pveupgrade manually", ErrConflict, host.Name))
+			}
+			if !snap.TendSudoReady {
+				return failTx(fmt.Errorf("%w: host %s tend sudo probe has not passed; configure tend sudoers and run Refresh", ErrConflict, host.Name))
+			}
+		}
+		if job.Action != "os_only" && tendMeta.DotfilesEnabled {
+			if snap.DotDirty {
+				return failTx(fmt.Errorf("%w: host %s has uncommitted changes in dot; clean dot or run OS packages only", ErrConflict, host.Name))
+			}
+			if snap.DotAhead > 0 && snap.DotBehind > 0 {
+				return failTx(fmt.Errorf("%w: host %s dotfiles branch has diverged (%d ahead, %d behind)", ErrConflict, host.Name, snap.DotAhead, snap.DotBehind))
+			}
 		}
 	case "tend_approve_aur", "tend_restart_service", "tend_restart_t3":
 		if snapErr != nil || strings.TrimSpace(snap.TendVersion) == "" {
@@ -1435,6 +1504,7 @@ type FleetJobCompletion struct {
 	ResultPlanHash        string
 	DotCommitBefore       string
 	DotCommitAfter        string
+	AURPushedSHA          string
 	PlanJSON              string
 	StdoutLog             string
 	StderrLog             string
@@ -1490,22 +1560,22 @@ func (s *Store) CompleteFleetJob(ctx context.Context, jobID int64, c FleetJobCom
 			`UPDATE fleet_jobs
 			 SET status = ?, host_mutation_seq = ?, result_plan_hash = ?,
 			     dot_commit_before = CASE WHEN ? <> '' THEN ? ELSE dot_commit_before END,
-			     dot_commit_after = ?, plan_json = ?, stdout_log = ?, stderr_log = ?,
+			     dot_commit_after = ?, aur_pushed_sha = ?, plan_json = ?, stdout_log = ?, stderr_log = ?,
 			     error_text = ?, finished_at = ?
 			 WHERE id = ?`,
 			c.Status, newSeq, c.ResultPlanHash, c.DotCommitBefore, c.DotCommitBefore,
-			c.DotCommitAfter, c.PlanJSON, c.StdoutLog, c.StderrLog, c.ErrorText, now, jobID,
+			c.DotCommitAfter, c.AURPushedSHA, c.PlanJSON, c.StdoutLog, c.StderrLog, c.ErrorText, now, jobID,
 		)
 	} else {
 		_, err = tx.ExecContext(ctx,
 			`UPDATE fleet_jobs
 			 SET status = ?, result_plan_hash = ?,
 			     dot_commit_before = CASE WHEN ? <> '' THEN ? ELSE dot_commit_before END,
-			     dot_commit_after = ?, plan_json = ?, stdout_log = ?, stderr_log = ?,
+			     dot_commit_after = ?, aur_pushed_sha = ?, plan_json = ?, stdout_log = ?, stderr_log = ?,
 			     error_text = ?, finished_at = ?
 			 WHERE id = ?`,
 			c.Status, c.ResultPlanHash, c.DotCommitBefore, c.DotCommitBefore,
-			c.DotCommitAfter, c.PlanJSON, c.StdoutLog, c.StderrLog, c.ErrorText, now, jobID,
+			c.DotCommitAfter, c.AURPushedSHA, c.PlanJSON, c.StdoutLog, c.StderrLog, c.ErrorText, now, jobID,
 		)
 	}
 	if err != nil {
@@ -1621,8 +1691,8 @@ func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot,
 	if err := scanner.Scan(
 		&snap.HostID, &snap.CheckedAt, &reachable, &busy, &sudoProbed, &sudoReady,
 		&snap.ArcusVersion, &snap.OSBackend, &snap.StateDir,
-		&dotTracked, &snap.DotRepoRoot, &snap.DotBranch, &snap.DotCommit, &dotDirty,
-		&snap.DotUpstreamCommit, &snap.DotBehind, &snap.DotAhead, &dotFetchedAt, &snap.DotFetchError,
+		&dotTracked, &snap.DotRepoRoot, &snap.DotBranch, &snap.DotCommit, &dotDirty, &snap.DotDirtyFiles,
+		&snap.DotUpstreamCommit, &snap.DotBehind, &snap.DotAhead, &dotFetchedAt, &snap.DotFetchError, &snap.DotIncomingJSON,
 		&snap.PendingSteps, &snap.PendingPlanHash, &reqInt,
 		&snap.DoctorIssues, &snap.DoctorRepairable, &snap.LastError, &snap.StatusJSON,
 		&snap.TendVersion, &snap.TendBin, &snap.TendOSBackend, &tendProxmox, &tendSudoProbed, &tendSudoReady,
@@ -1642,7 +1712,7 @@ func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot,
 	snap.TendSudoProbed = tendSudoProbed != 0
 	snap.TendSudoReady = tendSudoReady != 0
 	snap.TendRebootRequired = tendReboot != 0
-	snap.TendT3RestartPending = tendT3 != 0
+	_ = tendT3
 	snap.TendLockHeld = tendLockHeld != 0
 	if dotFetchedAt.Valid {
 		t := dotFetchedAt.Time.UTC()

@@ -15,6 +15,7 @@ type FleetAURDiffViewData struct {
 	Host              store.ManagedHost
 	Diff              fleet.TendAURDiffReport
 	CachedAdvice      *store.AURAICacheEntry
+	OSUpToDate        bool
 	SSHUpgradeCommand string
 	TransportAllowed  bool
 	FleetConfigured   bool
@@ -22,77 +23,193 @@ type FleetAURDiffViewData struct {
 	CanRemoteApprove  bool
 }
 
-templ FleetPendingAURCard(data FleetPageData) {
-	if len(data.PendingAUR) > 0 {
-		{{ needsReview, autoApprove, approvedInDot := splitPendingAUR(data.PendingAUR) }}
-		<section
-			class={ aurCardSectionClass(len(needsReview) > 0) }
-			data-fleet-pending-aur
-		>
-			if len(needsReview) > 0 {
-				<div class="space-y-2.5">
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<div>
-							<h2 class="text-sm font-semibold text-ink flex items-center gap-2">
-								<span>AUR Review Needed ({ strconv.Itoa(len(needsReview)) })</span>
-								if data.SummaryAURFlagged > 0 {
-									<span class="rounded border border-bad/50 bg-bad/20 px-1.5 py-0.5 font-mono text-[11px] font-medium text-red-200">{ strconv.Itoa(data.SummaryAURFlagged) } flagged</span>
+// FleetNeedsYouInbox renders ONLY genuine human decisions and stays completely hidden when empty.
+templ FleetNeedsYouInbox(data FleetPageData) {
+	if data.SummaryNeedsYou > 0 {
+		{{ needsReviewAUR, autoAUR, approvedAUR := splitPendingAUR(data.PendingAUR) }}
+		<section class="rounded-md border border-amber-500/40 bg-panel p-4 space-y-3.5 text-xs" data-fleet-needs-you>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex items-center gap-2">
+					<span class="h-2 w-2 rounded-full bg-warn shrink-0"></span>
+					<h2 class="text-sm font-semibold text-ink">Needs you ({ strconv.Itoa(data.SummaryNeedsYou) })</h2>
+					if data.SummaryAURFlagged > 0 {
+						<span class="rounded border border-bad/50 bg-bad/20 px-1.5 py-0.5 font-mono text-[10px] font-medium text-red-200">{ strconv.Itoa(data.SummaryAURFlagged) } AUR flagged</span>
+					}
+				</div>
+				<span class="text-[11px] text-mute">Only decisions requiring human input; safe updates run via Update Fleet</span>
+			</div>
+			<!-- 1. AUR Reviews Needed -->
+			if len(needsReviewAUR) > 0 {
+				<div class="space-y-2" data-fleet-pending-aur>
+					<div class="text-[11px] font-medium uppercase tracking-wider text-mute">AUR review ({ strconv.Itoa(len(needsReviewAUR)) })</div>
+					for _, item := range needsReviewAUR {
+						@fleetAURItemRow(item)
+					}
+					if len(autoAUR) > 0 || len(approvedAUR) > 0 {
+						<details class="text-[11px] text-mute pt-0.5">
+							<summary class="cursor-pointer select-none hover:text-ink">
+								+ { strconv.Itoa(len(autoAUR)) } clean auto-approve · { strconv.Itoa(len(approvedAUR)) } already approved in <code class="font-mono">dot</code>
+							</summary>
+							<div class="mt-2 space-y-1.5">
+								for _, item := range autoAUR {
+									@fleetAURItemRow(item)
 								}
-							</h2>
-							<p class="text-[11px] text-mute mt-0.5">Deduplicated across Arch hosts by package + commit. Approving once commits to <code class="font-mono text-ink">dot</code> and propagates fleet-wide.</p>
-						</div>
-					</div>
+								for _, item := range approvedAUR {
+									<div class="rounded border border-line bg-well/40 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+										<span class="font-mono text-ink">{ item.PkgBase } <span class="text-good">{ item.NewVersion }</span> <span class="text-faint">{ shortHex(item.Commit, 7) }</span></span>
+										<span class="rounded border border-good/35 bg-good/10 px-1.5 py-0.5 font-mono text-[10px] text-good">approved in dot</span>
+									</div>
+								}
+							</div>
+						</details>
+					}
+				</div>
+			}
+			<!-- 2. Dirty dot Hosts (skipped by Update Fleet) -->
+			if len(data.NeedsYouDirty) > 0 {
+				<div class={ needsSubSectionClass(len(needsReviewAUR) > 0) } data-needs-dirty>
+					<div class="text-[11px] font-medium uppercase tracking-wider text-mute">Dirty dotfiles ({ strconv.Itoa(len(data.NeedsYouDirty)) }) — skipped by Update Fleet</div>
 					<div class="space-y-2">
-						for _, item := range needsReview {
-							@fleetAURItemRow(item)
-						}
-					</div>
-				</div>
-			}
-			if len(autoApprove) > 0 {
-				<div class={ aurSubSectionClass(len(needsReview) > 0) } data-fleet-aur-auto>
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<div class="flex flex-wrap items-center gap-2">
-							<h3 class="text-xs font-semibold text-ink">Clean AUR Bumps ({ strconv.Itoa(len(autoApprove)) })</h3>
-							<span class="rounded border border-good/35 bg-good/10 px-1.5 py-0.5 font-mono text-[10px] text-good">auto-approve on Full Update</span>
-						</div>
-						<span class="text-[11px] text-mute">No manual review required — optional diff inspect below</span>
-					</div>
-					<div class="space-y-1.5">
-						for _, item := range autoApprove {
-							@fleetAURItemRow(item)
-						}
-					</div>
-				</div>
-			}
-			if len(approvedInDot) > 0 {
-				<div class={ aurSubSectionClass(len(needsReview) > 0 || len(autoApprove) > 0) } data-fleet-aur-approved>
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<div class="flex flex-wrap items-center gap-2">
-							<h3 class="text-xs font-semibold text-ink">Approved in <code class="font-mono">dot</code> ({ strconv.Itoa(len(approvedInDot)) })</h3>
-							<span class="rounded border border-good/35 bg-good/10 px-1.5 py-0.5 font-mono text-[10px] text-good">ready to install</span>
-						</div>
-						<span class="text-[11px] text-mute">Run Full Update on listed hosts to pull <code class="font-mono">dot</code> &amp; install</span>
-					</div>
-					<div class="space-y-1.5">
-						for _, item := range approvedInDot {
-							<div class="rounded border border-line bg-well/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2" data-aur-item={ item.PkgBase }>
-								<div class="flex flex-wrap items-center gap-2 min-w-0">
-									<span class="font-mono text-xs font-semibold text-ink">{ item.PkgBase }</span>
-									<span class="font-mono text-[11px] text-mute">
-										if item.OldVersion != "" {
-											{ item.OldVersion } →
-										}
-										<span class="text-good">{ item.NewVersion }</span>
-									</span>
-									<span class="font-mono text-[11px] text-faint" title={ item.Commit }>{ shortHex(item.Commit, 7) }</span>
-									<span class="rounded border border-good/35 bg-good/10 px-1.5 py-0.5 font-mono text-[10px] text-good">approved</span>
-								</div>
-								<div class="flex flex-wrap items-center gap-1.5 shrink-0">
-									for _, hn := range item.HostNames {
-										<span class="rounded border border-line bg-base px-1.5 py-0.5 font-mono text-[10px] text-mute">{ hn }</span>
+						for _, item := range data.NeedsYouDirty {
+							<div class="rounded border border-amber-500/35 bg-well/50 p-3 space-y-2">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div class="flex flex-wrap items-center gap-2 min-w-0">
+										<a
+											href={ templ.SafeURL(fmt.Sprintf("/fleet?host=%d", item.Host.ID)) }
+											hx-get={ fmt.Sprintf("/fleet/hosts/%d/inspector", item.Host.ID) }
+											hx-target="#fleet-host-inspector"
+											hx-swap="innerHTML"
+											hx-push-url={ fmt.Sprintf("/fleet?host=%d", item.Host.ID) }
+											class="font-semibold text-ink hover:text-accent"
+										>{ item.Host.Name }</a>
+										<span class="font-mono text-[11px] text-amber-200">{ item.Verdict.NeedsReason }</span>
+									</div>
+									if item.Verdict.OSOnlyEligible && data.FleetConfigured && data.TransportAllowed {
+										<form
+											method="POST"
+											action="/fleet/update"
+											hx-post="/fleet/update"
+											hx-swap="none"
+											class="inline shrink-0"
+											data-confirm={ fmt.Sprintf("Run OS packages only on %s (%d pkg)? Skips dotfiles, arcus, and AUR.", item.Host.Name, item.Verdict.PackagesCount) }
+											data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
+										>
+											<input type="hidden" name="host_ids" value={ strconv.FormatInt(item.Host.ID, 10) }/>
+											<input type="hidden" name="mode" value="os_only"/>
+											<button type="submit" class="rounded border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25 cursor-pointer">
+												OS packages only ({ strconv.Itoa(item.Verdict.PackagesCount) })
+											</button>
+										</form>
 									}
 								</div>
+								if len(item.Verdict.DotDirtyFiles) > 0 {
+									<ul class="rounded border border-line bg-base/80 px-2.5 py-1.5 font-mono text-[10px] text-amber-100/90 space-y-0.5 max-h-24 overflow-auto">
+										for _, f := range item.Verdict.DotDirtyFiles {
+											<li>{ f }</li>
+										}
+									</ul>
+								}
+								if item.Verdict.DirtySSHCommand != "" {
+									<code class="block rounded border border-line bg-base px-2.5 py-1 font-mono text-[10px] text-ink select-all break-all">{ item.Verdict.DirtySSHCommand }</code>
+								}
+							</div>
+						}
+					</div>
+				</div>
+			}
+			<!-- 3. Review-Class Arcus Plans -->
+			if len(data.NeedsYouReviewArcus) > 0 {
+				<div class={ needsSubSectionClass(len(needsReviewAUR) > 0 || len(data.NeedsYouDirty) > 0) } data-needs-arcus>
+					<div class="text-[11px] font-medium uppercase tracking-wider text-mute">Arcus plans needing review ({ strconv.Itoa(len(data.NeedsYouReviewArcus)) })</div>
+					<div class="space-y-1.5">
+						for _, item := range data.NeedsYouReviewArcus {
+							<div class="rounded border border-line bg-well/50 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+								<div class="min-w-0">
+									<span class="font-semibold text-ink">{ item.Host.Name }</span>
+									<span class="ml-2 font-mono text-[11px] text-amber-200">{ strconv.Itoa(item.Verdict.ArcusSteps) } { stepNoun(item.Verdict.ArcusSteps) }</span>
+									if len(item.Verdict.ArcusReviewReasons) > 0 {
+										<span class="ml-1.5 text-[11px] text-mute">— { strings.Join(limitSlice(item.Verdict.ArcusReviewReasons, 2), "; ") }</span>
+									}
+								</div>
+								<div class="flex items-center gap-1.5 shrink-0">
+									if data.FleetConfigured {
+										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/preview", item.Host.ID)) } hx-post={ fmt.Sprintf("/fleet/hosts/%d/preview", item.Host.ID) } hx-swap="none" class="inline">
+											<input type="hidden" name="action" value="apply"/>
+											<button type="submit" class="rounded border border-line-strong bg-raised px-2.5 py-1 text-[11px] text-ink hover:border-accent cursor-pointer">Preview</button>
+										</form>
+									}
+									<a
+										href={ templ.SafeURL(fmt.Sprintf("/fleet?host=%d", item.Host.ID)) }
+										hx-get={ fmt.Sprintf("/fleet/hosts/%d/inspector", item.Host.ID) }
+										hx-target="#fleet-host-inspector"
+										hx-swap="innerHTML"
+										hx-push-url={ fmt.Sprintf("/fleet?host=%d", item.Host.ID) }
+										class="rounded border border-line bg-base px-2.5 py-1 text-[11px] text-mute hover:text-ink"
+									>Inspect</a>
+								</div>
+							</div>
+						}
+					</div>
+				</div>
+			}
+			<!-- 4. Service Restarts & Reboots -->
+			if len(data.NeedsYouRestarts) > 0 {
+				<div class={ needsSubSectionClass(len(needsReviewAUR) > 0 || len(data.NeedsYouDirty) > 0 || len(data.NeedsYouReviewArcus) > 0) } data-needs-restarts>
+					<div class="text-[11px] font-medium uppercase tracking-wider text-mute">Restarts &amp; reboots ({ strconv.Itoa(len(data.NeedsYouRestarts)) })</div>
+					<div class="space-y-1.5">
+						for _, item := range data.NeedsYouRestarts {
+							<div class="rounded border border-line bg-well/50 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+								<div class="flex flex-wrap items-center gap-2 min-w-0">
+									<span class="font-semibold text-ink">{ item.Host.Name }</span>
+									for _, svc := range item.Verdict.ServicesPending {
+										<span class="font-mono text-[11px] text-amber-200" title={ tendServiceDetail(svc) }>{ svc.Name } restart pending</span>
+									}
+									if item.Verdict.RebootRequired {
+										<span class="font-mono text-[11px] text-amber-200" title={ item.Verdict.RebootReason }>reboot required (SSH)</span>
+									}
+								</div>
+								<div class="flex flex-wrap items-center gap-1.5 shrink-0">
+									for _, svc := range item.Verdict.ServicesPending {
+										if item.Host.AllowRemoteApply && !item.Host.NeedsReconcile && data.FleetConfigured && data.TransportAllowed {
+											<form
+												method="POST"
+												action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/tend/restart", item.Host.ID)) }
+												hx-post={ fmt.Sprintf("/fleet/hosts/%d/tend/restart", item.Host.ID) }
+												hx-swap="none"
+												class="inline"
+												data-confirm={ tendRestartConfirmText(item.Host.Name, svc) }
+												data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
+											>
+												<input type="hidden" name="service" value={ svc.Name }/>
+												<button type="submit" class="rounded border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25 cursor-pointer">Restart { svc.Name }</button>
+											</form>
+										}
+									}
+								</div>
+							</div>
+						}
+					</div>
+				</div>
+			}
+			<!-- 5. Host Blockers (Reconcile / Upgrade tend / Config Error / Proxmox / Sudo) -->
+			if len(data.NeedsYouBlockers) > 0 {
+				<div class={ needsSubSectionClass(len(needsReviewAUR) > 0 || len(data.NeedsYouDirty) > 0 || len(data.NeedsYouReviewArcus) > 0 || len(data.NeedsYouRestarts) > 0) } data-needs-blockers>
+					<div class="text-[11px] font-medium uppercase tracking-wider text-mute">Host blockers ({ strconv.Itoa(len(data.NeedsYouBlockers)) })</div>
+					<div class="space-y-1.5">
+						for _, item := range data.NeedsYouBlockers {
+							<div class="rounded border border-bad/40 bg-bad/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+								<div class="min-w-0">
+									<span class="font-semibold text-ink">{ item.Host.Name }</span>
+									<span class="ml-2 text-[11px] text-red-200">{ item.Verdict.NeedsReason }</span>
+								</div>
+								<a
+									href={ templ.SafeURL(fmt.Sprintf("/fleet?host=%d", item.Host.ID)) }
+									hx-get={ fmt.Sprintf("/fleet/hosts/%d/inspector", item.Host.ID) }
+									hx-target="#fleet-host-inspector"
+									hx-swap="innerHTML"
+									hx-push-url={ fmt.Sprintf("/fleet?host=%d", item.Host.ID) }
+									class="rounded border border-line-strong bg-raised px-2.5 py-1 text-[11px] text-ink hover:border-accent shrink-0"
+								>Inspect</a>
 							</div>
 						}
 					</div>
@@ -127,9 +244,6 @@ templ fleetAURItemRow(item fleet.PendingAURItem) {
 					<span class="rounded border border-good/35 bg-good/10 px-1.5 py-0.5 font-mono text-[10px] text-good">clean bump · auto</span>
 				} else if item.CleanBump {
 					<span class="rounded border border-good/35 bg-good/10 px-1.5 py-0.5 font-mono text-[10px] text-good">clean bump</span>
-					if len(item.AutoApproveDisabledHosts) > 0 {
-						<span class="rounded border border-line bg-base px-1.5 py-0.5 font-mono text-[10px] text-mute" title={ "Enable Auto-approve clean AUR bumps in host Settings on: " + strings.Join(item.AutoApproveDisabledHosts, ", ") }>auto-approve off</span>
-					}
 				} else {
 					<span class="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">review</span>
 				}
@@ -149,48 +263,25 @@ templ fleetAURItemRow(item fleet.PendingAURItem) {
 
 templ FleetHostCleanChecklist(data FleetHostViewData) {
 	if data.Snapshot != nil && data.Snapshot.Reachable {
-		{{ plan := buildHostCleanPlan(data) }}
-		if len(plan.Blockers) == 0 && len(plan.Actions) == 0 && len(plan.Manual) == 0 {
+		{{ v := data.Verdict }}
+		if v.State == "clean" && len(data.LatestRunResiduals) == 0 {
 			<div class="rounded border border-good/30 bg-good/10 px-3 py-2 text-[11px] text-good flex items-center gap-2" data-fleet-clean-checklist>
 				<span class="h-1.5 w-1.5 rounded-full bg-good shrink-0"></span>
 				<span>All clean — OS, AUR, dotfiles, and <code class="font-mono">arcus</code> are up to date.</span>
 			</div>
 		} else {
-			<section class="rounded border border-line bg-well/40 px-3 py-2.5 space-y-2 text-[11px]" data-fleet-clean-checklist>
+			<section class="rounded border border-line bg-well/40 px-3 py-2.5 space-y-1.5 text-[11px]" data-fleet-clean-checklist>
 				<div class="flex items-center justify-between gap-2">
-					<span class="fleet-section-label">To get clean</span>
-					if len(plan.Blockers) > 0 {
-						<span class="font-mono text-[10px] text-amber-200">{ strconv.Itoa(len(plan.Blockers)) } blocked</span>
-					} else if len(plan.Actions) > 0 {
-						<span class="font-mono text-[10px] text-accent">{ strconv.Itoa(len(plan.Actions)) } in Backplane</span>
-					} else {
-						<span class="font-mono text-[10px] text-mute">manual / SSH only</span>
-					}
+					<span class="fleet-section-label">Summary</span>
+					<span class={ "font-mono text-[10px] " + verdictTextClass(v.Tone) }>{ v.Label }</span>
 				</div>
-				if len(plan.Blockers) > 0 {
-					<ul class="space-y-1">
-						for _, b := range plan.Blockers {
-							<li class="flex items-start gap-2 text-amber-200">
-								<span class="mt-1 h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"></span>
-								<span>{ b }</span>
-							</li>
+				<div class="text-ink">{ v.ChangesSummary }</div>
+				if len(data.LatestRunResiduals) > 0 {
+					<div class="border-t border-line/70 pt-1.5 text-amber-200 space-y-0.5">
+						<div class="font-mono text-[10px] uppercase tracking-wider text-amber-300/80">Last run follow-up</div>
+						for _, r := range data.LatestRunResiduals {
+							<div>• { r }</div>
 						}
-					</ul>
-				}
-				if len(plan.Actions) > 0 {
-					<ol class="space-y-1">
-						for i, a := range plan.Actions {
-							<li class="flex items-start gap-2 text-ink">
-								<span class="font-mono text-[10px] text-accent font-semibold mt-0.5 shrink-0">{ strconv.Itoa(i+1) }.</span>
-								<span>{ a }</span>
-							</li>
-						}
-					</ol>
-				}
-				if len(plan.Manual) > 0 {
-					<div class={ manualChecklistClass(len(plan.Blockers) > 0 || len(plan.Actions) > 0) }>
-						<span class="font-mono text-[10px] uppercase tracking-wider text-faint">Manual / SSH:</span>
-						<span class="text-mute ml-1.5">{ strings.Join(plan.Manual, " · ") }</span>
 					</div>
 				}
 			</section>
@@ -286,17 +377,17 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 				}
 			</div>
 		</div>
-		<!-- Approve & Install OR Truncated SSH Fallback -->
+		<!-- Approve (dot-only default) OR Optional Approve & Install OR Truncated SSH Fallback -->
 		<div class="border-t border-line pt-3 space-y-2">
 			if data.Diff.Truncated {
 				<div class="rounded border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-[11px] text-amber-100 space-y-1.5">
-					<div class="font-semibold">Remote Approve &amp; Install disabled (truncated diff)</div>
+					<div class="font-semibold">Remote approval disabled (truncated diff)</div>
 					<p>This diff hit the byte limit or omits binary/oversized files. Review the full repository interactively over SSH before approving:</p>
 					if data.SSHUpgradeCommand != "" {
 						<code class="block rounded border border-line bg-base px-2.5 py-1.5 font-mono text-[11px] text-ink select-all break-all">{ data.SSHUpgradeCommand }</code>
 					}
 				</div>
-				<button type="button" disabled class="rounded bg-raised px-3 py-1.5 text-xs font-medium text-faint opacity-60 cursor-not-allowed">Approve &amp; Install (disabled)</button>
+				<button type="button" disabled class="rounded bg-raised px-3 py-1.5 text-xs font-medium text-faint opacity-60 cursor-not-allowed">Approve (disabled)</button>
 			} else if !data.CanRemoteApprove {
 				<div class="text-[11px] text-amber-200">
 					Remote approval requires an enabled host with Remote apply opted in and HTTPS Secure cookies.
@@ -308,10 +399,12 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 				<form
 					method="POST"
 					action="/fleet/aur/approve"
+					hx-post="/fleet/aur/approve"
+					hx-swap="none"
 					class="space-y-2.5"
 					data-aur-approve-form="true"
 					data-expected-pkgbase={ data.Diff.PkgBase }
-					data-confirm={ fmt.Sprintf("Approve %s at commit %s, build & install on %s (if AUR sudoers enabled), and push approval to dot fleet-wide?", data.Diff.PkgBase, shortHex(data.Diff.Commit, 10), data.Host.Name) }
+					data-confirm={ fmt.Sprintf("Approve %s at commit %s and push approval to dot fleet-wide via %s?", data.Diff.PkgBase, shortHex(data.Diff.Commit, 10), data.Host.Name) }
 					data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 				>
 					<input type="hidden" name="host_id" value={ strconv.FormatInt(data.Host.ID, 10) }/>
@@ -326,11 +419,20 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 							placeholder={ "Type " + data.Diff.PkgBase + " to confirm" }
 							class="flex-1 min-w-[200px] rounded border border-line bg-well px-2.5 py-1.5 font-mono text-xs text-ink focus:border-accent focus:outline-none"
 						/>
-						<label class="inline-flex items-center gap-1.5 text-[11px] text-mute cursor-pointer" title="Allow network access during makepkg build (only if PKGBUILD requires it)">
+						<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Approve</button>
+					</div>
+					<div class="flex flex-wrap items-center gap-4 text-[11px] text-mute">
+						<label class="inline-flex items-center gap-1.5 cursor-pointer" title="Default approves in dot only (fast; Update Fleet installs across all hosts). Check to also build & install on this host immediately.">
+							<input type="checkbox" name="install" value="1" class="rounded border-line bg-well"/>
+							Also build &amp; install now
+							if !data.OSUpToDate {
+								<span class="text-amber-300/90">(requires OS up to date first)</span>
+							}
+						</label>
+						<label class="inline-flex items-center gap-1.5 cursor-pointer" title="Allow network access during makepkg build (only if PKGBUILD requires it)">
 							<input type="checkbox" name="network" value="1" class="rounded border-line bg-well"/>
 							Allow build network
 						</label>
-						<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Approve &amp; Install</button>
 					</div>
 				</form>
 			}
@@ -363,18 +465,10 @@ templ FleetAURAdviceError(msg string) {
 
 templ FleetHostTendSection(data FleetHostViewData) {
 	if data.Snapshot != nil && data.Snapshot.TendVersion != "" {
-		{{ configErr := tendConfigError(data.TendCheck) }}
+		{{ v := data.Verdict }}
 		{{ dualWarn := tendDualBinaryWarning(data.TendCheck) }}
-		{{ pendingSvcs := tendPendingServices(data.TendCheck, data.Snapshot) }}
-		{{ pkgsEnabled := tendPackagesEnabled(data.TendCheck) }}
-		{{ dotEnabled := tendDotfilesEnabled(data.TendCheck) }}
-		{{ arcusEnabled := tendArcusEnabled(data.TendCheck) }}
-		{{ aurHelper := tendAURHelper(data.TendCheck, data.Snapshot) }}
-		{{ dotReady := !dotEnabled || data.TendPinnedDotRev != "" }}
 		{{ baseEligible := data.Host.Enabled && data.Host.AllowRemoteApply && !data.Host.NeedsReconcile && data.Host.RackMode != "blueprint" && data.TransportAllowed && data.FleetConfigured }}
-		{{ canRunFull := baseEligible && configErr == "" && dotReady && (!pkgsEnabled || (data.Snapshot.TendSudoReady && !data.Snapshot.TendProxmox)) }}
-		{{ canRunNoPkgs := baseEligible && configErr == "" && dotReady }}
-		{{ canRestartSvc := baseEligible && configErr == "" }}
+		{{ canRestartSvc := baseEligible && !v.TendSchemaUnsupported && v.TendConfigError == "" }}
 		<section class="space-y-2.5 pb-4 border-b border-line">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<span class="fleet-section-label">System Updates (tend)</span>
@@ -383,10 +477,6 @@ templ FleetHostTendSection(data FleetHostViewData) {
 					if data.Snapshot.TendOSBackend != "" {
 						<span class="text-faint">·</span>
 						<span class="text-mute">{ data.Snapshot.TendOSBackend }</span>
-					}
-					if data.Snapshot.TendBin != "" {
-						<span class="text-faint">·</span>
-						<span class="text-faint" title="Detected allowlisted tend binary path">{ data.Snapshot.TendBin }</span>
 					}
 					if data.Host.AllowRemoteApply && data.Snapshot.TendSudoProbed {
 						<span class="text-faint">·</span>
@@ -398,9 +488,13 @@ templ FleetHostTendSection(data FleetHostViewData) {
 					}
 				</div>
 			</div>
-			if configErr != "" {
+			if v.TendSchemaUnsupported {
+				<div class="rounded border border-bad/50 bg-bad/15 px-2.5 py-2 text-[11px] font-mono text-red-100">
+					Unsupported tend schema v{ strconv.Itoa(v.TendSchemaVersion) } — upgrade tend to v0.2+ on this host.
+				</div>
+			} else if v.TendConfigError != "" {
 				<div class="rounded border border-bad/50 bg-bad/15 px-2.5 py-2 text-[11px] font-mono text-red-100 break-words" data-tend-config-error>
-					<span class="font-semibold text-red-200">config.toml error:</span> { configErr }
+					<span class="font-semibold text-red-200">config.toml error:</span> { v.TendConfigError }
 				</div>
 			}
 			if dualWarn != "" {
@@ -408,49 +502,42 @@ templ FleetHostTendSection(data FleetHostViewData) {
 					{ dualWarn }
 				</div>
 			}
-			if configErr == "" {
-				<!-- Compact Status Pills -->
+			if !v.TendSchemaUnsupported && v.TendConfigError == "" {
+				<!-- Status Pills -->
 				<div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-					if !pkgsEnabled {
+					if !v.Features.Packages {
 						<span class="rounded border border-line bg-well px-2 py-0.5 text-mute">OS packages disabled</span>
-					} else if data.Snapshot.TendProxmox {
+					} else if v.TendProxmox {
 						<span class="rounded border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-amber-200">Proxmox VE (manual pveupgrade)</span>
-					} else if data.Snapshot.TendPackagesCount > 0 {
-						<span class="rounded border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-amber-200">
-							{ strconv.Itoa(data.Snapshot.TendPackagesCount) } OS { pkgNoun(data.Snapshot.TendPackagesCount) }
-							if data.Snapshot.TendPackagesMajor > 0 {
-								<span class="text-red-200">({ strconv.Itoa(data.Snapshot.TendPackagesMajor) } major)</span>
+					} else if v.PackagesCount > 0 {
+						<span class="rounded border border-accent/45 bg-accent/15 px-2 py-0.5 text-accent">
+							{ strconv.Itoa(v.PackagesCount) } OS { pkgNoun(v.PackagesCount) }
+							if v.PackagesMajor > 0 {
+								<span class="text-amber-200">({ strconv.Itoa(v.PackagesMajor) } major)</span>
 							}
 						</span>
 					} else {
 						<span class="rounded border border-good/30 bg-good/10 px-2 py-0.5 text-good">OS up to date</span>
 					}
-					if data.Snapshot.TendOSBackend == "pacman" && aurHelper == "aurlock" {
-						{{ aurReview, aurFlagged, aurAuto, aurApprovedDot := hostAURCounts(data.TendCheck, data.Host.AllowAutoApproveCleanAUR, data.ApprovedAURCommits) }}
-						if aurFlagged > 0 {
-							<span class="rounded border border-bad/50 bg-bad/18 px-2 py-0.5 text-red-200">{ strconv.Itoa(aurReview) } AUR ({ strconv.Itoa(aurFlagged) } flagged)</span>
-						} else if aurReview > 0 {
-							<span class="rounded border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-amber-200">{ strconv.Itoa(aurReview) } AUR review</span>
+					if data.Snapshot.TendOSBackend == "pacman" && v.Features.AUR == "aurlock" {
+						if v.AURNeedsReviewCount > 0 {
+							<span class="rounded border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-amber-200">{ strconv.Itoa(v.AURNeedsReviewCount) } AUR review</span>
 						}
-						if aurAuto > 0 {
-							<span class="rounded border border-good/30 bg-good/10 px-2 py-0.5 text-good" title="Clean AUR bumps will auto-approve on Full Update">{ strconv.Itoa(aurAuto) } AUR auto</span>
+						if v.AURCleanAutoCount > 0 {
+							<span class="rounded border border-good/30 bg-good/10 px-2 py-0.5 text-good">{ strconv.Itoa(v.AURCleanAutoCount) } AUR auto</span>
 						}
-						if aurApprovedDot > 0 {
-							<span class="rounded border border-good/30 bg-good/10 px-2 py-0.5 text-good" title="Already approved in dot; run Full Update to install">{ strconv.Itoa(aurApprovedDot) } AUR approved</span>
+						if v.AURApprovedInDotCount > 0 {
+							<span class="rounded border border-good/30 bg-good/10 px-2 py-0.5 text-good">{ strconv.Itoa(v.AURApprovedInDotCount) } AUR approved</span>
 						}
-						if aurReview == 0 && aurAuto == 0 && aurApprovedDot == 0 {
-							if data.Snapshot.TendAURCount > 0 {
-								<span class="rounded border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-amber-200">{ strconv.Itoa(data.Snapshot.TendAURCount) } AUR pending</span>
-							} else {
-								<span class="rounded border border-line bg-well px-2 py-0.5 text-mute">AUR current</span>
-							}
+						if v.AURNeedsReviewCount == 0 && v.AURCleanAutoCount == 0 && v.AURApprovedInDotCount == 0 {
+							<span class="rounded border border-line bg-well px-2 py-0.5 text-mute">AUR current</span>
 						}
 					}
-					if data.Snapshot.TendRebootRequired {
-						<span class="rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-amber-200" title={ tendRebootReason(data.TendCheck) }>Reboot required</span>
+					if v.RebootRequired {
+						<span class="rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-amber-200" title={ v.RebootReason }>Reboot required</span>
 					}
-					for _, svc := range pendingSvcs {
-						<span class="rounded border border-accent/45 bg-accent/15 px-2 py-0.5 text-accent" title={ tendServiceDetail(svc) }>
+					for _, svc := range v.ServicesPending {
+						<span class="rounded border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-amber-200" title={ tendServiceDetail(svc) }>
 							{ svc.Name } restart pending
 						</span>
 					}
@@ -509,82 +596,74 @@ templ FleetHostTendSection(data FleetHostViewData) {
 					</div>
 				}
 			}
-			<!-- Focused Actions: Full Update, Update (no packages), and per-service Restart buttons -->
-			if data.Host.AllowRemoteApply {
+			<!-- Focused Actions: Single Update (batch of 1) OR OS packages only (when dirty) + Restarts -->
+			if data.Host.AllowRemoteApply && !v.TendSchemaUnsupported && v.TendConfigError == "" {
 				<div class="flex flex-wrap items-center gap-2 pt-0.5">
-					if canRunFull {
+					if v.CanRunTendFull && data.FleetConfigured && data.TransportAllowed {
 						<form
 							method="POST"
-							action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/tend-run", data.Host.ID)) }
+							action="/fleet/update"
+							hx-post="/fleet/update"
+							hx-swap="none"
 							class="inline"
-							data-confirm={ tendFullConfirmText(data) }
+							data-confirm={ tendHostUpdateConfirmText(data) }
 							data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 						>
-							if data.EmbedInRack {
-								<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-							}
+							<input type="hidden" name="host_ids" value={ strconv.FormatInt(data.Host.ID, 10) }/>
 							<input type="hidden" name="mode" value="full"/>
-							if dotEnabled {
-								<input type="hidden" name="dot_rev" value={ data.TendPinnedDotRev }/>
+							if v.Features.Dotfiles && v.PinnedDotRev != "" {
+								<input type="hidden" name="dot_rev" value={ v.PinnedDotRev }/>
 							}
-							if data.TendBoundPreviewID > 0 && arcusEnabled && dotEnabled {
+							if data.TendBoundPreviewID > 0 && v.Features.Arcus && v.Features.Dotfiles {
 								<input type="hidden" name="preview_job_id" value={ strconv.FormatInt(data.TendBoundPreviewID, 10) }/>
 							}
-							<button type="submit" class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Full Update</button>
+							<button type="submit" class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Update</button>
 						</form>
-					} else {
-						<button type="button" disabled title="Requires valid config.toml, verified tend sudoers, non-Proxmox host, clean/fetched dot (if configured), and HTTPS" class="rounded border border-line bg-well px-3 py-1.5 text-xs text-faint opacity-60 cursor-not-allowed">Full Update</button>
-					}
-					if canRunNoPkgs {
+					} else if v.OSOnlyEligible && data.FleetConfigured && data.TransportAllowed {
 						<form
 							method="POST"
-							action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/tend-run", data.Host.ID)) }
+							action="/fleet/update"
+							hx-post="/fleet/update"
+							hx-swap="none"
 							class="inline"
-							data-confirm={ tendNoPkgsConfirmText(data) }
+							data-confirm={ fmt.Sprintf("Run OS packages only on %s (%d pkg)? Skips dotfiles, arcus, and AUR until dot is clean.", data.Host.Name, v.PackagesCount) }
 							data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 						>
-							if data.EmbedInRack {
-								<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-							}
-							<input type="hidden" name="mode" value="no_packages"/>
-							if dotEnabled {
-								<input type="hidden" name="dot_rev" value={ data.TendPinnedDotRev }/>
-							}
-							<button type="submit" class="rounded border border-line-strong bg-raised px-2.5 py-1.5 text-xs text-ink hover:border-accent cursor-pointer">Update (no packages)</button>
+							<input type="hidden" name="host_ids" value={ strconv.FormatInt(data.Host.ID, 10) }/>
+							<input type="hidden" name="mode" value="os_only"/>
+							<button type="submit" class="rounded border border-amber-500/45 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-100 hover:bg-amber-500/25 cursor-pointer">OS packages only</button>
 						</form>
 					} else {
-						<button type="button" disabled title="Requires valid config.toml, configured SSH, clean/fetched dot (if configured), and HTTPS" class="rounded border border-line bg-well px-2.5 py-1.5 text-xs text-faint opacity-60 cursor-not-allowed">Update (no packages)</button>
+						<button type="button" disabled title="Requires clean dot, verified tend sudoers, non-Proxmox host, and HTTPS" class="rounded border border-line bg-well px-3 py-1.5 text-xs text-faint opacity-60 cursor-not-allowed">Update</button>
 					}
-					for _, svc := range pendingSvcs {
+					for _, svc := range v.ServicesPending {
 						if canRestartSvc {
 							<form
 								method="POST"
 								action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/tend/restart", data.Host.ID)) }
+								hx-post={ fmt.Sprintf("/fleet/hosts/%d/tend/restart", data.Host.ID) }
+								hx-swap="none"
 								class="inline"
 								data-confirm={ tendRestartConfirmText(data.Host.Name, svc) }
 								data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 							>
-								if data.EmbedInRack {
-									<input type="hidden" name="return_to" value={ fmt.Sprintf("/racks/%d", derefInt64(data.Host.RackID)) }/>
-								}
 								<input type="hidden" name="service" value={ svc.Name }/>
-								<button type="submit" class="rounded border border-accent/50 bg-accent/15 px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-accent/25 cursor-pointer" data-tend-restart-btn={ svc.Name }>Restart { svc.Name }</button>
+								<button type="submit" class="rounded border border-amber-500/45 bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-100 hover:bg-amber-500/25 cursor-pointer" data-tend-restart-btn={ svc.Name }>Restart { svc.Name }</button>
 							</form>
 						} else {
-							<button type="button" disabled title="Requires valid config.toml, configured SSH, and HTTPS" class="rounded border border-line bg-well px-2.5 py-1.5 text-xs text-faint opacity-60 cursor-not-allowed">Restart { svc.Name }</button>
+							<button type="button" disabled class="rounded border border-line bg-well px-2.5 py-1.5 text-xs text-faint opacity-60 cursor-not-allowed">Restart { svc.Name }</button>
 						}
 					}
 				</div>
 				<div class="text-[11px] text-mute">
-					if arcusEnabled {
-						if data.TendBoundPreviewID > 0 && dotEnabled {
-							Full Update will apply reviewed preview <code class="font-mono text-ink">#{ strconv.FormatInt(data.TendBoundPreviewID, 10) }</code>.
+					if v.Features.Arcus {
+						if data.TendBoundPreviewID > 0 {
+							Applies reviewed preview <code class="font-mono text-ink">#{ strconv.FormatInt(data.TendBoundPreviewID, 10) }</code>.
+						} else if v.TendSafeArcusCapable {
+							Applies routine <code class="font-mono text-ink">arcus</code> steps &amp; own-builds automatically; holds review-class plans.
 						} else {
-							<code class="font-mono text-ink">arcus</code> runs check-only unless a matching plain apply preview exists.
+							<code class="font-mono text-ink">arcus</code> runs check-only (upgrade <code class="font-mono text-ink">tend</code> to v0.3+ for unattended safe apply).
 						}
-					}
-					if aurHelper == "aurlock" && data.Host.AllowAutoApproveCleanAUR {
-						<span class="text-amber-200 ml-1">Clean AUR auto-approve enabled (propagates via dot).</span>
 					}
 				</div>
 			}
@@ -628,66 +707,11 @@ func pkgNoun(n int) string {
 	return "pkgs"
 }
 
-func svcRestartNoun(n int) string {
-	if n == 1 {
-		return "svc restart"
-	}
-	return "svc restarts"
-}
-
-func tendConfigError(chk *fleet.TendCheckReport) string {
-	if chk == nil {
-		return ""
-	}
-	return chk.ConfigError
-}
-
 func tendDualBinaryWarning(chk *fleet.TendCheckReport) string {
 	if chk == nil {
 		return ""
 	}
 	return chk.Advisories.DualBinaryWarning
-}
-
-func tendPackagesEnabled(chk *fleet.TendCheckReport) bool {
-	if chk == nil {
-		return true
-	}
-	return chk.Features.Packages
-}
-
-func tendDotfilesEnabled(chk *fleet.TendCheckReport) bool {
-	if chk == nil {
-		return true
-	}
-	return chk.Features.Dotfiles
-}
-
-func tendArcusEnabled(chk *fleet.TendCheckReport) bool {
-	if chk == nil {
-		return true
-	}
-	return chk.Features.Arcus
-}
-
-func tendAURHelper(chk *fleet.TendCheckReport, snap *store.ManagedHostSnapshot) string {
-	if chk != nil {
-		return chk.Features.AUR
-	}
-	if snap != nil && snap.TendOSBackend == "pacman" {
-		return "aurlock"
-	}
-	return ""
-}
-
-func tendPendingServices(chk *fleet.TendCheckReport, snap *store.ManagedHostSnapshot) []fleet.TendServicePending {
-	if chk != nil {
-		return chk.Advisories.ServicesPending
-	}
-	if snap != nil && snap.TendT3RestartPending {
-		return []fleet.TendServicePending{{Name: "t3code", Unit: "t3code.service"}}
-	}
-	return nil
 }
 
 func tendServiceDetail(svc fleet.TendServicePending) string {
@@ -708,33 +732,21 @@ func tendRestartConfirmText(hostName string, svc fleet.TendServicePending) strin
 	return fmt.Sprintf("Restart %s (%s) on %s via tend? Active work handled by that service will stop.", svc.Name, unit, hostName)
 }
 
-func tendNoPkgsConfirmText(d FleetHostViewData) string {
-	if tendDotfilesEnabled(d.TendCheck) && d.TendPinnedDotRev != "" {
-		return fmt.Sprintf("Run Update (no packages) on %s pinned to dot %s? Skips OS package and AUR upgrades.", d.Host.Name, shortHex(d.TendPinnedDotRev, 7))
-	}
-	return fmt.Sprintf("Run Update (no packages) on %s? Skips OS package and AUR upgrades.", d.Host.Name)
-}
-
-func tendFullConfirmText(d FleetHostViewData) string {
+func tendHostUpdateConfirmText(d FleetHostViewData) string {
 	var b strings.Builder
-	if tendDotfilesEnabled(d.TendCheck) && d.TendPinnedDotRev != "" {
-		fmt.Fprintf(&b, "Run Full Update via tend on %s pinned to dot %s?\n\n", d.Host.Name, shortHex(d.TendPinnedDotRev, 10))
+	v := d.Verdict
+	if v.Features.Dotfiles && v.PinnedDotRev != "" {
+		fmt.Fprintf(&b, "Run Update on %s pinned to dot %s?", d.Host.Name, shortHex(v.PinnedDotRev, 10))
 	} else {
-		fmt.Fprintf(&b, "Run Full Update via tend on %s?\n\n", d.Host.Name)
+		fmt.Fprintf(&b, "Run Update on %s?", d.Host.Name)
 	}
-	if tendArcusEnabled(d.TendCheck) {
-		if d.TendBoundPreviewID > 0 && tendDotfilesEnabled(d.TendCheck) {
-			fmt.Fprintf(&b, "• arcus: will claim and apply reviewed preview #%d.\n", d.TendBoundPreviewID)
-		} else {
-			b.WriteString("• arcus: check-only (no matching plain apply preview).\n")
-		}
+	if v.PlanSummaryText != "" {
+		fmt.Fprintf(&b, "\n\nPlanned: %s", v.PlanSummaryText)
 	}
-	if tendAURHelper(d.TendCheck, d.Snapshot) == "aurlock" {
-		if d.Host.AllowAutoApproveCleanAUR {
-			b.WriteString("• aurlock: --approve-clean is ENABLED; clean AUR bumps will be committed and pushed to dot fleet-wide.")
-		} else {
-			b.WriteString("• aurlock: installs already-approved AUR updates only; unapproved updates will appear in Pending AUR Review.")
-		}
+	if v.Features.Arcus && d.TendBoundPreviewID > 0 {
+		fmt.Fprintf(&b, "\n• arcus: applies reviewed preview #%d.", d.TendBoundPreviewID)
+	} else if v.Features.Arcus && v.TendSafeArcusCapable {
+		b.WriteString("\n• arcus: applies routine steps & own-builds automatically; holds sensitive changes for review.")
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -753,146 +765,9 @@ func splitPendingAUR(items []fleet.PendingAURItem) (needsReview, autoApprove, ap
 	return needsReview, autoApprove, approvedInDot
 }
 
-func aurCardSectionClass(hasNeedsReview bool) string {
-	if hasNeedsReview {
-		return "rounded-md border border-amber-500/40 bg-panel p-4 space-y-3 text-xs"
-	}
-	return "rounded-md border border-line bg-panel p-4 space-y-3 text-xs"
-}
-
-func aurSubSectionClass(withDivider bool) string {
+func needsSubSectionClass(withDivider bool) string {
 	if withDivider {
 		return "border-t border-line pt-3 space-y-2"
 	}
 	return "space-y-2"
-}
-
-func manualChecklistClass(withDivider bool) string {
-	if withDivider {
-		return "border-t border-line/70 pt-1.5 text-[11px]"
-	}
-	return "text-[11px]"
-}
-
-func hostAURCounts(chk *fleet.TendCheckReport, allowAutoClean bool, approvedInDot map[string]bool) (needsReview, flagged, autoClean, approvedDot int) {
-	if chk == nil {
-		return 0, 0, 0, 0
-	}
-	for _, p := range chk.AUROutdated {
-		if p.Approved || approvedInDot[p.PkgBase+"@"+p.AURCommit] {
-			approvedDot++
-			continue
-		}
-		if allowAutoClean && p.CleanBump && len(p.Flags) == 0 {
-			autoClean++
-			continue
-		}
-		needsReview++
-		if len(p.Flags) > 0 {
-			flagged++
-		}
-	}
-	return needsReview, flagged, autoClean, approvedDot
-}
-
-func hostTableAURCounts(item store.ManagedHostWithStatus, approvedInDot map[string]bool) (total, needsReview, flagged, autoClean, approvedDot int) {
-	if item.Snapshot == nil {
-		return 0, 0, 0, 0, 0
-	}
-	if item.Snapshot.TendJSON != "" && item.Snapshot.TendJSON != "{}" {
-		if chk, err := fleet.ParseTendCheck(item.Snapshot.TendJSON); err == nil {
-			needsReview, flagged, autoClean, approvedDot = hostAURCounts(&chk, item.Host.AllowAutoApproveCleanAUR, approvedInDot)
-			total = needsReview + autoClean + approvedDot
-			return total, needsReview, flagged, autoClean, approvedDot
-		}
-	}
-	return item.Snapshot.TendAURCount, item.Snapshot.TendAURCount, item.Snapshot.TendAURFlagged, 0, 0
-}
-
-func tendRebootReason(chk *fleet.TendCheckReport) string {
-	if chk == nil || chk.Advisories.RebootReason == "" {
-		return "Reboot required"
-	}
-	return chk.Advisories.RebootReason
-}
-
-type hostCleanPlan struct {
-	Blockers []string
-	Actions  []string
-	Manual   []string
-}
-
-func buildHostCleanPlan(d FleetHostViewData) hostCleanPlan {
-	var p hostCleanPlan
-	snap := d.Snapshot
-	if snap == nil || !snap.Reachable {
-		return p
-	}
-	cfgErr := tendConfigError(d.TendCheck)
-	if cfgErr != "" {
-		p.Blockers = append(p.Blockers, "Fix tend config.toml error on "+d.Host.Name+".")
-	}
-	if snap.DotTracked && snap.DotDirty {
-		p.Blockers = append(p.Blockers, fmt.Sprintf("Clean uncommitted changes in dot on %s (git -C ~/builds/dot status) — remote merge and update are paused until clean.", d.Host.Name))
-	} else if snap.DotTracked && snap.DotAhead > 0 && snap.DotBehind > 0 {
-		p.Blockers = append(p.Blockers, fmt.Sprintf("Reconcile diverged dot branch over SSH (%d local ahead, %d behind).", snap.DotAhead, snap.DotBehind))
-	}
-
-	aurReview, aurFlagged, aurAuto, aurApprovedDot := hostAURCounts(d.TendCheck, d.Host.AllowAutoApproveCleanAUR, d.ApprovedAURCommits)
-	if aurReview > 0 {
-		if aurFlagged > 0 {
-			p.Actions = append(p.Actions, fmt.Sprintf("Review %d AUR update(s) (%d flagged) in the AUR Review panel on the left.", aurReview, aurFlagged))
-		} else if !d.Host.AllowAutoApproveCleanAUR {
-			p.Actions = append(p.Actions, fmt.Sprintf("Review %d AUR update(s) on the left — or enable clean bump auto-approve in Settings.", aurReview))
-		} else {
-			p.Actions = append(p.Actions, fmt.Sprintf("Review %d non-clean AUR update(s) in the AUR Review panel on the left.", aurReview))
-		}
-	}
-
-	dotClean := !snap.DotTracked || (!snap.DotDirty && !(snap.DotAhead > 0 && snap.DotBehind > 0))
-	if dotClean && snap.PendingSteps > 0 && d.TendBoundPreviewID == 0 {
-		p.Actions = append(p.Actions, fmt.Sprintf("Click Preview Apply above so Full Update applies %d pending arcus %s.", snap.PendingSteps, stepNoun(snap.PendingSteps)))
-	}
-
-	var updateParts []string
-	if snap.TendPackagesCount > 0 {
-		updateParts = append(updateParts, fmt.Sprintf("%d OS %s", snap.TendPackagesCount, pkgNoun(snap.TendPackagesCount)))
-	}
-	if snap.DotTracked && snap.DotBehind > 0 {
-		updateParts = append(updateParts, fmt.Sprintf("pulls dot ↓%d", snap.DotBehind))
-	}
-	if aurAuto > 0 {
-		updateParts = append(updateParts, fmt.Sprintf("auto-approves %d clean AUR", aurAuto))
-	}
-	if aurApprovedDot > 0 {
-		updateParts = append(updateParts, fmt.Sprintf("installs %d approved AUR", aurApprovedDot))
-	}
-	if d.TendBoundPreviewID > 0 {
-		updateParts = append(updateParts, fmt.Sprintf("applies preview #%d", d.TendBoundPreviewID))
-	}
-	if dotClean && cfgErr == "" && len(updateParts) > 0 && snap.TendVersion != "" {
-		p.Actions = append(p.Actions, "Click Full Update below ("+strings.Join(updateParts, ", ")+").")
-	} else if dotClean && snap.DotTracked && snap.DotBehind > 0 && snap.TendVersion == "" {
-		p.Actions = append(p.Actions, fmt.Sprintf("Click Merge & Plan below to pull %d incoming dot commit(s).", snap.DotBehind))
-	}
-
-	for _, svc := range tendPendingServices(d.TendCheck, snap) {
-		p.Actions = append(p.Actions, fmt.Sprintf("Click Restart %s below.", svc.Name))
-	}
-
-	if snap.DoctorIssues > 0 {
-		p.Manual = append(p.Manual, fmt.Sprintf("%d doctor (see Doctor tab)", snap.DoctorIssues))
-	}
-	if snap.TendRebootRequired {
-		p.Manual = append(p.Manual, "reboot host")
-	}
-	if d.TendCheck != nil {
-		if n := len(d.TendCheck.Advisories.PacnewFiles); n > 0 {
-			p.Manual = append(p.Manual, fmt.Sprintf("%d config drift", n))
-		}
-		if n := len(d.TendCheck.Advisories.RebuildPackages); n > 0 {
-			p.Manual = append(p.Manual, fmt.Sprintf("%d rebuild", n))
-		}
-	}
-	return p
 }
