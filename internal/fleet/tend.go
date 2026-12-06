@@ -164,6 +164,7 @@ type TendAURPending struct {
 	Flags           []TendFlag `json:"flags,omitempty"`
 	Notes           []string   `json:"notes,omitempty"`
 	CleanBump       bool       `json:"clean_bump"`
+	CleanBumpReason string     `json:"clean_bump_reason,omitempty"`
 }
 
 // TendPackageUpdate mirrors tend check pending OS package entries.
@@ -255,21 +256,22 @@ type TendCheckReport struct {
 
 // TendAURDiffReport mirrors `tend diff-aur --json` output.
 type TendAURDiffReport struct {
-	SchemaVersion int        `json:"schema_version"`
-	PkgBase       string     `json:"pkgbase"`
-	Commit        string     `json:"commit"`
-	Head          string     `json:"head"`
-	IsHead        bool       `json:"is_head"`
-	OldVersion    string     `json:"old_version,omitempty"`
-	NewVersion    string     `json:"new_version"`
-	Maintainer    string     `json:"maintainer,omitempty"`
-	OldMaintainer string     `json:"old_maintainer,omitempty"`
-	Approved      bool       `json:"approved"`
-	Flags         []TendFlag `json:"flags,omitempty"`
-	Notes         []string   `json:"notes,omitempty"`
-	CleanBump     bool       `json:"clean_bump"`
-	Diff          string     `json:"diff"`
-	Truncated     bool       `json:"truncated"`
+	SchemaVersion   int        `json:"schema_version"`
+	PkgBase         string     `json:"pkgbase"`
+	Commit          string     `json:"commit"`
+	Head            string     `json:"head"`
+	IsHead          bool       `json:"is_head"`
+	OldVersion      string     `json:"old_version,omitempty"`
+	NewVersion      string     `json:"new_version"`
+	Maintainer      string     `json:"maintainer,omitempty"`
+	OldMaintainer   string     `json:"old_maintainer,omitempty"`
+	Approved        bool       `json:"approved"`
+	Flags           []TendFlag `json:"flags,omitempty"`
+	Notes           []string   `json:"notes,omitempty"`
+	CleanBump       bool       `json:"clean_bump"`
+	CleanBumpReason string     `json:"clean_bump_reason,omitempty"`
+	Diff            string     `json:"diff"`
+	Truncated       bool       `json:"truncated"`
 }
 
 // TendAURAdviseReport mirrors `tend advise-aur --json` output.
@@ -306,6 +308,7 @@ type PendingAURItem struct {
 	Flags                    []TendFlag
 	Notes                    []string
 	CleanBump                bool
+	CleanBumpReason          string
 	ApprovedInDot            bool     // already approved & pushed to dot; remaining hosts need Full Update to pull/install
 	WillAutoApprove          bool     // clean bump with zero flags and all affected hosts have auto-approve enabled
 	AutoApproveDisabledHosts []string // affected hosts with allow_auto_approve_clean_aur=false
@@ -410,6 +413,17 @@ func ParseTendCheck(stdout string) (TendCheckReport, error) {
 	rep.ConfigError = capRunes(StripControlChars(rep.ConfigError), 300)
 	rep.PackagesError = capRunes(StripControlChars(rep.PackagesError), 300)
 	rep.AURError = capRunes(StripControlChars(rep.AURError), 300)
+	for i := range rep.AUROutdated {
+		for j := range rep.AUROutdated[i].Flags {
+			rep.AUROutdated[i].Flags[j].Text = StripControlChars(rep.AUROutdated[i].Flags[j].Text)
+			rep.AUROutdated[i].Flags[j].At = StripControlChars(rep.AUROutdated[i].Flags[j].At)
+		}
+		if rep.AUROutdated[i].CleanBump || len(rep.AUROutdated[i].Flags) > 0 {
+			rep.AUROutdated[i].CleanBumpReason = ""
+		} else {
+			rep.AUROutdated[i].CleanBumpReason = capRunes(StripControlChars(rep.AUROutdated[i].CleanBumpReason), 200)
+		}
+	}
 	rep.Advisories.RebootReason = capRunes(StripControlChars(rep.Advisories.RebootReason), 300)
 	rep.Advisories.DualBinaryWarning = capRunes(StripControlChars(rep.Advisories.DualBinaryWarning), 300)
 	rep.Advisories.RebuildSkipped = capRunes(StripControlChars(rep.Advisories.RebuildSkipped), 300)
@@ -450,6 +464,17 @@ func ParseTendRun(stdout string) (TendRunReport, error) {
 	if !supportedTendSchema(rep.SchemaVersion) {
 		return TendRunReport{}, fmt.Errorf("unsupported tend run schema_version %d", rep.SchemaVersion)
 	}
+	for i := range rep.NeedsApproval {
+		for j := range rep.NeedsApproval[i].Flags {
+			rep.NeedsApproval[i].Flags[j].Text = StripControlChars(rep.NeedsApproval[i].Flags[j].Text)
+			rep.NeedsApproval[i].Flags[j].At = StripControlChars(rep.NeedsApproval[i].Flags[j].At)
+		}
+		if rep.NeedsApproval[i].CleanBump || len(rep.NeedsApproval[i].Flags) > 0 {
+			rep.NeedsApproval[i].CleanBumpReason = ""
+		} else {
+			rep.NeedsApproval[i].CleanBumpReason = capRunes(StripControlChars(rep.NeedsApproval[i].CleanBumpReason), 200)
+		}
+	}
 	return rep, nil
 }
 
@@ -463,6 +488,11 @@ func ParseTendAURDiff(stdout string) (TendAURDiffReport, error) {
 		return TendAURDiffReport{}, fmt.Errorf("unsupported tend diff-aur schema_version %d", rep.SchemaVersion)
 	}
 	rep.Diff = StripControlChars(rep.Diff)
+	if rep.CleanBump || len(rep.Flags) > 0 {
+		rep.CleanBumpReason = ""
+	} else {
+		rep.CleanBumpReason = capRunes(StripControlChars(rep.CleanBumpReason), 200)
+	}
 	for i := range rep.Flags {
 		rep.Flags[i].Text = StripControlChars(rep.Flags[i].Text)
 		rep.Flags[i].At = StripControlChars(rep.Flags[i].At)
@@ -773,19 +803,24 @@ func DeduplicatePendingAURWithApprovals(hosts []store.ManagedHostWithStatus, app
 			k := key{pkgbase: pkg.PkgBase, commit: pkg.AURCommit}
 			it, ok := byKey[k]
 			if !ok {
+				initReason := ""
+				if !pkg.CleanBump && len(pkg.Flags) == 0 {
+					initReason = pkg.CleanBumpReason
+				}
 				it = &PendingAURItem{
-					PkgBase:       pkg.PkgBase,
-					Commit:        pkg.AURCommit,
-					OldVersion:    pkg.InstalledVer,
-					NewVersion:    pkg.AURVer,
-					Maintainer:    pkg.Maintainer,
-					Flags:         pkg.Flags,
-					Notes:         pkg.Notes,
-					CleanBump:     pkg.CleanBump,
-					ApprovedInDot: pkg.Approved || approvedByAnyHost[k] || approvedInDot[pkg.PkgBase+"@"+pkg.AURCommit],
-					PrimaryHostID: h.Host.ID,
-					PrimaryHost:   h.Host.Name,
-					CanRemote:     h.Host.Enabled && h.Host.AllowRemoteApply && !h.Host.NeedsReconcile && h.Host.RackMode != "blueprint",
+					PkgBase:         pkg.PkgBase,
+					Commit:          pkg.AURCommit,
+					OldVersion:      pkg.InstalledVer,
+					NewVersion:      pkg.AURVer,
+					Maintainer:      pkg.Maintainer,
+					Flags:           pkg.Flags,
+					Notes:           pkg.Notes,
+					CleanBump:       pkg.CleanBump,
+					CleanBumpReason: initReason,
+					ApprovedInDot:   pkg.Approved || approvedByAnyHost[k] || approvedInDot[pkg.PkgBase+"@"+pkg.AURCommit],
+					PrimaryHostID:   h.Host.ID,
+					PrimaryHost:     h.Host.Name,
+					CanRemote:       h.Host.Enabled && h.Host.AllowRemoteApply && !h.Host.NeedsReconcile && h.Host.RackMode != "blueprint",
 				}
 				byKey[k] = it
 			} else if pkg.Approved {
@@ -803,16 +838,22 @@ func DeduplicatePendingAURWithApprovals(hosts []store.ManagedHostWithStatus, app
 				it.PrimaryHost = h.Host.Name
 				it.CanRemote = true
 			}
-			if len(pkg.Flags) > len(it.Flags) {
-				it.Flags = pkg.Flags
+			if len(pkg.Flags) > 0 {
+				it.Flags = unionTendFlags(it.Flags, pkg.Flags)
 			}
 			if !pkg.CleanBump {
 				it.CleanBump = false
+				if it.CleanBumpReason == "" && pkg.CleanBumpReason != "" {
+					it.CleanBumpReason = pkg.CleanBumpReason
+				}
 			}
 		}
 	}
 	out := make([]PendingAURItem, 0, len(byKey))
 	for _, it := range byKey {
+		if it.CleanBump || len(it.Flags) > 0 {
+			it.CleanBumpReason = ""
+		}
 		it.WillAutoApprove = !it.ApprovedInDot && it.CleanBump && len(it.Flags) == 0 && len(it.AutoApproveDisabledHosts) == 0
 		out = append(out, *it)
 	}
@@ -846,6 +887,29 @@ func DeduplicatePendingAURWithApprovals(hosts []store.ManagedHostWithStatus, app
 		}
 		return strings.Compare(a.PkgBase, b.PkgBase)
 	})
+	return out
+}
+
+func unionTendFlags(existing, incoming []TendFlag) []TendFlag {
+	if len(incoming) == 0 {
+		return existing
+	}
+	out := make([]TendFlag, 0, len(existing)+len(incoming))
+	seen := make(map[string]bool, len(existing)+len(incoming))
+	for _, fl := range existing {
+		k := fl.Group + "\x00" + fl.Text + "\x00" + fl.At
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, fl)
+		}
+	}
+	for _, fl := range incoming {
+		k := fl.Group + "\x00" + fl.Text + "\x00" + fl.At
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, fl)
+		}
+	}
 	return out
 }
 

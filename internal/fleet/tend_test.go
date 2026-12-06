@@ -689,3 +689,86 @@ func TestFormatTendJSONErrorSurfacesStdoutError(t *testing.T) {
 		t.Fatalf("fallback = %q, want stderr", fallback)
 	}
 }
+
+func TestCleanBumpReasonSanitizedAndMergedAcrossHosts(t *testing.T) {
+	c1 := strings.Repeat("e", 40)
+	mkTendJSON := func(pkgs []TendAURPending) string {
+		b, _ := json.Marshal(TendCheckReport{
+			SchemaVersion: 2,
+			TendVersion:   "0.3.0",
+			Features:      TendFeatures{Packages: true, Dotfiles: true, Arcus: true, AUR: "aurlock"},
+			OSBackend:     "pacman",
+			AUROutdated:   pkgs,
+		})
+		return string(b)
+	}
+	hosts := []store.ManagedHostWithStatus{
+		{
+			Host: store.ManagedHost{ID: 1, Name: "arch-a", Enabled: true, AllowRemoteApply: true, AllowAutoApproveCleanAUR: true},
+			Snapshot: &store.ManagedHostSnapshot{
+				Reachable:   true,
+				TendVersion: "0.3.0",
+				TendJSON: mkTendJSON([]TendAURPending{
+					{PkgBase: "reason-pkg", AURCommit: c1, AURVer: "2-1", CleanBump: true},
+				}),
+			},
+		},
+		{
+			Host: store.ManagedHost{ID: 2, Name: "arch-b", Enabled: true, AllowRemoteApply: true, AllowAutoApproveCleanAUR: true},
+			Snapshot: &store.ManagedHostSnapshot{
+				Reachable:   true,
+				TendVersion: "0.3.0",
+				TendJSON: mkTendJSON([]TendAURPending{
+					{PkgBase: "reason-pkg", AURCommit: c1, AURVer: "2-1", CleanBump: false, CleanBumpReason: "\x1b[31mcandidate version is not newer than installed version\x1b[0m"},
+				}),
+			},
+		},
+	}
+	got := DeduplicatePendingAURWithApprovals(hosts, nil)
+	if len(got) != 1 || got[0].CleanBump {
+		t.Fatalf("expected merged item to be non-clean, got %+v", got)
+	}
+	if got[0].CleanBumpReason != "candidate version is not newer than installed version" {
+		t.Fatalf("CleanBumpReason = %q, want sanitized reason", got[0].CleanBumpReason)
+	}
+	diffRep, err := ParseTendAURDiff(`{"schema_version":1,"pkgbase":"reason-pkg","commit":"` + c1 + `","clean_bump":false,"clean_bump_reason":"\u001b[31mPKGBUILD:46: unsupported expression\u001b[0m","diff":"+pkgver=2"}`)
+	if err != nil {
+		t.Fatalf("ParseTendAURDiff: %v", err)
+	}
+	if diffRep.CleanBumpReason != "PKGBUILD:46: unsupported expression" {
+		t.Fatalf("diff CleanBumpReason = %q", diffRep.CleanBumpReason)
+	}
+	runRep, err := ParseTendRun(`{"schema_version":2,"tend_version":"0.3.0","run_id":"r1","status":"completed","needs_approval":[{"pkgbase":"reason-pkg","aur_commit":"` + c1 + `","clean_bump":false,"clean_bump_reason":"\u001b[31mPKGBUILD:12: bad\u001b[0m"}]}`)
+	if err != nil {
+		t.Fatalf("ParseTendRun: %v", err)
+	}
+	if len(runRep.NeedsApproval) != 1 || runRep.NeedsApproval[0].CleanBumpReason != "PKGBUILD:12: bad" {
+		t.Fatalf("run NeedsApproval CleanBumpReason = %+v", runRep.NeedsApproval)
+	}
+
+	// Distinct flags of equal length across hosts must be unioned (not dropped).
+	unionHosts := []store.ManagedHostWithStatus{
+		{
+			Host: store.ManagedHost{ID: 1, Name: "arch-a", Enabled: true, AllowRemoteApply: true},
+			Snapshot: &store.ManagedHostSnapshot{
+				Reachable: true, TendVersion: "0.3.0",
+				TendJSON: mkTendJSON([]TendAURPending{
+					{PkgBase: "union-pkg", AURCommit: c1, AURVer: "2-1", Flags: []TendFlag{{Group: "who", Text: "maintainer changed"}}},
+				}),
+			},
+		},
+		{
+			Host: store.ManagedHost{ID: 2, Name: "arch-b", Enabled: true, AllowRemoteApply: true},
+			Snapshot: &store.ManagedHostSnapshot{
+				Reachable: true, TendVersion: "0.3.0",
+				TendJSON: mkTendJSON([]TendAURPending{
+					{PkgBase: "union-pkg", AURCommit: c1, AURVer: "2-1", Flags: []TendFlag{{Group: "who", Text: "\x1b[31mhistory rewritten\x1b[0m"}}},
+				}),
+			},
+		},
+	}
+	unioned := DeduplicatePendingAURWithApprovals(unionHosts, nil)
+	if len(unioned) != 1 || len(unioned[0].Flags) != 2 || unioned[0].Flags[1].Text != "history rewritten" {
+		t.Fatalf("expected union of 2 sanitized flags across hosts, got %+v", unioned)
+	}
+}

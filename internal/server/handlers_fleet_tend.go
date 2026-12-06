@@ -268,6 +268,40 @@ func (s *Server) handleFleetAURDiff(w http.ResponseWriter, r *http.Request) {
 	if snap, sErr := s.store.GetManagedHostSnapshot(r.Context(), hostID); sErr == nil {
 		osUpToDate = snap.TendPackagesCount == 0
 	}
+	// aurlock diff evaluates commit-vs-approved on one host without per-host
+	// installed-version context (and another host in the fleet may be the one
+	// reporting !CleanBump with a reason). Merge the fleet-wide deduplicated
+	// status/reason so the drawer always matches the Needs you row.
+	if hosts, hErr := s.store.ListManagedHostsWithStatus(r.Context()); hErr == nil {
+		approvedAUR, _ := s.store.ListApprovedAURCommits(r.Context())
+		for _, item := range fleet.DeduplicatePendingAURWithApprovals(hosts, approvedAUR) {
+			if item.PkgBase == pkgbase && item.Commit == commit {
+				if len(item.Flags) > 0 {
+					seen := make(map[string]bool, len(diff.Flags))
+					for _, fl := range diff.Flags {
+						seen[fl.Group+"\x00"+fl.Text+"\x00"+fl.At] = true
+					}
+					for _, fl := range item.Flags {
+						key := fl.Group + "\x00" + fl.Text + "\x00" + fl.At
+						if !seen[key] {
+							diff.Flags = append(diff.Flags, fl)
+							seen[key] = true
+						}
+					}
+				}
+				if !item.CleanBump {
+					diff.CleanBump = false
+					if diff.CleanBumpReason == "" && item.CleanBumpReason != "" {
+						diff.CleanBumpReason = item.CleanBumpReason
+					}
+				}
+				if len(diff.Flags) > 0 {
+					diff.CleanBumpReason = ""
+				}
+				break
+			}
+		}
+	}
 	s.render(w, r, http.StatusOK, views.FleetAURDiffDrawer(views.FleetAURDiffViewData{
 		Host:              host,
 		Diff:              diff,

@@ -247,7 +247,7 @@ templ fleetAURItemRow(item fleet.PendingAURItem) {
 				} else if item.CleanBump {
 					<span class="rounded border border-good/35 bg-good/10 px-1.5 py-0.5 font-mono text-[10px] text-good">clean bump</span>
 				} else {
-					<span class="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">review</span>
+					<span class="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-200" title={ item.CleanBumpReason }>review</span>
 				}
 			</div>
 			<div class="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -331,6 +331,16 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 						</li>
 					}
 				</ul>
+			</div>
+		}
+		if len(data.Diff.Flags) == 0 && !data.Diff.Approved && !data.Diff.CleanBump {
+			<div class="rounded border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100" data-aur-clean-reason>
+				<span class="font-medium text-amber-200">Manual review required:</span>
+				if data.Diff.CleanBumpReason != "" {
+					<span class="font-mono ml-1">{ data.Diff.CleanBumpReason }</span>
+				} else {
+					<span class="text-amber-100/80 ml-1">auto-approve skipped (no reason reported by host aurlock)</span>
+				}
 			</div>
 		}
 		if len(data.Diff.Notes) > 0 {

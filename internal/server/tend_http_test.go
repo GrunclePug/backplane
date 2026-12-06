@@ -324,6 +324,20 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 	if recSvcOK.Code != http.StatusSeeOther || !strings.Contains(recSvcOK.Header().Get("Location"), "Queued+Restart+t3code") {
 		t.Fatalf("expected queued restart t3code, got %d loc=%s", recSvcOK.Code, recSvcOK.Header().Get("Location"))
 	}
+	// Wait for the async restart job (and its trailing snapshot refresh) to finish before mutating the host snapshot below.
+	deadline := time.Now().Add(5 * time.Second)
+	idle := false
+	for time.Now().Before(deadline) {
+		active, lErr := st.ListActiveFleetJobs(ctx)
+		if lErr == nil && len(active) == 0 {
+			idle = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !idle {
+		t.Fatal("timed out waiting for async restart job to finish")
+	}
 
 	// 5. Guided checklist, advisories, dirty file listing, and single OOB live-fragment render cleanly.
 	host.AllowAutoApproveCleanAUR = true
@@ -487,4 +501,116 @@ func TestFleetOverviewResidualsClearedAfterFreshRefresh(t *testing.T) {
 	if !strings.Contains(afterRefresh, "All clean") || !strings.Contains(afterRefresh, "Follow-up items:") {
 		t.Fatalf("expected All clean on Overview and historical Follow-up items in Jobs tab:\n%s", afterRefresh)
 	}
+}
+
+func TestFleetAURDiffDrawerShowsCleanBumpReasonAndSnapshotFallback(t *testing.T) {
+	ctx := context.Background()
+	commit := strings.Repeat("c", 40)
+	dialer := &funcTendDialer{fn: func(_ context.Context, _ bpssh.Target, cmd string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {
+		if strings.Contains(cmd, "diff-aur") {
+			// Simulate diff-aur returning clean_bump=true (no installed-version context),
+			// while the host's check snapshot reports clean_bump=false with an installed-version reason.
+			return bpssh.ExecResult{Stdout: `{"schema_version":1,"pkgbase":"demo-aur","commit":"` + commit + `","head":"` + commit + `","is_head":true,"old_version":"1.0-1","new_version":"1.1-1","clean_bump":true,"diff":"+pkgver=1.1"}`}, nil
+		}
+		return bpssh.ExecResult{}, nil
+	}}
+	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, dialer)
+	u, err := st.CreateInitialUser(ctx, "admin", "secretpassword123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st.CreateSession(ctx, u.ID, time.Hour, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateManagedHost(ctx, store.ManagedHost{
+		Name:                     "arch-primary",
+		Address:                  "arch-primary.example.invalid",
+		SSHPort:                  22,
+		SSHUser:                  "tester",
+		Enabled:                  true,
+		AllowRemoteApply:         true,
+		AllowAutoApproveCleanAUR: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host2, err := st.CreateManagedHost(ctx, store.ManagedHost{
+		Name:                     "arch-secondary",
+		Address:                  "arch-secondary.example.invalid",
+		SSHPort:                  22,
+		SSHUser:                  "tester",
+		Enabled:                  true,
+		AllowRemoteApply:         true,
+		AllowAutoApproveCleanAUR: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dotSHA := strings.Repeat("1", 40)
+	// Primary host reports clean_bump=true (and supplies the diff);
+	// secondary host alone reports clean_bump=false with an installed-version reason.
+	_ = st.UpsertManagedHostSnapshot(ctx, store.ManagedHostSnapshot{
+		HostID: host.ID, Reachable: true, DotTracked: true, DotCommit: dotSHA,
+	}, host.ConfigVersion)
+	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, store.TendSnapshotUpdate{
+		Version: "0.3.0", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, AURCount: 1,
+		TendJSON: `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"lock_held":false,"aur_outdated":[{"pkgbase":"demo-aur","names":["demo-aur"],"installed_version":"1.0-1","aur_version":"1.1-1","aur_commit":"` + commit + `","approved":false,"clean_bump":true}]}`,
+	})
+	_ = st.UpsertManagedHostSnapshot(ctx, store.ManagedHostSnapshot{
+		HostID: host2.ID, Reachable: true, DotTracked: true, DotCommit: dotSHA,
+	}, host2.ConfigVersion)
+	_ = st.UpdateManagedHostTendSnapshot(ctx, host2.ID, host2.ConfigVersion, store.TendSnapshotUpdate{
+		Version: "0.3.0", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, AURCount: 1,
+		TendJSON: `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"lock_held":false,"aur_outdated":[{"pkgbase":"demo-aur","names":["demo-aur"],"installed_version":"1.2-1","aur_version":"1.1-1","aur_commit":"` + commit + `","approved":false,"clean_bump":false,"clean_bump_reason":"candidate version is not newer than installed version"}]}`,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/fleet/aur/diff?host_id=1&pkgbase=demo-aur&commit="+commit, nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET diff = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "data-aur-clean-reason") || !strings.Contains(body, "candidate version is not newer than installed version") {
+		t.Fatalf("expected secondary host clean_bump_reason in primary diff drawer:\n%s", body)
+	}
+
+	// Fleet page review pill should also carry the reason in its title attribute.
+	reqPage := httptest.NewRequest(http.MethodGet, "/fleet", nil)
+	reqPage.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+	recPage := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recPage, reqPage)
+	if recPage.Code != http.StatusOK {
+		t.Fatalf("GET /fleet = %d", recPage.Code)
+	}
+	if !strings.Contains(recPage.Body.String(), `title="candidate version is not newer than installed version"`) {
+		t.Fatalf("expected review pill tooltip with clean_bump_reason:\n%s", recPage.Body.String())
+	}
+
+	// If secondary host also reports red flags that primary host's diff-aur omitted,
+	// the drawer must merge and render those red flags too.
+	_ = st.UpdateManagedHostTendSnapshot(ctx, host2.ID, host2.ConfigVersion, store.TendSnapshotUpdate{
+		Version: "0.3.0", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, AURCount: 1, AURFlagged: 1,
+		TendJSON: `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"lock_held":false,"aur_outdated":[{"pkgbase":"demo-aur","names":["demo-aur"],"installed_version":"1.2-1","aur_version":"1.1-1","aur_commit":"` + commit + `","approved":false,"flags":[{"group":"who","text":"history rewritten"}],"clean_bump":false}]}`,
+	})
+	reqFlagged := httptest.NewRequest(http.MethodGet, "/fleet/aur/diff?host_id=1&pkgbase=demo-aur&commit="+commit, nil)
+	reqFlagged.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+	recFlagged := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recFlagged, reqFlagged)
+	if recFlagged.Code != http.StatusOK {
+		t.Fatalf("GET flagged diff = %d: %s", recFlagged.Code, recFlagged.Body.String())
+	}
+	if !strings.Contains(recFlagged.Body.String(), "Red flags (1)") || !strings.Contains(recFlagged.Body.String(), "history rewritten") {
+		t.Fatalf("expected secondary host red flag merged into diff drawer:\n%s", recFlagged.Body.String())
+	}
+}
+
+type funcTendDialer struct {
+	fn func(ctx context.Context, target bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error)
+}
+
+func (d *funcTendDialer) Run(ctx context.Context, target bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
+	return d.fn(ctx, target, cmd, opts)
 }
