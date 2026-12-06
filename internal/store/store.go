@@ -35,8 +35,7 @@ type Store struct {
 // pending migrations. The write pool is opened, pinged and migrated before
 // the read pool is opened.
 func Open(ctx context.Context, path string) (*Store, error) {
-	path = strings.TrimSpace(path)
-	if path == "" || path == ":memory:" || strings.HasPrefix(path, "file:") {
+	if strings.TrimSpace(path) == "" || path == ":memory:" || strings.HasPrefix(path, "file:") {
 		return nil, fmt.Errorf("sqlite path %q must be a plain file path", path)
 	}
 	if dir := filepath.Dir(path); dir != "" && dir != "." {

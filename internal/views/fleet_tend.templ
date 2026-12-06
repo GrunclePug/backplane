@@ -221,7 +221,9 @@ templ FleetNeedsYouInbox(data FleetPageData) {
 
 templ fleetAURItemRow(item fleet.PendingAURItem) {
 	{{ drawerID := aurDrawerID(item.PkgBase, item.Commit) }}
-	<details class="rounded border border-line bg-well/50 overflow-hidden" data-aur-item={ item.PkgBase }>
+	// The item id is keyed by pkgbase and commit: live morphs keep an open, loaded
+	// review in place, and a new commit replaces the whole item (fresh "click once").
+	<details id={ drawerID + "-item" } class="rounded border border-line bg-well/50 overflow-hidden" data-aur-item={ item.PkgBase }>
 		<summary
 			class="list-none cursor-pointer px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-well/90"
 			hx-get={ aurDiffURL(item.PrimaryHostID, item.PkgBase, item.Commit) }
@@ -255,7 +257,7 @@ templ fleetAURItemRow(item fleet.PendingAURItem) {
 				<span class="rounded border border-line-strong bg-raised px-2 py-0.5 text-[11px] text-ink">Review diff</span>
 			</div>
 		</summary>
-		<div id={ drawerID } class="border-t border-line bg-base/70 p-3">
+		<div id={ drawerID } class="border-t border-line bg-base/70 p-3" hx-morph-skip-children>
 			<div class="text-[11px] text-mute font-mono">Loading diff from { item.PrimaryHost }…</div>
 		</div>
 	</details>

@@ -515,7 +515,7 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 							hx-get={ fmt.Sprintf("/racks/%d/fragment?face=%s", data.Rack.ID, data.Face) }
 							hx-trigger="bp:rack-refresh"
 							hx-swap="innerMorph"
-							hx-sync="this:replace"
+							hx-sync="this:queue last"
 						>
 							@RackElevationsLiveFragment(data)
 						</div>

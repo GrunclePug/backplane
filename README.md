@@ -92,7 +92,7 @@ Settings are read from environment variables, loaded from `-env` (default `.env`
 | Variable | Flag | Default | Description |
 | --- | --- | --- | --- |
 | `BACKPLANE_ADDR` | `-addr` | `:8080` | HTTP listen address |
-| `BACKPLANE_DB_PATH` | `-db` | `data/backplane.db` | SQLite database file path |
+| `BACKPLANE_DB_PATH` | `-db` | `data/backplane.db` | SQLite database file path (a plain path; `:memory:` and `file:` URIs are rejected) |
 | `BACKPLANE_LOG_LEVEL` | | `info` | Log verbosity (`debug`, `info`, `warn`, `error`) |
 | `BACKPLANE_SECURE_COOKIES` | | `false` | Set `Secure` attribute on session cookies (enable behind HTTPS) |
 | `BACKPLANE_SESSION_TTL` | | `168h` | Browser session lifetime |

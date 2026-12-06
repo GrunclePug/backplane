@@ -67,7 +67,11 @@
     }
   }
 
-  function closeConfirmModal(cancelled = true) {
+  // outcome is "cancel" (user dismissed), "confirm" (caller runs the confirm
+  // callback itself), or "lock" (session locked: drop the pending request but
+  // don't resume deferred Fleet refreshes until unlock).
+  function closeConfirmModal(outcome = "cancel") {
+    const cancelled = outcome === "cancel";
     const modal = document.getElementById("bp-confirm-modal");
     const wasOpen = modal && !modal.hidden;
     if (modal) modal.hidden = true;
@@ -75,7 +79,7 @@
     pendingConfirm = null;
     pendingCancel = null;
     pendingConfirmRequiresTOTP = false;
-    if (cancelled && cancelFn) cancelFn();
+    if (outcome !== "confirm" && cancelFn) cancelFn();
     const totpWrap = document.getElementById("bp-confirm-totp-wrap");
     const totpInput = document.getElementById("bp-confirm-totp-input");
     if (totpWrap) totpWrap.hidden = true;
@@ -123,7 +127,7 @@
 
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-confirm-cancel]") || e.target.id === "bp-confirm-modal") {
-      closeConfirmModal(true);
+      closeConfirmModal("cancel");
       return;
     }
     if (e.target.closest("#bp-confirm-ok")) {
@@ -138,7 +142,7 @@
         }
       }
       const fn = pendingConfirm;
-      closeConfirmModal(false);
+      closeConfirmModal("confirm");
       if (fn) fn(totpVal);
       return;
     }
@@ -590,14 +594,18 @@
       const card = document.getElementById("bp-port-tooltip");
       if (card && !card.hidden) positionPortCard(card, e);
     }
-    if (patchState.active && patchState.canvas) {
-      if (patchState.movingCable && patchState.anchorEl) {
-        drawRubberBandCable(patchState.canvas, patchState.anchorEl, e, patchState.movingCable.color);
-      } else if (patchState.portAEl) {
-        drawRubberBandCable(patchState.canvas, patchState.portAEl, e);
-      }
-    }
+    redrawRubberBand(e);
   });
+
+  // Draw the in-progress patch cable from its anchor port to the pointer.
+  function redrawRubberBand(evt) {
+    if (!evt || !patchState.active || !patchState.canvas) return;
+    if (patchState.movingCable && patchState.anchorEl) {
+      drawRubberBandCable(patchState.canvas, patchState.anchorEl, evt, patchState.movingCable.color);
+    } else if (patchState.portAEl) {
+      drawRubberBandCable(patchState.canvas, patchState.portAEl, evt);
+    }
+  }
 
   document.addEventListener("mouseout", (e) => {
     const portEl = e.target.closest("[data-port-meta]");
@@ -1214,6 +1222,8 @@
     });
 
     syncPatchPortStates();
+    // Clearing the SVG above also removed any in-progress patch cable; draw it again.
+    redrawRubberBand(lastPointerEvt);
   }
 
   function drawRubberBandCable(canvas, anchorEl, evt, overrideColor) {
@@ -2369,8 +2379,17 @@
       return;
     }
     const url = `/fleet/hosts/${encodeURIComponent(rootHostId)}/inspector?tab=${encodeURIComponent(tab)}`;
-    window.htmx.ajax("GET", url, { target: "#fleet-host-inspector", swap: "innerMorph" });
+    // htmx.ajax copies extra options onto the request ctx; the before:swap guard reads it.
+    window.htmx.ajax("GET", url, { target: "#fleet-host-inspector", swap: "innerMorph", bpInspectorFor: `${rootHostId}:${tab}` });
   }
+
+  // Drop a forced inspector reload if the user selected another host or tab meanwhile.
+  document.addEventListener("htmx:before:swap", (e) => {
+    const want = e.detail?.ctx?.bpInspectorFor;
+    if (!want) return;
+    const { rootHostId, tab } = currentFleetInspectorState();
+    if (want !== `${rootHostId}:${tab}`) e.preventDefault();
+  });
 
   function scheduleFleetLiveRefresh() {
     if (!document.getElementById("fleet-live")) return;
@@ -2515,7 +2534,7 @@
       sub.textContent = reason === "idle" && idleMins > 0 ? `Locked after ${idleMins}m idle` : "Locked";
     }
     setLockCardError(card, "");
-    closeConfirmModal(false);
+    closeConfirmModal("lock");
     closeFleetUpdateModal();
     if (fleetRefreshDebounce) {
       clearTimeout(fleetRefreshDebounce);
@@ -3027,6 +3046,7 @@
     }
     drawRackCables(document);
     rebindPatchStateAfterSwap();
+    redrawRubberBand(lastPointerEvt);
     restoreInspectedSelection();
     if (activeHoverPort) {
       if (!activeHoverPort.isConnected) {

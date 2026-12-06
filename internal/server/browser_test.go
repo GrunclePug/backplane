@@ -357,6 +357,11 @@ func TestBrowser(t *testing.T) {
 		env.waitJS(t, `document.querySelector('#inspector-panel [data-inspected-port-id="' + window.__bp.poePortId + '"]') && document.getElementById("inspector-panel").textContent.includes("Power cycle PoE port")`, "PoE port inspector")
 		env.exec(t, `(() => {
 			window.__bp.opens = 0;
+			window.__bp.posts = 0;
+			document.addEventListener("htmx:before:request", (ev) => {
+				const ctx = ev.detail?.ctx;
+				if (ctx?.request?.method === "POST" && ctx.sourceElement?.matches?.("form[hx-confirm]")) window.__bp.posts++;
+			});
 			const modal = document.getElementById("bp-confirm-modal");
 			new MutationObserver(() => { if (!modal.hidden) window.__bp.opens++; })
 				.observe(modal, { attributes: true, attributeFilter: ["hidden"] });
@@ -370,6 +375,9 @@ func TestBrowser(t *testing.T) {
 		}
 		env.exec(t, `document.getElementById("bp-confirm-cancel-btn").click()`)
 		env.waitJS(t, `document.getElementById("bp-confirm-modal").hidden`, "modal closed on cancel")
+		if posts := eval[int](t, env, `window.__bp.posts`); posts != 0 {
+			t.Errorf("cancel sent %d POSTs, want 0", posts)
+		}
 
 		// A dropped request must release the element's request queue so it can confirm again.
 		env.exec(t, `window.__bp.cycleBtn.click()`)
@@ -380,6 +388,80 @@ func TestBrowser(t *testing.T) {
 		if opens != 2 {
 			t.Errorf("confirm modal opened %d times, want 2 (once per click)", opens)
 		}
+		if posts := eval[int](t, env, `window.__bp.posts`); posts != 1 {
+			t.Errorf("confirmed action sent %d POSTs, want exactly 1", posts)
+		}
+	})
+
+	t.Run("locking drops a pending confirmation so the action can confirm again", func(t *testing.T) {
+		env.exec(t, `(() => {
+			document.getElementById("inspector-panel").replaceChildren();
+			document.querySelector('#rack-elevations-live [data-port-id="' + window.__bp.poePortId + '"]').click();
+		})()`)
+		env.waitJS(t, `document.querySelector('#inspector-panel form[hx-confirm] button[type="submit"]')`, "PoE inspector reloaded")
+		env.exec(t, `(() => {
+			window.__bp.posts = 0;
+			window.__bp.cycleBtn = document.querySelector('#inspector-panel form[hx-confirm] button[type="submit"]');
+			window.__bp.cycleBtn.click();
+		})()`)
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden`, "confirm modal opened")
+		env.exec(t, `document.querySelector("[data-bp-lock-now]").click()`)
+		env.waitJS(t, `!document.getElementById("bp-lock-overlay").hidden && document.getElementById("bp-confirm-modal").hidden`, "lock overlay replaced the modal")
+		env.exec(t, `(() => {
+			const form = document.querySelector('#bp-lock-overlay form[data-lock-form="password"]');
+			form.querySelector('input[name="credential"]').value = "browserpass123";
+			form.requestSubmit();
+		})()`)
+		env.waitJS(t, `document.getElementById("bp-lock-overlay").hidden`, "unlocked in place")
+		env.exec(t, `window.__bp.cycleBtn.click()`)
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden`, "modal reopened after lock and unlock")
+		env.exec(t, `document.getElementById("bp-confirm-cancel-btn").click()`)
+		env.waitJS(t, `document.getElementById("bp-confirm-modal").hidden`, "modal closed")
+		if posts := eval[int](t, env, `window.__bp.posts`); posts != 0 {
+			t.Errorf("lock/cancel sent %d POSTs, want 0", posts)
+		}
+		// Requests made while locked get 423 by design; anything else is a real problem.
+		for _, p := range env.takeProblems() {
+			if !strings.Contains(p, "status of 423 (Locked)") {
+				t.Errorf("browser problem during lock: %s", p)
+			}
+		}
+	})
+
+	t.Run("patch cable preview survives a live refresh", func(t *testing.T) {
+		env.exec(t, `(() => {
+			document.querySelector("[data-toggle-patch-mode]").click();
+			const port = document.querySelector('#rack-elevations-live button[data-port-id][data-port-side="front"]:not(.port-cabled)');
+			port.click();
+			const r = port.getBoundingClientRect();
+			document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: r.left + 140, clientY: r.top + 90 }));
+			window.__bp.swaps = 0;
+		})()`)
+		env.waitJS(t, `document.querySelector("[data-live-rubber-band]")`, "rubber band drawn")
+		env.broker.Publish("live", "")
+		env.waitJS(t, `window.__bp.swaps >= 1`, "elevation morph after SSE live event")
+		if ok := eval[bool](t, env, `Boolean(document.querySelector("[data-live-rubber-band]")?.getAttribute("d"))`); !ok {
+			t.Error("rubber band cable disappeared after a live refresh")
+		}
+		env.exec(t, `document.querySelector("[data-toggle-patch-mode]").click()`)
+		env.waitJS(t, `!document.querySelector("[data-live-rubber-band]")`, "patch mode off")
+	})
+
+	t.Run("back navigation reloads the page and restores zoom", func(t *testing.T) {
+		env.exec(t, `(() => {
+			document.querySelector('[data-rack-zoom="1.15"]').click();
+			window.__bp.beforeBack = true;
+			document.querySelector('[data-face-switch="rear"]').click();
+		})()`)
+		env.waitJS(t, `location.search.includes("face=rear") && document.querySelector('#rack-elevations-live [data-stage-face="rear"]')`, "rear view pushed")
+		env.run(t, chromedp.NavigateBack())
+		env.waitJS(t, `!window.__bp && document.documentElement.dataset.bpReady === "1" && !location.search.includes("face=rear")`, "full reload on back")
+		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE reconnected after back")
+		zoom := eval[string](t, env, `getComputedStyle(document.getElementById("rack-zoom-stage")).zoom`)
+		if zoom != "1.15" {
+			t.Errorf("zoom after back = %q, want 1.15", zoom)
+		}
+		env.exec(t, `document.querySelector('[data-rack-zoom="1"]')?.click()`)
 	})
 
 	t.Run("Ubiquiti faceplates have no clipped ports", func(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -323,38 +324,52 @@ func (s *Store) UpdateWidgetLayout(ctx context.Context, widgetID int64, colSpan,
 // ReorderDashboardWidget shifts widgetID one step earlier ("up") or later ("down")
 // within its dashboard.
 func (s *Store) ReorderDashboardWidget(ctx context.Context, dashboardID, widgetID int64, dir string) error {
-	widgets, err := s.ListDashboardWidgets(ctx, dashboardID)
+	// Read the current order inside the write transaction (BEGIN IMMEDIATE), so
+	// concurrent reorders serialize instead of overwriting each other.
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	idx := -1
-	for i, w := range widgets {
-		if w.ID == widgetID {
-			idx = i
-			break
-		}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id FROM dashboard_widgets WHERE dashboard_id = ? ORDER BY sort_order, id`, dashboardID)
+	if err != nil {
+		return fmt.Errorf("list widgets: %w", err)
 	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	idx := slices.Index(ids, widgetID)
 	if idx == -1 {
 		return ErrNotFound
 	}
 	swapIdx := idx
 	if dir == "up" && idx > 0 {
 		swapIdx = idx - 1
-	} else if dir == "down" && idx < len(widgets)-1 {
+	} else if dir == "down" && idx < len(ids)-1 {
 		swapIdx = idx + 1
 	}
 	if swapIdx == idx {
 		return nil
 	}
-	widgets[idx], widgets[swapIdx] = widgets[swapIdx], widgets[idx]
+	ids[idx], ids[swapIdx] = ids[swapIdx], ids[idx]
 
-	tx, err := s.write.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for i, w := range widgets {
-		if _, err := tx.ExecContext(ctx, `UPDATE dashboard_widgets SET sort_order = ? WHERE id = ?`, i+1, w.ID); err != nil {
+	for i, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE dashboard_widgets SET sort_order = ? WHERE id = ?`, i+1, id); err != nil {
 			return err
 		}
 	}
