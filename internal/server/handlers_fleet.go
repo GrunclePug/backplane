@@ -232,9 +232,6 @@ func (s *Server) buildFleetPageData(r *http.Request) (views.FleetPageData, error
 		if raw.Host.Enabled && raw.Host.RackMode != "blueprint" {
 			data.AllHostIDs = append(data.AllHostIDs, raw.Host.ID)
 		}
-		if raw.Host.NeedsReconcile {
-			data.SummaryReconcile++
-		}
 		switch v.State {
 		case "clean":
 			data.SummaryClean++
@@ -244,8 +241,19 @@ func (s *Server) buildFleetPageData(r *http.Request) (views.FleetPageData, error
 			data.SummaryUpdating++
 		case "offline":
 			data.SummaryOffline++
+		case "reconcile":
+			data.SummaryReconcile++
 		case "dirty":
 			data.SummaryDirty++
+			data.SummaryNeedsYouHosts++
+		case "review", "restart", "error":
+			data.SummaryNeedsYouHosts++
+		case "readonly":
+			data.SummaryReadOnly++
+		case "unchecked":
+			data.SummaryUnchecked++
+		case "disabled":
+			data.SummaryDisabled++
 		}
 		if v.UpdateEligible {
 			data.EligibleHosts = append(data.EligibleHosts, item)
@@ -260,10 +268,19 @@ func (s *Server) buildFleetPageData(r *http.Request) (views.FleetPageData, error
 		if (len(v.ServicesPending) > 0 || v.RebootRequired) && v.State != "disabled" {
 			data.NeedsYouRestarts = append(data.NeedsYouRestarts, item)
 		}
+		needsTendUpgradeArcus := v.HasTend && v.Features.Arcus && v.ArcusSteps > 0 && !v.TendSafeArcusCapable && v.State != "disabled" && v.State != "offline" && v.State != "unchecked"
 		if v.State == "reconcile" || v.State == "error" ||
+			needsTendUpgradeArcus ||
 			(v.HasTend && v.Features.Packages && v.TendProxmox && v.PackagesCount > 0) ||
 			(v.HasTend && v.Features.Packages && !v.TendProxmox && raw.Host.AllowRemoteApply && raw.Snapshot != nil && raw.Snapshot.Reachable && !raw.Snapshot.TendSudoReady) {
 			data.NeedsYouBlockers = append(data.NeedsYouBlockers, item)
+		}
+		// Deduplicate doctor findings against hosts whose pending arcus plan is
+		// already in the Arcus review section or ready for automated Update
+		// (the Arcus review row shows a Doctor chip so findings remain visible).
+		hasPendingArcusHandled := v.ArcusHasReview || (v.UpdateEligible && v.Features.Arcus && v.ArcusSteps > 0)
+		if v.DoctorIssues > 0 && !hasPendingArcusHandled && v.State != "disabled" && v.State != "offline" && v.State != "unchecked" {
+			data.NeedsYouDoctor = append(data.NeedsYouDoctor, item)
 		}
 
 		for _, t := range raw.Host.TagList() {
@@ -309,7 +326,7 @@ func (s *Server) buildFleetPageData(r *http.Request) (views.FleetPageData, error
 			}
 		}
 	}
-	data.SummaryNeedsYou = data.SummaryAURNeedsReview + len(data.NeedsYouDirty) + len(data.NeedsYouReviewArcus) + len(data.NeedsYouRestarts) + len(data.NeedsYouBlockers)
+	data.SummaryNeedsYou = data.SummaryAURNeedsReview + len(data.NeedsYouDirty) + len(data.NeedsYouReviewArcus) + len(data.NeedsYouRestarts) + len(data.NeedsYouBlockers) + len(data.NeedsYouDoctor)
 
 	var selectedID int64
 	if rawHost := strings.TrimSpace(r.URL.Query().Get("host")); rawHost != "" {

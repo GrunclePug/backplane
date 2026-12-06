@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/grunclepug/backplane/internal/fleet"
 	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/views"
 )
 
 type stubTendDialer struct {
@@ -604,6 +606,205 @@ func TestFleetAURDiffDrawerShowsCleanBumpReasonAndSnapshotFallback(t *testing.T)
 	}
 	if !strings.Contains(recFlagged.Body.String(), "Red flags (1)") || !strings.Contains(recFlagged.Body.String(), "history rewritten") {
 		t.Fatalf("expected secondary host red flag merged into diff drawer:\n%s", recFlagged.Body.String())
+	}
+}
+
+func TestFleetDoctorInboxSummaryPartitionAndUpdateCTA(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	sha := strings.Repeat("a", 40)
+	tendCleanJSON := `{"schema_version":2,"tend_version":"0.3.2","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"lock_held":false}`
+
+	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, &funcTendDialer{fn: func(context.Context, bpssh.Target, string, bpssh.ExecOptions) (bpssh.ExecResult, error) {
+		return bpssh.ExecResult{}, nil
+	}})
+	u, err := st.CreateInitialUser(ctx, "admin", "secretpassword123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st.CreateSession(ctx, u.ID, time.Hour, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mkHost := func(name string, allowApply, enabled bool) store.ManagedHost {
+		h, err := st.CreateManagedHost(ctx, store.ManagedHost{
+			Name: name, Address: name + ".example.invalid", SSHPort: 22, SSHUser: "ops",
+			Enabled: enabled, AllowRemoteApply: allowApply, AllowAutoApproveCleanAUR: true,
+		})
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		return h
+	}
+	setSnap := func(h store.ManagedHost, snap store.ManagedHostSnapshot, tendUpd store.TendSnapshotUpdate) {
+		snap.HostID = h.ID
+		snap.CheckedAt = now
+		if err := st.UpsertManagedHostSnapshot(ctx, snap, h.ConfigVersion); err != nil {
+			t.Fatalf("upsert snap %s: %v", h.Name, err)
+		}
+		if tendUpd.Version != "" {
+			if err := st.UpdateManagedHostTendSnapshot(ctx, h.ID, h.ConfigVersion, tendUpd); err != nil {
+				t.Fatalf("update tend %s: %v", h.Name, err)
+			}
+		}
+		if snap.DotTracked {
+			if err := st.UpdateManagedHostDotFetch(ctx, h.ID, h.ConfigVersion, "master", sha, "", false, "", 0, 0, "", "", now); err != nil {
+				t.Fatalf("dot fetch %s: %v", h.Name, err)
+			}
+		}
+	}
+
+	// 1. Clean host, doctor-only host, and arcus-review + doctor host (3-host fleet).
+	hClean := mkHost("node-clean", true, true)
+	setSnap(hClean, store.ManagedHostSnapshot{Reachable: true, DotTracked: true, DotCommit: sha}, store.TendSnapshotUpdate{
+		Version: "0.3.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, TendJSON: tendCleanJSON,
+	})
+
+	hDoctor := mkHost("node-doctor", true, true)
+	setSnap(hDoctor, store.ManagedHostSnapshot{
+		Reachable: true, DotTracked: true, DotCommit: sha, DoctorIssues: 1, DoctorRepairable: 1,
+		StatusJSON: `{"schema_version":1,"arcus_version":"0.22.1","os_backend":"arch","dot":{"tracked":true,"commit":"` + sha + `"},"plan":{"steps":[]},"doctor":{"issues":1,"repairable":1,"output":"broken symlink"}}`,
+	}, store.TendSnapshotUpdate{
+		Version: "0.3.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, TendJSON: tendCleanJSON,
+	})
+
+	hArcus := mkHost("node-arcus", true, true)
+	setSnap(hArcus, store.ManagedHostSnapshot{
+		Reachable: true, DotTracked: true, DotCommit: sha, PendingSteps: 2, DoctorIssues: 4,
+		StatusJSON: `{"schema_version":1,"arcus_version":"0.22.1","os_backend":"arch","dot":{"tracked":true,"commit":"` + sha + `"},"plan":{"steps":[{"stage":9,"stage_name":"user setup","description":"remove config"}],"review_reasons":["removes managed file: /etc/example.conf"]},"doctor":{"issues":4,"repairable":0,"output":"drift"}}`,
+	}, store.TendSnapshotUpdate{
+		Version: "0.3.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, TendJSON: tendCleanJSON,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/fleet?host="+strconv.FormatInt(hDoctor.ID, 10)+"&no_auto_refresh=1", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+	pageData, err := srv.buildFleetPageData(req)
+	if err != nil {
+		t.Fatalf("buildFleetPageData: %v", err)
+	}
+	if pageData.SummaryTotal != 3 || pageData.SummaryNeedsYouHosts != 2 || pageData.SummaryClean != 1 || pageData.SummaryNeedsYou != 2 {
+		t.Fatalf("unexpected 3-host summary: total=%d needsYouHosts=%d clean=%d needsYouItems=%d",
+			pageData.SummaryTotal, pageData.SummaryNeedsYouHosts, pageData.SummaryClean, pageData.SummaryNeedsYou)
+	}
+	if len(pageData.NeedsYouDoctor) != 1 || pageData.NeedsYouDoctor[0].Host.ID != hDoctor.ID {
+		t.Fatalf("expected only node-doctor in NeedsYouDoctor (node-arcus deduplicated), got %+v", pageData.NeedsYouDoctor)
+	}
+	if len(pageData.NeedsYouReviewArcus) != 1 || pageData.NeedsYouReviewArcus[0].Host.ID != hArcus.ID {
+		t.Fatalf("expected node-arcus in NeedsYouReviewArcus, got %+v", pageData.NeedsYouReviewArcus)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /fleet = %d", rec.Code)
+	}
+	html := rec.Body.String()
+	for _, want := range []string{
+		"2 need you",
+		"1 clean",
+		"Needs you (2)",
+		"data-needs-doctor",
+		"Doctor findings (1)",
+		"1 repairable",
+		"arcus doctor -fix",
+		"· 4 doctor",
+		"/fleet/hosts/" + strconv.FormatInt(hDoctor.ID, 10) + "/inspector?tab=doctor",
+		`data-tend-update-btn="secondary"`,
+		"Run update",
+		"No pending updates were detected in the last check",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("GET /fleet missing %q:\n%s", want, html)
+		}
+	}
+	if strings.Contains(html, "All systems clean") {
+		t.Fatalf("must not show All systems clean when doctor/arcus findings exist")
+	}
+	if strings.Contains(html, `data-tend-update-btn="primary"`) {
+		t.Fatalf("doctor-only host with 0 pending updates must not render primary blue Update button")
+	}
+
+	// 2. Bound reviewed preview on node-arcus (HasAutomatedWork==false, ArcusHasReview==true) must keep primary Update CTA.
+	planHash := strings.Repeat("b", 64)
+	prevJob, err := st.CreateFleetJob(ctx, store.FleetJob{
+		HostID: hArcus.ID, Kind: "preview", Actor: "admin", Status: "running",
+		Action: "apply", HostConfigVersion: hArcus.ConfigVersion, HostMutationSeq: hArcus.MutationSeq,
+	})
+	if err != nil {
+		t.Fatalf("create preview job: %v", err)
+	}
+	if err := st.CompleteFleetJob(ctx, prevJob.ID, store.FleetJobCompletion{
+		Status:         "succeeded",
+		ResultPlanHash: planHash,
+		PlanJSON:       `{"schema_version":1,"plan_hash":"` + planHash + `","requires_interactive":false,"dot":{"tracked":true,"dirty":false,"commit":"` + sha + `"},"steps":[{"stage":9,"stage_name":"user setup","description":"remove config"}]}`,
+	}); err != nil {
+		t.Fatalf("complete preview job: %v", err)
+	}
+	reqArcus := httptest.NewRequest(http.MethodGet, "/fleet/hosts/"+strconv.FormatInt(hArcus.ID, 10)+"/inspector", nil)
+	reqArcus.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+	recArcus := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recArcus, reqArcus)
+	if recArcus.Code != http.StatusOK || !strings.Contains(recArcus.Body.String(), `data-tend-update-btn="primary"`) {
+		t.Fatalf("expected primary Update button when reviewed preview is bound, code=%d body:\n%s", recArcus.Code, recArcus.Body.String())
+	}
+
+	// 3. Invariant test across all remaining host states: top-bar buckets always sum to SummaryTotal
+	//    and every host in a needs-you state appears in at least one inbox section.
+	hReady := mkHost("node-ready", true, true)
+	setSnap(hReady, store.ManagedHostSnapshot{Reachable: true, DotTracked: true, DotCommit: sha}, store.TendSnapshotUpdate{
+		Version: "0.3.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, PackagesCount: 3, TendJSON: tendCleanJSON,
+	})
+	hRO := mkHost("node-readonly", false, true)
+	setSnap(hRO, store.ManagedHostSnapshot{Reachable: true, DotTracked: true, DotCommit: sha}, store.TendSnapshotUpdate{
+		Version: "0.3.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, PackagesCount: 2, TendJSON: tendCleanJSON,
+	})
+	hOldTend := mkHost("node-oldtend", true, true)
+	setSnap(hOldTend, store.ManagedHostSnapshot{Reachable: true, DotTracked: true, DotCommit: sha, PendingSteps: 1}, store.TendSnapshotUpdate{
+		Version: "0.2.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true,
+		TendJSON: `{"schema_version":2,"tend_version":"0.2.2","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"lock_held":false}`,
+	})
+	hOffline := mkHost("node-offline", true, true)
+	setSnap(hOffline, store.ManagedHostSnapshot{Reachable: false, LastError: "connection refused"}, store.TendSnapshotUpdate{})
+	_ = mkHost("node-unchecked", true, true)
+	_ = mkHost("node-disabled", true, false)
+
+	reqAll := httptest.NewRequest(http.MethodGet, "/fleet?no_auto_refresh=1", nil)
+	reqAll.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+	allData, err := srv.buildFleetPageData(reqAll)
+	if err != nil {
+		t.Fatalf("buildFleetPageData all: %v", err)
+	}
+	bucketSum := allData.SummaryClean + allData.SummaryReady + allData.SummaryUpdating + allData.SummaryNeedsYouHosts +
+		allData.SummaryOffline + allData.SummaryReconcile + allData.SummaryReadOnly + allData.SummaryUnchecked + allData.SummaryDisabled
+	if bucketSum != allData.SummaryTotal {
+		t.Fatalf("top-bar bucket sum %d != SummaryTotal %d (clean=%d ready=%d upd=%d needsYou=%d offline=%d rec=%d ro=%d unchk=%d dis=%d)",
+			bucketSum, allData.SummaryTotal, allData.SummaryClean, allData.SummaryReady, allData.SummaryUpdating,
+			allData.SummaryNeedsYouHosts, allData.SummaryOffline, allData.SummaryReconcile,
+			allData.SummaryReadOnly, allData.SummaryUnchecked, allData.SummaryDisabled)
+	}
+	inInbox := map[int64]bool{}
+	for _, list := range [][]views.FleetHostItem{allData.NeedsYouDirty, allData.NeedsYouReviewArcus, allData.NeedsYouRestarts, allData.NeedsYouBlockers, allData.NeedsYouDoctor} {
+		for _, it := range list {
+			inInbox[it.Host.ID] = true
+		}
+	}
+	for _, it := range allData.AllHosts {
+		switch it.Verdict.State {
+		case "review", "restart", "dirty", "error":
+			if !inInbox[it.Host.ID] && it.Verdict.AURNeedsReviewCount == 0 {
+				t.Fatalf("host %s has state=%q (%s) but is missing from all NeedsYou inbox sections", it.Host.Name, it.Verdict.State, it.Verdict.NeedsReason)
+			}
+		}
+	}
+
+	// Ready host inspector must render primary Update button.
+	reqReady := httptest.NewRequest(http.MethodGet, "/fleet/hosts/"+strconv.FormatInt(hReady.ID, 10)+"/inspector", nil)
+	reqReady.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+	recReady := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recReady, reqReady)
+	if recReady.Code != http.StatusOK || !strings.Contains(recReady.Body.String(), `data-tend-update-btn="primary"`) {
+		t.Fatalf("expected primary Update button on ready host, code=%d", recReady.Code)
 	}
 }
 

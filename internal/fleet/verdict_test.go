@@ -76,6 +76,33 @@ func TestEvaluateHostVerdictsAndEligibility(t *testing.T) {
 	if vRev.State != "review" || vRev.Tone != "amber" || !vRev.ArcusHasReview || vRev.UpdateEligible {
 		t.Fatalf("expected arcus review verdict, got %+v", vRev)
 	}
+
+	// 6. Doctor-only host -> amber / review with DoctorIssues & DoctorRepairable populated
+	docSnap := *cleanSnap
+	docSnap.DoctorIssues = 2
+	docSnap.DoctorRepairable = 1
+	vDoc := EvaluateHost(store.ManagedHostWithStatus{Host: baseHost, Snapshot: &docSnap}, nil, nil)
+	if vDoc.State != "review" || vDoc.Label != "Needs review" || vDoc.Tone != "amber" || !vDoc.NeedsHumanAction || vDoc.DoctorIssues != 2 || vDoc.DoctorRepairable != 1 || vDoc.UpdateEligible || !vDoc.CanRunTendFull {
+		t.Fatalf("expected doctor-only review verdict, got %+v", vDoc)
+	}
+
+	// 7. Read-only host with routine updates -> amber / readonly (distinct from review)
+	roHost := baseHost
+	roHost.AllowRemoteApply = false
+	vRO := EvaluateHost(store.ManagedHostWithStatus{Host: roHost, Snapshot: &readySnap}, nil, nil)
+	if vRO.State != "readonly" || vRO.Label != "Read-only" || vRO.Tone != "amber" || vRO.NeedsHumanAction {
+		t.Fatalf("expected readonly verdict, got %+v", vRO)
+	}
+
+	// 8. tend < 0.3 with safe arcus steps -> amber / review (not restart)
+	oldTendSnap := *cleanSnap
+	oldTendSnap.TendVersion = "0.2.2"
+	oldTendSnap.PendingSteps = 2
+	oldTendSnap.TendJSON = `{"schema_version":2,"tend_version":"0.2.2","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","lock_held":false}`
+	vOldTend := EvaluateHost(store.ManagedHostWithStatus{Host: baseHost, Snapshot: &oldTendSnap}, nil, nil)
+	if vOldTend.State != "review" || vOldTend.Label != "Needs review" || !vOldTend.NeedsHumanAction {
+		t.Fatalf("expected tend<0.3 safe-arcus host to be review, got %+v", vOldTend)
+	}
 }
 
 func TestParseTendStageMarkerAndResiduals(t *testing.T) {

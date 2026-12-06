@@ -135,6 +135,7 @@ type HostVerdict struct {
 	RebootRequired        bool
 	RebootReason          string
 	DoctorIssues          int
+	DoctorRepairable      int
 	PacnewCount           int
 	RebuildCount          int
 
@@ -240,6 +241,7 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 		// Arcus plan state.
 		v.ArcusSteps = snap.PendingSteps
 		v.DoctorIssues = snap.DoctorIssues
+		v.DoctorRepairable = snap.DoctorRepairable
 		if arcusSt != nil {
 			if len(arcusSt.Plan.ReviewReasons) > 0 {
 				v.ArcusReviewReasons = append([]string(nil), arcusSt.Plan.ReviewReasons...)
@@ -390,13 +392,15 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 			v.NeedsHumanAction = true
 			v.NeedsReason = strings.Join(extra, " · ")
 			v.ChangesSummary = v.NeedsReason
-			if v.AURNeedsReviewCount > 0 || v.ArcusHasReview || v.DoctorIssues > 0 || (v.HasTend && v.Features.Packages && (v.TendProxmox || !snap.TendSudoReady)) || (v.HasAutomatedWork && !h.AllowRemoteApply) {
+			needsTendUpgradeArcus := v.HasTend && v.Features.Arcus && v.ArcusSteps > 0 && !v.TendSafeArcusCapable
+			hasPkgBlocker := v.HasTend && v.Features.Packages && ((v.TendProxmox && v.PackagesCount > 0) || (!v.TendProxmox && h.AllowRemoteApply && !snap.TendSudoReady))
+			if v.AURNeedsReviewCount > 0 || v.ArcusHasReview || v.DoctorIssues > 0 || needsTendUpgradeArcus || hasPkgBlocker || (v.HasAutomatedWork && !h.AllowRemoteApply) {
 				v.State, v.Label, v.Tone = "review", "Needs review", "amber"
 			} else {
 				v.State, v.Label, v.Tone = "restart", "Restart", "amber"
 			}
 		} else if v.HasAutomatedWork && !h.AllowRemoteApply {
-			v.State, v.Label, v.Tone = "review", "Read-only", "amber"
+			v.State, v.Label, v.Tone = "readonly", "Read-only", "amber"
 			v.ChangesSummary = v.PlanSummaryText + " (remote apply off)"
 		} else if !v.HasTend && v.ArcusSteps > 0 {
 			if v.ArcusHasReview {

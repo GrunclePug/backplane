@@ -130,6 +130,17 @@ templ FleetNeedsYouInbox(data FleetPageData) {
 									if len(item.Verdict.ArcusReviewReasons) > 0 {
 										<span class="ml-1.5 text-[11px] text-mute">— { strings.Join(limitSlice(item.Verdict.ArcusReviewReasons, 2), "; ") }</span>
 									}
+									if item.Verdict.DoctorIssues > 0 {
+										<a
+											href={ templ.SafeURL(fmt.Sprintf("/fleet?host=%d&tab=doctor", item.Host.ID)) }
+											hx-get={ fmt.Sprintf("/fleet/hosts/%d/inspector?tab=doctor", item.Host.ID) }
+											hx-target="#fleet-host-inspector"
+											hx-swap="innerHTML"
+											hx-push-url={ fmt.Sprintf("/fleet?host=%d&tab=doctor", item.Host.ID) }
+											class="ml-1.5 font-mono text-[11px] text-amber-300 hover:underline"
+											title="Re-check doctor findings after applying the pending arcus plan"
+										>· { strconv.Itoa(item.Verdict.DoctorIssues) } doctor</a>
+									}
 								</div>
 								<div class="flex items-center gap-1.5 shrink-0">
 									if data.FleetConfigured {
@@ -210,6 +221,40 @@ templ FleetNeedsYouInbox(data FleetPageData) {
 									hx-push-url={ fmt.Sprintf("/fleet?host=%d", item.Host.ID) }
 									class="rounded border border-line-strong bg-raised px-2.5 py-1 text-[11px] text-ink hover:border-accent shrink-0"
 								>Inspect</a>
+							</div>
+						}
+					</div>
+				</div>
+			}
+			<!-- 6. Doctor Findings -->
+			if len(data.NeedsYouDoctor) > 0 {
+				<div class={ needsSubSectionClass(len(needsReviewAUR) > 0 || len(data.NeedsYouDirty) > 0 || len(data.NeedsYouReviewArcus) > 0 || len(data.NeedsYouRestarts) > 0 || len(data.NeedsYouBlockers) > 0) } data-needs-doctor>
+					<div class="text-[11px] font-medium uppercase tracking-wider text-mute">Doctor findings ({ strconv.Itoa(len(data.NeedsYouDoctor)) })</div>
+					<div class="space-y-1.5">
+						for _, item := range data.NeedsYouDoctor {
+							<div class="rounded border border-amber-500/35 bg-well/50 px-3 py-2 space-y-1.5">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div class="flex flex-wrap items-center gap-2 min-w-0">
+										<span class="font-semibold text-ink">{ item.Host.Name }</span>
+										<span class="font-mono text-[11px] text-amber-200">
+											{ strconv.Itoa(item.Verdict.DoctorIssues) } { issueNoun(item.Verdict.DoctorIssues) }
+											if item.Verdict.DoctorRepairable > 0 {
+												<span class="text-mute">({ strconv.Itoa(item.Verdict.DoctorRepairable) } repairable)</span>
+											}
+										</span>
+									</div>
+									<a
+										href={ templ.SafeURL(fmt.Sprintf("/fleet?host=%d&tab=doctor", item.Host.ID)) }
+										hx-get={ fmt.Sprintf("/fleet/hosts/%d/inspector?tab=doctor", item.Host.ID) }
+										hx-target="#fleet-host-inspector"
+										hx-swap="innerHTML"
+										hx-push-url={ fmt.Sprintf("/fleet?host=%d&tab=doctor", item.Host.ID) }
+										class="rounded border border-line-strong bg-raised px-2.5 py-1 text-[11px] text-ink hover:border-accent shrink-0"
+									>Inspect</a>
+								</div>
+								if item.Verdict.DoctorRepairable > 0 {
+									<code class="block rounded border border-line bg-base px-2.5 py-1 font-mono text-[10px] text-ink select-all break-all">{ fleet.BuildDoctorFixSSHCommand(item.Host) }</code>
+								}
 							</div>
 						}
 					</div>
@@ -610,6 +655,7 @@ templ FleetHostTendSection(data FleetHostViewData) {
 			}
 			<!-- Focused Actions: Single Update (batch of 1) OR OS packages only (when dirty) + Restarts -->
 			if data.Host.AllowRemoteApply && !v.TendSchemaUnsupported && v.TendConfigError == "" {
+				{{ primaryUpdate := v.UpdateEligible || (data.TendBoundPreviewID > 0 && v.Features.Arcus && v.Features.Dotfiles && v.ArcusSteps > 0) }}
 				<div class="flex flex-wrap items-center gap-2 pt-0.5">
 					if v.CanRunTendFull && data.FleetConfigured && data.TransportAllowed {
 						<form
@@ -629,7 +675,11 @@ templ FleetHostTendSection(data FleetHostViewData) {
 							if data.TendBoundPreviewID > 0 && v.Features.Arcus && v.Features.Dotfiles {
 								<input type="hidden" name="preview_job_id" value={ strconv.FormatInt(data.TendBoundPreviewID, 10) }/>
 							}
-							<button type="submit" class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Update</button>
+							if primaryUpdate {
+								<button type="submit" class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer" data-tend-update-btn="primary">Update</button>
+							} else {
+								<button type="submit" class="rounded border border-line-strong bg-raised px-3 py-1.5 text-xs font-medium text-ink hover:border-accent cursor-pointer" data-tend-update-btn="secondary" title="No pending updates detected at last check; run a full tend pass anyway">Run update</button>
+							}
 						</form>
 					} else if v.OSOnlyEligible && data.FleetConfigured && data.TransportAllowed {
 						<form
@@ -646,7 +696,7 @@ templ FleetHostTendSection(data FleetHostViewData) {
 							<button type="submit" class="rounded border border-amber-500/45 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-100 hover:bg-amber-500/25 cursor-pointer">OS packages only</button>
 						</form>
 					} else {
-						<button type="button" disabled title="Requires clean dot, verified tend sudoers, non-Proxmox host, and HTTPS" class="rounded border border-line bg-well px-3 py-1.5 text-xs text-faint opacity-60 cursor-not-allowed">Update</button>
+						<button type="button" disabled title={ tendUpdateDisabledReason(data) } class="rounded border border-line bg-well px-3 py-1.5 text-xs text-faint opacity-60 cursor-not-allowed">Update</button>
 					}
 					for _, svc := range v.ServicesPending {
 						if canRestartSvc {
@@ -752,15 +802,44 @@ func tendHostUpdateConfirmText(d FleetHostViewData) string {
 	} else {
 		fmt.Fprintf(&b, "Run Update on %s?", d.Host.Name)
 	}
+	hasBoundPreview := v.Features.Arcus && d.TendBoundPreviewID > 0
 	if v.PlanSummaryText != "" {
 		fmt.Fprintf(&b, "\n\nPlanned: %s", v.PlanSummaryText)
+	} else if !hasBoundPreview {
+		b.WriteString("\n\nNo pending updates were detected in the last check; runs a full tend pass anyway.")
 	}
-	if v.Features.Arcus && d.TendBoundPreviewID > 0 {
+	if hasBoundPreview {
 		fmt.Fprintf(&b, "\n• arcus: applies reviewed preview #%d.", d.TendBoundPreviewID)
 	} else if v.Features.Arcus && v.TendSafeArcusCapable {
 		b.WriteString("\n• arcus: applies routine steps & own-builds automatically; holds sensitive changes for review.")
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func tendUpdateDisabledReason(d FleetHostViewData) string {
+	v := d.Verdict
+	switch {
+	case !d.FleetConfigured:
+		return "Fleet SSH is not configured"
+	case !d.TransportAllowed:
+		return "Requires HTTPS Secure cookies"
+	case d.Host.NeedsReconcile:
+		return "Refresh required to reconcile previous disconnected run"
+	case d.Snapshot == nil || !d.Snapshot.Reachable:
+		return "Host is unreachable; refresh first"
+	case d.ActiveJob != nil || d.Snapshot.Busy || d.Snapshot.TendLockHeld:
+		return "Another job or lock is active on this host"
+	case v.Features.Packages && v.TendProxmox:
+		return "Proxmox hosts must be upgraded over SSH with pveupgrade"
+	case v.Features.Packages && !d.Snapshot.TendSudoReady:
+		return "tend sudoers is not verified on this host"
+	case v.Features.Dotfiles && (v.DotDirty || v.DotDiverged || v.DotBlockedReason != ""):
+		return "Dotfiles repository is dirty or diverged"
+	case v.Features.Dotfiles && v.PinnedDotRev == "":
+		return "Dotfiles commit is not tracked; run Refresh first"
+	default:
+		return "Update prerequisites not met"
+	}
 }
 
 func splitPendingAUR(items []fleet.PendingAURItem) (needsReview, autoApprove, approvedInDot []fleet.PendingAURItem) {

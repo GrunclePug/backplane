@@ -65,6 +65,7 @@ type FleetPageData struct {
 	NeedsYouReviewArcus   []FleetHostItem
 	NeedsYouRestarts      []FleetHostItem
 	NeedsYouBlockers      []FleetHostItem
+	NeedsYouDoctor        []FleetHostItem
 	ActiveJobs            []store.FleetJob
 	LiveStages            map[int64]fleet.LiveStageProgress
 	SelectedHost          *FleetHostViewData
@@ -85,8 +86,12 @@ type FleetPageData struct {
 	SummaryReady          int
 	SummaryUpdating       int
 	SummaryNeedsYou       int
+	SummaryNeedsYouHosts  int
 	SummaryOffline        int
 	SummaryReconcile      int
+	SummaryReadOnly       int
+	SummaryUnchecked      int
+	SummaryDisabled       int
 	SummaryDirty          int
 	SummaryAURNeedsReview int
 	SummaryAURFlagged     int
@@ -302,7 +307,8 @@ templ FleetLiveOOBFragment(data FleetPageData, includeInspector bool) {
 }
 
 templ FleetVerdictBar(data FleetPageData) {
-	{{ allClean := data.SummaryTotal > 0 && len(data.EligibleHosts) == 0 && data.SummaryNeedsYou == 0 && data.SummaryUpdating == 0 && data.SummaryOffline == 0 && data.SummaryReconcile == 0 }}
+	{{ activeTotal := data.SummaryTotal - data.SummaryDisabled }}
+	{{ allClean := activeTotal > 0 && data.SummaryClean == activeTotal && data.SummaryNeedsYou == 0 && len(data.EligibleHosts) == 0 }}
 	<div class="rounded-md border border-line bg-panel px-4 py-3 flex flex-wrap items-center justify-between gap-3">
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs min-w-0">
 			<span class="font-mono font-semibold text-ink tabular">{ strconv.Itoa(data.SummaryTotal) } { hostNoun(data.SummaryTotal) }</span>
@@ -324,10 +330,15 @@ templ FleetVerdictBar(data FleetPageData) {
 						{ strconv.Itoa(data.SummaryUpdating) } updating
 					</span>
 				}
-				if data.SummaryNeedsYou > 0 {
+				if data.SummaryNeedsYouHosts > 0 {
 					<a href="#fleet-needs-you" class="inline-flex items-center gap-1.5 font-mono text-[11px] text-amber-300 hover:underline">
 						<span class="h-1.5 w-1.5 rounded-full bg-warn"></span>
-						{ strconv.Itoa(data.SummaryNeedsYou) } needs you
+						{ strconv.Itoa(data.SummaryNeedsYouHosts) } { needYouLabel(data.SummaryNeedsYouHosts) }
+					</a>
+				} else if data.SummaryNeedsYou > 0 {
+					<a href="#fleet-needs-you" class="inline-flex items-center gap-1.5 font-mono text-[11px] text-amber-300 hover:underline">
+						<span class="h-1.5 w-1.5 rounded-full bg-warn"></span>
+						{ strconv.Itoa(data.SummaryNeedsYou) } inbox
 					</a>
 				}
 				if data.SummaryOffline > 0 {
@@ -341,6 +352,15 @@ templ FleetVerdictBar(data FleetPageData) {
 						<span class="h-1.5 w-1.5 rounded-full bg-bad"></span>
 						{ strconv.Itoa(data.SummaryReconcile) } reconcile
 					</span>
+				}
+				if data.SummaryReadOnly > 0 {
+					<span class="font-mono text-[11px] text-amber-300/80">{ strconv.Itoa(data.SummaryReadOnly) } read-only</span>
+				}
+				if data.SummaryUnchecked > 0 {
+					<span class="font-mono text-[11px] text-mute">{ strconv.Itoa(data.SummaryUnchecked) } unchecked</span>
+				}
+				if data.SummaryDisabled > 0 {
+					<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(data.SummaryDisabled) } disabled</span>
 				}
 				if data.SummaryClean > 0 && data.SummaryClean < data.SummaryTotal {
 					<span class="font-mono text-[11px] text-good/80">{ strconv.Itoa(data.SummaryClean) } clean</span>
@@ -1453,6 +1473,13 @@ func issueNoun(n int) string {
 		return "issue"
 	}
 	return "issues"
+}
+
+func needYouLabel(n int) string {
+	if n == 1 {
+		return "needs you"
+	}
+	return "need you"
 }
 
 func formatRelativeAge(t time.Time) string {
