@@ -64,7 +64,7 @@ func TestVacuumIntoAndSnapshots(t *testing.T) {
 	defer func() { _ = snapStore.Close() }()
 
 	var integrity string
-	if err := snapStore.db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil {
+	if err := snapStore.read.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil {
 		t.Fatalf("integrity check: %v", err)
 	}
 	if integrity != "ok" {

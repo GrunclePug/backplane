@@ -115,7 +115,7 @@ func scanManagedHost(scanner interface{ Scan(...any) error }) (ManagedHost, erro
 
 // ListManagedHosts returns all registered arcus hosts ordered by name.
 func (s *Store) ListManagedHosts(ctx context.Context) ([]ManagedHost, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` ORDER BY lower(h.name), h.id`)
+	rows, err := s.read.QueryContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` ORDER BY lower(h.name), h.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list managed hosts: %w", err)
 	}
@@ -134,7 +134,7 @@ func (s *Store) ListManagedHosts(ctx context.Context) ([]ManagedHost, error) {
 
 // GetManagedHost returns a single ManagedHost by ID.
 func (s *Store) GetManagedHost(ctx context.Context, id int64) (ManagedHost, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` WHERE h.id = ?`, id)
+	row := s.read.QueryRowContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` WHERE h.id = ?`, id)
 	h, err := scanManagedHost(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ManagedHost{}, ErrNotFound
@@ -147,7 +147,7 @@ func (s *Store) GetManagedHost(ctx context.Context, id int64) (ManagedHost, erro
 
 // GetManagedHostByDeviceID returns the ManagedHost linked to a rack Device, or ErrNotFound.
 func (s *Store) GetManagedHostByDeviceID(ctx context.Context, deviceID int64) (ManagedHost, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` WHERE h.device_id = ?`, deviceID)
+	row := s.read.QueryRowContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` WHERE h.device_id = ?`, deviceID)
 	h, err := scanManagedHost(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ManagedHost{}, ErrNotFound
@@ -169,7 +169,7 @@ type LinkableDevice struct {
 
 // ListLinkableDevices returns devices in live racks not already linked to another ManagedHost.
 func (s *Store) ListLinkableDevices(ctx context.Context, currentHostID int64) ([]LinkableDevice, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT d.id, d.name, r.id, r.name, d.mgmt_ip
 		 FROM devices d
 		 JOIN racks r ON r.id = d.rack_id
@@ -208,7 +208,7 @@ func (s *Store) CreateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 		return ManagedHost{}, err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return ManagedHost{}, fmt.Errorf("begin create host tx: %w", err)
 	}
@@ -257,7 +257,7 @@ func (s *Store) UpdateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 		return ManagedHost{}, err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return ManagedHost{}, fmt.Errorf("begin update host tx: %w", err)
 	}
@@ -330,7 +330,7 @@ func (s *Store) UpdateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 
 // DeleteManagedHost deletes a host unless it currently has a running fleet job.
 func (s *Store) DeleteManagedHost(ctx context.Context, id int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin delete host tx: %w", err)
 	}
@@ -359,7 +359,7 @@ func (s *Store) DeleteManagedHost(ctx context.Context, id int64) error {
 // ClearHostReconcile clears needs_reconcile only when no job is running and a fresh, healthy,
 // non-busy snapshot exists from after the latest outcome_unknown job finished.
 func (s *Store) ClearHostReconcile(ctx context.Context, hostID int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin reconcile tx: %w", err)
 	}
@@ -444,7 +444,7 @@ const selectSnapshotCols = `
 
 // GetManagedHostSnapshot returns the latest status snapshot for hostID, or ErrNotFound.
 func (s *Store) GetManagedHostSnapshot(ctx context.Context, hostID int64) (ManagedHostSnapshot, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.read.QueryRowContext(ctx,
 		`SELECT `+selectSnapshotCols+` FROM managed_host_snapshots WHERE host_id = ?`,
 		hostID,
 	)
@@ -471,7 +471,7 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 	if snap.StatusJSON == "" {
 		snap.StatusJSON = "{}"
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin upsert host snapshot %d: %w", snap.HostID, err)
 	}
@@ -584,7 +584,7 @@ func (s *Store) UpdateManagedHostDotFetch(
 	if fetchedAt.IsZero() {
 		fetchedAt = time.Now().UTC()
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin update dot fetch %d: %w", hostID, err)
 	}
@@ -644,7 +644,7 @@ func (s *Store) UpdateManagedHostDotPushedSHA(ctx context.Context, hostID, expec
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -676,7 +676,7 @@ func (s *Store) ListManagedHostsWithStatus(ctx context.Context) ([]ManagedHostWi
 		return nil, err
 	}
 	snaps := make(map[int64]ManagedHostSnapshot, len(hosts))
-	rows, err := s.db.QueryContext(ctx, `SELECT `+selectSnapshotCols+` FROM managed_host_snapshots`)
+	rows, err := s.read.QueryContext(ctx, `SELECT `+selectSnapshotCols+` FROM managed_host_snapshots`)
 	if err != nil {
 		return nil, fmt.Errorf("list host snapshots: %w", err)
 	}
@@ -788,7 +788,7 @@ func (s *Store) CreateFleetJob(ctx context.Context, j FleetJob) (FleetJob, error
 	if j.PreviewJobID != nil && *j.PreviewJobID > 0 {
 		previewID = *j.PreviewJobID
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return FleetJob{}, fmt.Errorf("begin create fleet job tx: %w", err)
 	}
@@ -826,7 +826,7 @@ func (s *Store) ClaimPreviewForApply(
 	actor, sessionTokenHash, batchID string,
 	validatePreview func(host ManagedHost, snap ManagedHostSnapshot, preview FleetJob) error,
 ) (FleetJob, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return FleetJob{}, fmt.Errorf("begin claim preview tx: %w", err)
 	}
@@ -980,7 +980,7 @@ func getFleetJobTx(ctx context.Context, tx *sql.Tx, id int64) (FleetJob, error) 
 
 // GetFleetJob returns a single FleetJob by ID.
 func (s *Store) GetFleetJob(ctx context.Context, id int64) (FleetJob, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.read.QueryRowContext(ctx,
 		`SELECT `+selectFleetJobCols+`
 		 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
 		 WHERE j.id = ?`,
@@ -1004,7 +1004,7 @@ func (s *Store) ListFleetJobs(ctx context.Context, hostID int64, limit int) ([]F
 	var rows *sql.Rows
 	var err error
 	if hostID > 0 {
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.read.QueryContext(ctx,
 			`SELECT `+selectFleetJobCols+`
 			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
 			 WHERE j.host_id = ?
@@ -1012,7 +1012,7 @@ func (s *Store) ListFleetJobs(ctx context.Context, hostID int64, limit int) ([]F
 			hostID, limit,
 		)
 	} else {
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.read.QueryContext(ctx,
 			`SELECT `+selectFleetJobCols+`
 			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
 			 ORDER BY j.id DESC LIMIT ?`,
@@ -1037,7 +1037,7 @@ func (s *Store) ListFleetJobs(ctx context.Context, hostID int64, limit int) ([]F
 
 // ListActiveFleetJobs returns all queued or running jobs across the fleet.
 func (s *Store) ListActiveFleetJobs(ctx context.Context) ([]FleetJob, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT `+selectFleetJobCols+`
 		 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
 		 WHERE j.status IN ('queued', 'running')
@@ -1061,7 +1061,7 @@ func (s *Store) ListActiveFleetJobs(ctx context.Context) ([]FleetJob, error) {
 
 // ListLatestUnconsumedPreviews returns the newest succeeded, unconsumed preview/merge_plan job per host.
 func (s *Store) ListLatestUnconsumedPreviews(ctx context.Context) (map[int64]FleetJob, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT `+selectFleetJobCols+`
 		 FROM fleet_jobs j
 		 LEFT JOIN managed_hosts h ON h.id = j.host_id
@@ -1088,7 +1088,7 @@ func (s *Store) ListLatestUnconsumedPreviews(ctx context.Context) (map[int64]Fle
 }
 
 func (s *Store) listLatestUnknownByHost(ctx context.Context) (map[int64]FleetJob, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT `+selectFleetJobCols+`
 		 FROM fleet_jobs j
 		 LEFT JOIN managed_hosts h ON h.id = j.host_id
@@ -1123,7 +1123,7 @@ func (s *Store) CreateMergePlanJob(
 	if err := ValidateHexSHA(pinnedSHA, 40); err != nil {
 		return FleetJob{}, fmt.Errorf("invalid pinned commit SHA: %w", err)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return FleetJob{}, fmt.Errorf("begin create merge_plan tx: %w", err)
 	}
@@ -1188,7 +1188,7 @@ func (s *Store) CreateMergePlanJob(
 // config_version, mutation_seq, snapshot readiness), and transitions status from queued -> running
 // in one BEGIN IMMEDIATE transaction. If any precondition fails, the job is marked failed in the same tx.
 func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, ManagedHost, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return FleetJob{}, ManagedHost{}, fmt.Errorf("begin start mutation tx: %w", err)
 	}
@@ -1328,7 +1328,7 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 // recorded host_config_version and host_mutation_seq to the host's current state at execution time,
 // and transitions status from queued -> running.
 func (s *Store) StartReadJob(ctx context.Context, jobID int64) (FleetJob, ManagedHost, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return FleetJob{}, ManagedHost{}, fmt.Errorf("begin start read job tx: %w", err)
 	}
@@ -1472,7 +1472,7 @@ func checkHostMutable(host ManagedHost, expectedConfigVersion int64) error {
 // MarkFleetJobFailedIfQueued marks a still-queued job failed (e.g. if StartMutationJob/StartReadJob
 // failed before committing). Returns (false, nil) if the job is already running or terminal.
 func (s *Store) MarkFleetJobFailedIfQueued(ctx context.Context, id int64, reason string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`UPDATE fleet_jobs SET status = 'failed', error_text = ?, finished_at = ?
 		 WHERE id = ? AND status = 'queued'`,
 		reason, time.Now().UTC(), id,
@@ -1486,7 +1486,7 @@ func (s *Store) MarkFleetJobFailedIfQueued(ctx context.Context, id int64, reason
 
 // MarkFleetJobCancelled cancels a queued job. Returns (false, nil) if it is already running or terminal.
 func (s *Store) MarkFleetJobCancelled(ctx context.Context, id int64, reason string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`UPDATE fleet_jobs SET status = 'cancelled', error_text = ?, finished_at = ?
 		 WHERE id = ? AND status = 'queued'`,
 		reason, time.Now().UTC(), id,
@@ -1517,7 +1517,7 @@ type FleetJobCompletion struct {
 // CompleteFleetJob atomically records job completion, optional host mutation_seq increment,
 // and needs_reconcile flagging on outcome_unknown.
 func (s *Store) CompleteFleetJob(ctx context.Context, jobID int64, c FleetJobCompletion) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin complete job tx: %w", err)
 	}
@@ -1587,7 +1587,7 @@ func (s *Store) CompleteFleetJob(ctx context.Context, jobID int64, c FleetJobCom
 // RecoverOrphanedFleetJobs reconciles in-flight fleet jobs left over from an ungraceful shutdown.
 // Running jobs become outcome_unknown (and flag needs_reconcile on their host); queued jobs become cancelled.
 func (s *Store) RecoverOrphanedFleetJobs(ctx context.Context) (unknownCount int64, cancelledCount int64, err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin orphan recovery tx: %w", err)
 	}
@@ -1636,7 +1636,7 @@ func (s *Store) PruneFleetJobs(ctx context.Context, retention time.Duration, max
 		maxRows = 500
 	}
 	cutoff := time.Now().UTC().Add(-retention)
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`DELETE FROM fleet_jobs
 		 WHERE status IN ('succeeded', 'failed', 'cancelled')
 		   AND id NOT IN (

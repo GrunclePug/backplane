@@ -150,12 +150,11 @@ func HealthURL(addr string) (string, error) {
 
 // ResolvedBackupDir returns the directory used for local SQLite snapshots.
 // When BACKPLANE_BACKUP_DIR is empty, file-backed databases store snapshots in <db-dir>/backups.
-// In-memory databases return "" unless BACKPLANE_BACKUP_DIR is explicitly configured.
 func (c Config) ResolvedBackupDir() string {
 	if strings.TrimSpace(c.BackupDir) != "" {
 		return filepath.Clean(strings.TrimSpace(c.BackupDir))
 	}
-	if c.DBPath == "" || c.DBPath == ":memory:" || strings.HasPrefix(c.DBPath, "file:") {
+	if c.DBPath == "" {
 		return ""
 	}
 	return filepath.Join(filepath.Dir(c.DBPath), "backups")
@@ -168,6 +167,9 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.DBPath) == "" {
 		return errors.New("BACKPLANE_DB_PATH must not be empty")
+	}
+	if c.DBPath == ":memory:" || strings.HasPrefix(c.DBPath, "file:") {
+		return errors.New("BACKPLANE_DB_PATH must be a plain file path, not :memory: or a file: URI")
 	}
 	if c.SessionTTL < 5*time.Minute {
 		return errors.New("BACKPLANE_SESSION_TTL must be at least 5m")

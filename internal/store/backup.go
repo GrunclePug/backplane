@@ -307,7 +307,7 @@ func (s *Store) VacuumInto(ctx context.Context, destPath string) error {
 	}
 	tmpPath := filepath.Join(stageDir, "snapshot.db")
 
-	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, tmpPath); err != nil {
+	if _, err := s.read.ExecContext(ctx, `VACUUM INTO ?`, tmpPath); err != nil {
 		return fmt.Errorf("sqlite vacuum into: %w", err)
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
@@ -530,7 +530,7 @@ func (s *Store) ConfigCounts(ctx context.Context) (ConfigSummaryCount, error) {
 		{`SELECT COUNT(*) FROM managed_hosts`, &c.ManagedHosts},
 	}
 	for _, q := range queries {
-		if err := s.db.QueryRowContext(ctx, q.sql).Scan(q.dest); err != nil {
+		if err := s.read.QueryRowContext(ctx, q.sql).Scan(q.dest); err != nil {
 			return ConfigSummaryCount{}, err
 		}
 	}
@@ -540,7 +540,7 @@ func (s *Store) ConfigCounts(ctx context.Context) (ConfigSummaryCount, error) {
 // ExportConfig exports all structural and monitoring configuration into a portable, secret-free JSON bundle.
 // Users, sessions, audit logs, webhook tokens, API keys, local passwords, and dashboard access tokens are excluded.
 func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBundle, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return ConfigBundle{}, fmt.Errorf("begin export tx: %w", err)
 	}
@@ -1290,7 +1290,7 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 
 	summary := ImportSummary{Mode: mode}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return ImportSummary{}, fmt.Errorf("begin import tx: %w", err)
 	}

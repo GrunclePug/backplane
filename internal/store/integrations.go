@@ -11,7 +11,7 @@ import (
 
 // ListIntegrations returns all configured integrations.
 func (s *Store) ListIntegrations(ctx context.Context) ([]Integration, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT i.id, i.site_id, s.name, i.name, i.kind, i.base_url, i.site_ref,
 		        i.api_key, i.username, i.local_username, i.local_password,
 		        i.insecure_tls, i.enabled, i.poll_interval_sec,
@@ -38,7 +38,7 @@ func (s *Store) ListIntegrations(ctx context.Context) ([]Integration, error) {
 
 // GetIntegration returns a single integration by ID.
 func (s *Store) GetIntegration(ctx context.Context, id int64) (Integration, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.read.QueryRowContext(ctx,
 		`SELECT i.id, i.site_id, s.name, i.name, i.kind, i.base_url, i.site_ref,
 		        i.api_key, i.username, i.local_username, i.local_password,
 		        i.insecure_tls, i.enabled, i.poll_interval_sec,
@@ -94,7 +94,7 @@ func (s *Store) CreateIntegration(ctx context.Context, it Integration) (Integrat
 	insecure := boolToInt(it.InsecureTLS)
 	enabled := boolToInt(it.Enabled)
 
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO integrations (
 			site_id, name, kind, base_url, site_ref, api_key, username,
 			local_username, local_password, insecure_tls, enabled, poll_interval_sec
@@ -145,7 +145,7 @@ func (s *Store) UpdateIntegration(ctx context.Context, it Integration) error {
 	if siteID <= 0 {
 		siteID = existing.SiteID
 	}
-	_, err = s.db.ExecContext(ctx,
+	_, err = s.write.ExecContext(ctx,
 		`UPDATE integrations
 		 SET site_id = ?, name = ?, base_url = ?, site_ref = ?, api_key = ?, username = ?,
 		     local_username = ?, local_password = ?, insecure_tls = ?, enabled = ?,
@@ -164,7 +164,7 @@ func (s *Store) UpdateIntegration(ctx context.Context, it Integration) error {
 
 // DeleteIntegration deletes an integration.
 func (s *Store) DeleteIntegration(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM integrations WHERE id = ?`, id)
+	_, err := s.write.ExecContext(ctx, `DELETE FROM integrations WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete integration %d: %w", id, err)
 	}
@@ -173,7 +173,7 @@ func (s *Store) DeleteIntegration(ctx context.Context, id int64) error {
 
 // SetIntegrationSyncStatus records the timestamp and optional error of the most recent sync.
 func (s *Store) SetIntegrationSyncStatus(ctx context.Context, id int64, syncErr string) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.write.ExecContext(ctx,
 		`UPDATE integrations SET last_sync_at = ?, last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
 		time.Now().UTC(), syncErr, id,
 	)

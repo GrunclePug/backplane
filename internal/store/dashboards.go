@@ -10,7 +10,7 @@ import (
 
 // ListDashboards returns all custom dashboards ordered by name.
 func (s *Store) ListDashboards(ctx context.Context) ([]Dashboard, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, name, slug, description, is_public, access_token, refresh_sec, columns, created_at, updated_at
 		 FROM dashboards ORDER BY name`,
 	)
@@ -32,7 +32,7 @@ func (s *Store) ListDashboards(ctx context.Context) ([]Dashboard, error) {
 
 // GetDashboard returns a dashboard by ID.
 func (s *Store) GetDashboard(ctx context.Context, id int64) (Dashboard, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.read.QueryRowContext(ctx,
 		`SELECT id, name, slug, description, is_public, access_token, refresh_sec, columns, created_at, updated_at
 		 FROM dashboards WHERE id = ?`,
 		id,
@@ -46,7 +46,7 @@ func (s *Store) GetDashboard(ctx context.Context, id int64) (Dashboard, error) {
 
 // GetDashboardBySlug returns a dashboard by URL slug.
 func (s *Store) GetDashboardBySlug(ctx context.Context, slug string) (Dashboard, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.read.QueryRowContext(ctx,
 		`SELECT id, name, slug, description, is_public, access_token, refresh_sec, columns, created_at, updated_at
 		 FROM dashboards WHERE slug = ?`,
 		strings.TrimSpace(slug),
@@ -91,7 +91,7 @@ func (s *Store) CreateDashboard(ctx context.Context, d Dashboard) (Dashboard, er
 	if d.Columns < 4 || d.Columns > 24 {
 		d.Columns = 12
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO dashboards (name, slug, description, is_public, access_token, refresh_sec, columns)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		d.Name, slug, d.Description, boolToInt(d.IsPublic), strings.TrimSpace(d.AccessToken), d.RefreshSec, d.Columns,
@@ -107,7 +107,7 @@ func (s *Store) uniqueDashboardSlug(ctx context.Context, base string, excludeID 
 	candidate := base
 	for i := 2; i < 100; i++ {
 		var count int
-		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM dashboards WHERE slug = ? AND id != ?`, candidate, excludeID).Scan(&count)
+		_ = s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM dashboards WHERE slug = ? AND id != ?`, candidate, excludeID).Scan(&count)
 		if count == 0 {
 			return candidate
 		}
@@ -130,7 +130,7 @@ func (s *Store) UpdateDashboard(ctx context.Context, d Dashboard) error {
 	if d.Columns < 4 || d.Columns > 24 {
 		d.Columns = 12
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.write.ExecContext(ctx,
 		`UPDATE dashboards
 		 SET name = ?, slug = ?, description = ?, is_public = ?, access_token = ?,
 		     refresh_sec = ?, columns = ?, updated_at = CURRENT_TIMESTAMP
@@ -143,13 +143,13 @@ func (s *Store) UpdateDashboard(ctx context.Context, d Dashboard) error {
 
 // DeleteDashboard deletes a dashboard and all of its widgets.
 func (s *Store) DeleteDashboard(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM dashboards WHERE id = ?`, id)
+	_, err := s.write.ExecContext(ctx, `DELETE FROM dashboards WHERE id = ?`, id)
 	return err
 }
 
 // ListDashboardWidgets returns all widgets belonging to dashboardID ordered for layout.
 func (s *Store) ListDashboardWidgets(ctx context.Context, dashboardID int64) ([]DashboardWidget, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, dashboard_id, title, kind, col_start, col_span, row_start, row_span, config_json, sort_order, created_at
 		 FROM dashboard_widgets WHERE dashboard_id = ? ORDER BY sort_order, id`,
 		dashboardID,
@@ -176,7 +176,7 @@ func (s *Store) ListDashboardWidgets(ctx context.Context, dashboardID int64) ([]
 // GetDashboardWidget returns one widget scoped to dashboardID.
 func (s *Store) GetDashboardWidget(ctx context.Context, dashboardID, widgetID int64) (DashboardWidget, error) {
 	var w DashboardWidget
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT id, dashboard_id, title, kind, col_start, col_span, row_start, row_span, config_json, sort_order, created_at
 		 FROM dashboard_widgets WHERE id = ? AND dashboard_id = ?`,
 		widgetID, dashboardID,
@@ -221,7 +221,7 @@ func (s *Store) CreateDashboardWidget(ctx context.Context, w DashboardWidget) (i
 	}
 	if w.SortOrder <= 0 {
 		var nextOrder int
-		if err := s.db.QueryRowContext(ctx,
+		if err := s.read.QueryRowContext(ctx,
 			`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM dashboard_widgets WHERE dashboard_id = ?`,
 			w.DashboardID,
 		).Scan(&nextOrder); err == nil {
@@ -230,7 +230,7 @@ func (s *Store) CreateDashboardWidget(ctx context.Context, w DashboardWidget) (i
 			w.SortOrder = 1
 		}
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO dashboard_widgets (dashboard_id, title, kind, col_start, col_span, row_start, row_span, config_json, sort_order)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		w.DashboardID, strings.TrimSpace(w.Title), w.Kind, w.ColStart, w.ColSpan, w.RowStart, w.RowSpan, w.ConfigJSON, w.SortOrder,
@@ -250,7 +250,7 @@ func (s *Store) ResizeDashboardWidget(ctx context.Context, dashboardID, widgetID
 	if colSpan > 12 {
 		colSpan = 12
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`UPDATE dashboard_widgets SET col_span = ? WHERE id = ? AND dashboard_id = ?`,
 		colSpan, widgetID, dashboardID,
 	)
@@ -284,7 +284,7 @@ func (s *Store) UpdateDashboardWidget(ctx context.Context, w DashboardWidget) er
 	if strings.TrimSpace(w.ConfigJSON) == "" {
 		w.ConfigJSON = "{}"
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`UPDATE dashboard_widgets
 		 SET title = ?, col_span = ?, row_span = ?, config_json = ?
 		 WHERE id = ? AND dashboard_id = ?`,
@@ -313,7 +313,7 @@ func (s *Store) UpdateWidgetLayout(ctx context.Context, widgetID int64, colSpan,
 	if rowSpan > 8 {
 		rowSpan = 8
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.write.ExecContext(ctx,
 		`UPDATE dashboard_widgets SET col_span = ?, row_span = ?, sort_order = ? WHERE id = ?`,
 		colSpan, rowSpan, sortOrder, widgetID,
 	)
@@ -348,7 +348,7 @@ func (s *Store) ReorderDashboardWidget(ctx context.Context, dashboardID, widgetI
 	}
 	widgets[idx], widgets[swapIdx] = widgets[swapIdx], widgets[idx]
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -363,7 +363,7 @@ func (s *Store) ReorderDashboardWidget(ctx context.Context, dashboardID, widgetI
 
 // DeleteDashboardWidgetInDashboard removes a widget only if it belongs to dashboardID.
 func (s *Store) DeleteDashboardWidgetInDashboard(ctx context.Context, dashboardID, widgetID int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM dashboard_widgets WHERE id = ? AND dashboard_id = ?`, widgetID, dashboardID)
+	res, err := s.write.ExecContext(ctx, `DELETE FROM dashboard_widgets WHERE id = ? AND dashboard_id = ?`, widgetID, dashboardID)
 	if err != nil {
 		return err
 	}
@@ -375,6 +375,6 @@ func (s *Store) DeleteDashboardWidgetInDashboard(ctx context.Context, dashboardI
 
 // DeleteDashboardWidget removes a widget from its dashboard.
 func (s *Store) DeleteDashboardWidget(ctx context.Context, widgetID int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM dashboard_widgets WHERE id = ?`, widgetID)
+	_, err := s.write.ExecContext(ctx, `DELETE FROM dashboard_widgets WHERE id = ?`, widgetID)
 	return err
 }

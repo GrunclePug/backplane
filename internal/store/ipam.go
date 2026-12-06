@@ -14,7 +14,7 @@ import (
 
 // ListNetworks returns all IPAM networks with allocation counts and usable IP totals.
 func (s *Store) ListNetworks(ctx context.Context) ([]Network, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT n.id, n.site_id, s.name, n.name, n.cidr, n.vlan_id, n.gateway, n.dns, n.description, n.created_at,
 		        (SELECT COUNT(*) FROM ip_allocations a WHERE a.network_id = n.id)
 		 FROM networks n
@@ -44,7 +44,7 @@ func (s *Store) ListNetworks(ctx context.Context) ([]Network, error) {
 // GetNetwork returns a single IPAM network by ID.
 func (s *Store) GetNetwork(ctx context.Context, id int64) (Network, error) {
 	var n Network
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT n.id, n.site_id, s.name, n.name, n.cidr, n.vlan_id, n.gateway, n.dns, n.description, n.created_at,
 		        (SELECT COUNT(*) FROM ip_allocations a WHERE a.network_id = n.id)
 		 FROM networks n
@@ -80,7 +80,7 @@ func (s *Store) CreateNetwork(ctx context.Context, n Network) (Network, error) {
 	if n.VLANID < 0 || n.VLANID > 4094 {
 		return Network{}, errors.New("VLAN ID must be between 0 and 4094")
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO networks (site_id, name, cidr, vlan_id, gateway, dns, description) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		n.SiteID, n.Name, n.CIDR, n.VLANID, strings.TrimSpace(n.Gateway), strings.TrimSpace(n.DNS), n.Description,
 	)
@@ -93,13 +93,13 @@ func (s *Store) CreateNetwork(ctx context.Context, n Network) (Network, error) {
 
 // DeleteNetwork deletes an IPAM subnet and its IP allocations.
 func (s *Store) DeleteNetwork(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM networks WHERE id = ?`, id)
+	_, err := s.write.ExecContext(ctx, `DELETE FROM networks WHERE id = ?`, id)
 	return err
 }
 
 // ListIPAllocations returns all allocations in networkID ordered numerically by IP address.
 func (s *Store) ListIPAllocations(ctx context.Context, networkID int64) ([]IPAllocation, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT a.id, a.network_id, a.ip, a.hostname, a.mac, a.status, a.device_id,
 		        COALESCE(d.name, ''), a.notes, a.conflict_mac, a.conflict_hostname, a.last_seen_at, a.created_at
 		 FROM ip_allocations a
@@ -152,7 +152,7 @@ func (s *Store) GetIPAllocation(ctx context.Context, id int64) (IPAllocation, er
 	var a IPAllocation
 	var devID sql.NullInt64
 	var lastSeen sql.NullTime
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT a.id, a.network_id, a.ip, a.hostname, a.mac, a.status, a.device_id,
 		        COALESCE(d.name, ''), a.notes, a.conflict_mac, a.conflict_hostname, a.last_seen_at, a.created_at
 		 FROM ip_allocations a
@@ -199,7 +199,7 @@ func (s *Store) UpsertIPAllocation(ctx context.Context, a IPAllocation) error {
 	default:
 		a.Status = "static"
 	}
-	_, err = s.db.ExecContext(ctx,
+	_, err = s.write.ExecContext(ctx,
 		`INSERT INTO ip_allocations (network_id, ip, hostname, mac, status, device_id, notes, conflict_mac, conflict_hostname, last_seen_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?)
 		 ON CONFLICT(network_id, ip) DO UPDATE SET
@@ -228,7 +228,7 @@ func (s *Store) UpdateIPAllocation(ctx context.Context, a IPAllocation) error {
 	default:
 		a.Status = "static"
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`UPDATE ip_allocations
 		 SET hostname = ?, mac = ?, status = ?, device_id = ?, notes = ?,
 		     conflict_mac = '', conflict_hostname = ''
@@ -247,7 +247,7 @@ func (s *Store) UpdateIPAllocation(ctx context.Context, a IPAllocation) error {
 
 // ClearIPConflict clears the live conflict warning on an IP allocation.
 func (s *Store) ClearIPConflict(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`UPDATE ip_allocations SET conflict_mac = '', conflict_hostname = '' WHERE id = ?`,
 		id,
 	)
@@ -262,7 +262,7 @@ func (s *Store) ClearIPConflict(ctx context.Context, id int64) error {
 
 // DeleteIPAllocation deletes an IP allocation by ID.
 func (s *Store) DeleteIPAllocation(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM ip_allocations WHERE id = ?`, id)
+	_, err := s.write.ExecContext(ctx, `DELETE FROM ip_allocations WHERE id = ?`, id)
 	return err
 }
 
@@ -410,7 +410,7 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 
 		var existingID int64
 		var existingStatus, existingHost, existingMAC, existingRackMode string
-		err := s.db.QueryRowContext(ctx,
+		err := s.read.QueryRowContext(ctx,
 			`SELECT a.id, a.status, a.hostname, a.mac, COALESCE(r.mode, 'live')
 			 FROM ip_allocations a
 			 LEFT JOIN devices d ON d.id = a.device_id
@@ -419,7 +419,7 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 			netID, ip,
 		).Scan(&existingID, &existingStatus, &existingHost, &existingMAC, &existingRackMode)
 		if errors.Is(err, sql.ErrNoRows) {
-			_, err = s.db.ExecContext(ctx,
+			_, err = s.write.ExecContext(ctx,
 				`INSERT INTO ip_allocations (network_id, ip, hostname, mac, status, device_id, last_seen_at)
 				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 				netID, ip, hostname, mac, status, devID, seenAt,
@@ -436,7 +436,7 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 		// while suppressing conflict alerts until the rack returns to Live mode.
 		if existingStatus == "reserved" || (existingStatus == "static" && NormalizeRackMode(existingRackMode) != "blueprint") {
 			if existingMAC != "" && mac != "" && !strings.EqualFold(existingMAC, mac) {
-				_, err = s.db.ExecContext(ctx,
+				_, err = s.write.ExecContext(ctx,
 					`UPDATE ip_allocations
 					 SET conflict_mac = ?, conflict_hostname = ?, last_seen_at = ?
 					 WHERE id = ?`,
@@ -444,7 +444,7 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 				)
 				return err
 			}
-			_, err = s.db.ExecContext(ctx,
+			_, err = s.write.ExecContext(ctx,
 				`UPDATE ip_allocations
 				 SET hostname = CASE WHEN hostname = '' THEN ? ELSE hostname END,
 				     mac = CASE WHEN mac = '' THEN ? ELSE mac END,
@@ -459,7 +459,7 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 		}
 
 		if existingStatus == "static" && NormalizeRackMode(existingRackMode) == "blueprint" {
-			_, err = s.db.ExecContext(ctx,
+			_, err = s.write.ExecContext(ctx,
 				`UPDATE ip_allocations
 				 SET conflict_mac = '',
 				     conflict_hostname = ''
@@ -469,7 +469,7 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 			return err
 		}
 
-		_, err = s.db.ExecContext(ctx,
+		_, err = s.write.ExecContext(ctx,
 			`UPDATE ip_allocations
 			 SET hostname = CASE WHEN ? != '' THEN ? ELSE hostname END,
 			     mac = CASE WHEN ? != '' THEN ? ELSE mac END,
@@ -484,7 +484,7 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 	}
 
 	// 1. Mounted live-rack devices with mgmt_ip (scoped by their rack's site_id; blueprint racks excluded).
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT d.id, r.site_id, d.name, d.mgmt_ip, d.mac, d.updated_at
 		 FROM devices d
 		 JOIN racks r ON r.id = d.rack_id
@@ -624,7 +624,7 @@ func (s *Store) SyncLiveNetworks(ctx context.Context, liveNets []LiveNetwork) (c
 				nextDNS = dns
 			}
 			if nextVLAN != cur.VLANID || nextGW != cur.Gateway || nextDNS != cur.DNS {
-				if _, err := s.db.ExecContext(ctx,
+				if _, err := s.write.ExecContext(ctx,
 					`UPDATE networks SET vlan_id = ?, gateway = ?, dns = ? WHERE id = ?`,
 					nextVLAN, nextGW, nextDNS, cur.ID,
 				); err != nil {

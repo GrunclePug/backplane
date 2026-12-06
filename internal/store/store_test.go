@@ -978,12 +978,12 @@ func TestSeedBuiltinsRefreshesBuiltinTemplatesWithoutTouchingCustom(t *testing.T
 	st := openTestStore(t)
 
 	// Simulate an older DB where EFG had stale ports_json and USP PDU Pro had stale face_style="pdu".
-	if _, err := st.db.ExecContext(ctx,
+	if _, err := st.write.ExecContext(ctx,
 		`UPDATE device_templates SET ports_json = '[]' WHERE manufacturer = 'Ubiquiti' AND model = 'EFG (Enterprise Fortress Gateway)'`,
 	); err != nil {
 		t.Fatalf("stale EFG setup: %v", err)
 	}
-	if _, err := st.db.ExecContext(ctx,
+	if _, err := st.write.ExecContext(ctx,
 		`UPDATE device_templates SET face_style = 'pdu' WHERE manufacturer = 'Ubiquiti' AND model = 'USP PDU Pro'`,
 	); err != nil {
 		t.Fatalf("stale PDU setup: %v", err)
@@ -1331,7 +1331,7 @@ func TestBlueprintModeDuplicateAndBatchPortsDrives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create legacy device: %v", err)
 	}
-	if _, err := st.db.ExecContext(ctx, `UPDATE devices SET integration_id = ?, external_id = ? WHERE id = ?`, intID, "ext-sw-1", legacyDev.ID); err != nil {
+	if _, err := st.write.ExecContext(ctx, `UPDATE devices SET integration_id = ?, external_id = ? WHERE id = ?`, intID, "ext-sw-1", legacyDev.ID); err != nil {
 		t.Fatalf("inject legacy duplicate binding: %v", err)
 	}
 	liveRkRename, _ := st.GetRack(ctx, liveRk.ID)

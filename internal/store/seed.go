@@ -397,7 +397,7 @@ func (s *Store) SeedBuiltins(ctx context.Context) error {
 
 	for _, t := range templates {
 		b, _ := json.Marshal(t.Ports)
-		_, err := s.db.ExecContext(ctx,
+		_, err := s.write.ExecContext(ctx,
 			`INSERT INTO device_templates
 				(manufacturer, model, category, u_height, depth_mm, weight_kg, wattage_w, face_style, ports_json, is_builtin)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)

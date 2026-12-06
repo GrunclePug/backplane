@@ -12,7 +12,7 @@ import (
 // ListProbes returns all configured health probes with 24-hour uptime percentages.
 func (s *Store) ListProbes(ctx context.Context) ([]Probe, error) {
 	cutoff := time.Now().UTC().Add(-24 * time.Hour)
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT p.id, p.name, p.group_name, p.kind, p.target, p.interval_sec, p.timeout_ms,
 		        p.expected_status, p.insecure_tls, p.fail_threshold, p.consecutive_failures,
 		        p.device_id, COALESCE(d.name, ''), COALESCE(r.mode, 'live'), p.enabled,
@@ -70,7 +70,7 @@ func (s *Store) ListProbes(ctx context.Context) ([]Probe, error) {
 
 // ListProbesByRack returns enabled probes linked to devices in rackID, keyed by device_id.
 func (s *Store) ListProbesByRack(ctx context.Context, rackID int64) (map[int64][]Probe, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT p.id, p.name, p.group_name, p.kind, p.target, p.interval_sec, p.timeout_ms,
 		        p.expected_status, p.insecure_tls, p.fail_threshold, p.consecutive_failures,
 		        p.device_id, d.name, p.enabled,
@@ -119,7 +119,7 @@ func (s *Store) GetProbe(ctx context.Context, id int64) (Probe, error) {
 	var rackMode string
 	var insecureTLS, enabled int
 	var lastChecked sql.NullTime
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT p.id, p.name, p.group_name, p.kind, p.target, p.interval_sec, p.timeout_ms,
 		        p.expected_status, p.insecure_tls, p.fail_threshold, p.consecutive_failures,
 		        p.device_id, COALESCE(d.name, ''), COALESCE(r.mode, 'live'), p.enabled,
@@ -185,7 +185,7 @@ func (s *Store) CreateProbe(ctx context.Context, p Probe) (Probe, error) {
 	if p.FailThreshold < 1 || p.FailThreshold > 20 {
 		p.FailThreshold = 2
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO probes (name, group_name, kind, target, interval_sec, timeout_ms, expected_status, insecure_tls, fail_threshold, device_id, enabled)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.Name, strings.TrimSpace(p.GroupName), p.Kind, p.Target, p.IntervalSec, p.TimeoutMS,
@@ -225,7 +225,7 @@ func (s *Store) UpdateProbe(ctx context.Context, p Probe) error {
 	if p.FailThreshold < 1 || p.FailThreshold > 20 {
 		p.FailThreshold = 2
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`UPDATE probes
 		 SET name = ?, group_name = ?, kind = ?, target = ?, interval_sec = ?, timeout_ms = ?,
 		     expected_status = ?, insecure_tls = ?, fail_threshold = ?, device_id = ?, enabled = ?
@@ -244,20 +244,20 @@ func (s *Store) UpdateProbe(ctx context.Context, p Probe) error {
 
 // ToggleProbe flips enabled status for a probe.
 func (s *Store) ToggleProbe(ctx context.Context, id int64, enabled bool) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE probes SET enabled = ? WHERE id = ?`, boolToInt(enabled), id)
+	_, err := s.write.ExecContext(ctx, `UPDATE probes SET enabled = ? WHERE id = ?`, boolToInt(enabled), id)
 	return err
 }
 
 // DeleteProbe removes a probe and its historical results.
 func (s *Store) DeleteProbe(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM probes WHERE id = ?`, id)
+	_, err := s.write.ExecContext(ctx, `DELETE FROM probes WHERE id = ?`, id)
 	return err
 }
 
 // RecordProbeResult saves a probe execution sample and updates the probe's latest state and consecutive failure count.
 func (s *Store) RecordProbeResult(ctx context.Context, probeID int64, status string, rttMS, lossPct float64, checkErr string, consecutiveFailures int) error {
 	now := time.Now().UTC()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin probe tx: %w", err)
 	}
@@ -286,7 +286,7 @@ func (s *Store) ListProbeResults(ctx context.Context, probeID int64, limit int) 
 	if limit <= 0 || limit > 200 {
 		limit = 30
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, probe_id, status, rtt_ms, loss_pct, error, checked_at
 		 FROM (
 			SELECT id, probe_id, status, rtt_ms, loss_pct, error, checked_at
@@ -313,13 +313,13 @@ func (s *Store) ListProbeResults(ctx context.Context, probeID int64, limit int) 
 // PruneProbeResults removes probe history older than retention.
 func (s *Store) PruneProbeResults(ctx context.Context, retention time.Duration) error {
 	cutoff := time.Now().UTC().Add(-retention)
-	_, err := s.db.ExecContext(ctx, `DELETE FROM probe_results WHERE checked_at < ?`, cutoff)
+	_, err := s.write.ExecContext(ctx, `DELETE FROM probe_results WHERE checked_at < ?`, cutoff)
 	return err
 }
 
 // ListAlertWebhooks returns all outbound alert webhooks.
 func (s *Store) ListAlertWebhooks(ctx context.Context) ([]AlertWebhook, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, url, enabled, created_at FROM alert_webhooks ORDER BY id`)
+	rows, err := s.read.QueryContext(ctx, `SELECT id, name, kind, url, enabled, created_at FROM alert_webhooks ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("list webhooks: %w", err)
 	}
@@ -342,7 +342,7 @@ func (s *Store) ListAlertWebhooks(ctx context.Context) ([]AlertWebhook, error) {
 func (s *Store) GetAlertWebhook(ctx context.Context, id int64) (AlertWebhook, error) {
 	var w AlertWebhook
 	var en int
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT id, name, kind, url, enabled, created_at FROM alert_webhooks WHERE id = ?`,
 		id,
 	).Scan(&w.ID, &w.Name, &w.Kind, &w.URL, &en, &w.CreatedAt)
@@ -369,7 +369,7 @@ func (s *Store) CreateAlertWebhook(ctx context.Context, name, kind, rawURL strin
 	if kind != "discord" && kind != "generic" {
 		kind = "generic"
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.write.ExecContext(ctx,
 		`INSERT INTO alert_webhooks (name, kind, url, enabled) VALUES (?, ?, ?, 1)`,
 		name, kind, rawURL,
 	)
@@ -378,7 +378,7 @@ func (s *Store) CreateAlertWebhook(ctx context.Context, name, kind, rawURL strin
 
 // DeleteAlertWebhook deletes a configured alert webhook.
 func (s *Store) DeleteAlertWebhook(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM alert_webhooks WHERE id = ?`, id)
+	_, err := s.write.ExecContext(ctx, `DELETE FROM alert_webhooks WHERE id = ?`, id)
 	return err
 }
 
@@ -387,7 +387,7 @@ func (s *Store) RecordAlert(ctx context.Context, severity, source, title, messag
 	if severity == "" {
 		severity = "warning"
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO alert_events (severity, source, title, message) VALUES (?, ?, ?, ?)`,
 		severity, source, title, message,
 	)
@@ -408,12 +408,12 @@ func (s *Store) OpenOrUpdateIncident(ctx context.Context, sourceKey, severity, s
 	sourceKey = strings.TrimSpace(sourceKey)
 	if sourceKey != "" {
 		var existingID int64
-		err := s.db.QueryRowContext(ctx,
+		err := s.read.QueryRowContext(ctx,
 			`SELECT id FROM alert_events WHERE source_key = ? AND resolved_at IS NULL ORDER BY id DESC LIMIT 1`,
 			sourceKey,
 		).Scan(&existingID)
 		if err == nil {
-			_, err = s.db.ExecContext(ctx,
+			_, err = s.write.ExecContext(ctx,
 				`UPDATE alert_events SET severity = ?, title = ?, message = ? WHERE id = ?`,
 				severity, title, message, existingID,
 			)
@@ -424,7 +424,7 @@ func (s *Store) OpenOrUpdateIncident(ctx context.Context, sourceKey, severity, s
 		}
 	}
 
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO alert_events (source_key, severity, source, title, message) VALUES (?, ?, ?, ?, ?)`,
 		sourceKey, severity, source, title, message,
 	)
@@ -446,14 +446,14 @@ func (s *Store) ResolveIncident(ctx context.Context, sourceKey, resolutionMsg st
 	var res sql.Result
 	var err error
 	if strings.TrimSpace(resolutionMsg) != "" {
-		res, err = s.db.ExecContext(ctx,
+		res, err = s.write.ExecContext(ctx,
 			`UPDATE alert_events
 			 SET resolved_at = ?, message = CASE WHEN message = '' THEN ? ELSE message || ' — ' || ? END
 			 WHERE source_key = ? AND resolved_at IS NULL`,
 			now, resolutionMsg, resolutionMsg, sourceKey,
 		)
 	} else {
-		res, err = s.db.ExecContext(ctx,
+		res, err = s.write.ExecContext(ctx,
 			`UPDATE alert_events SET resolved_at = ? WHERE source_key = ? AND resolved_at IS NULL`,
 			now, sourceKey,
 		)
@@ -470,7 +470,7 @@ func (s *Store) ListAlerts(ctx context.Context, limit int) ([]AlertEvent, error)
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, source_key, severity, source, title, message, acknowledged, resolved_at, created_at
 		 FROM alert_events ORDER BY id DESC LIMIT ?`,
 		limit,
@@ -500,6 +500,6 @@ func (s *Store) ListAlerts(ctx context.Context, limit int) ([]AlertEvent, error)
 
 // AcknowledgeAlert marks an alert event as acknowledged.
 func (s *Store) AcknowledgeAlert(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE alert_events SET acknowledged = 1 WHERE id = ?`, id)
+	_, err := s.write.ExecContext(ctx, `UPDATE alert_events SET acknowledged = 1 WHERE id = ?`, id)
 	return err
 }
