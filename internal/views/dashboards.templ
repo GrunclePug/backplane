@@ -227,7 +227,7 @@ templ DashboardEditorPage(meta PageMeta, data DashboardViewData) {
 			id="dashboard-grid"
 			hx-get={ fmt.Sprintf("/dashboards/%d/fragment", data.Dashboard.ID) }
 			hx-trigger="backplane:refresh from:body"
-			hx-swap="innerHTML"
+			hx-swap="innerMorph"
 		>
 			@DashboardGridFragment(data)
 		</div>
@@ -240,7 +240,7 @@ templ KioskDashboardPage(data DashboardViewData, sseURL string, fragmentURL stri
 			id="dashboard-grid"
 			hx-get={ fragmentURL }
 			hx-trigger="backplane:refresh from:body"
-			hx-swap="innerHTML"
+			hx-swap="innerMorph"
 		>
 			@DashboardGridFragment(data)
 		</div>

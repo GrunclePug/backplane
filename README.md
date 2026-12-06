@@ -6,12 +6,12 @@ A self-hosted server rack designer, live UniFi/homelab visualizer, and control p
 
 ## Overview
 
-`backplane` combines an interactive 19-inch rack elevation and patch-cable designer with live hardware telemetry, IPAM, health probes, alerting, and public LAN kiosk displays. Bind mounted rack units to UniFi Network, Proxmox VE, and TrueNAS to see real-time switch port LEDs, PoE status, connected clients, VMs, and ZFS pool health, and execute audited actions such as PoE port power-cycles, VM power controls, and Wake-on-LAN. Live telemetry is kept in memory so background polling never churns SQLite, and Rack Studio patches LEDs and meters in place without interrupting zoom, drag-and-drop, or patch mode. It ships as a single static pure-Go binary with embedded assets and SQLite persistence.
+`backplane` combines an interactive 19-inch rack elevation and patch-cable designer with live hardware telemetry, IPAM, health probes, alerting, and public LAN kiosk displays. Bind mounted rack units to UniFi Network, Proxmox VE, and TrueNAS to see real-time switch port LEDs, PoE status, connected clients, VMs, and ZFS pool health, and execute audited actions such as PoE port power-cycles, VM power controls, and Wake-on-LAN. Live telemetry is kept in memory so background polling never churns SQLite, and Rack Studio morphs LEDs and meters in place without interrupting zoom, drag-and-drop, or patch mode. It ships as a single static pure-Go binary with embedded assets and SQLite persistence.
 
 ## Features
 
 * **Interactive rack studio**: three-pane front, rear, and split front/rear U-elevation bench with multi-U drag-and-drop smart swap/reflow (including 1U nudging and full-depth rail preservation), top-anchored smart height resizing, resizable **rack monitors** and **rack shelves** that host attached/mounted child devices (e.g., Raspberry Pi behind a monitor or ISP modem on a shelf with clickable patchable ports and live telemetry), click-to-mount empty slots, searchable hardware palette with a custom template builder, zoom, keyboard shortcuts (`F`/`R`/`S`, `C`, `P`, `/`, `Esc`), and power/weight/space rollups.
-* **In-place live updates**: SSE-driven JSON telemetry updates patch port LEDs, PoE badges, LCM screens, CPU/RAM bars, probe status dots, and hover tooltips in place without resetting zoom, drag state, or patch mode.
+* **In-place live updates**: SSE signals re-render rack elevations, Fleet tables, and inspectors with htmx morph swaps, so port LEDs, PoE badges, LCM screens, CPU/RAM bars, and probe status dots update in place without resetting zoom, selection, drag state, or patch mode.
 * **Live patch cabling**: interactive rubber-band Bezier cable patching between physical ports with one-cable-per-port validation, one-click LLDP-discovered cable suggestions, hover cable tracing, and instant port hover telemetry cards (including SFP optical DOM RX/TX dBm and LLDP neighbors).
 * **Deep UniFi Network integration (vendor-neutral core)**: paginated official UniFi Network Integration API v1 (`X-API-Key`, auto-detecting both UniFi OS `/proxy/network/integration/v1` and self-hosted `/integration/v1` controllers) with networks/VLANs→IPAM sync, WAN uplinks, Wi-Fi broadcasts, client reconnect/block, device Locate LED, and PoE port power-cycling. Adding optional local controller credentials unlocks per-port PoE watts, SFP optical DOM metrics, LLDP neighbor cable suggestions, AP radio utilization, `USP-Plug`/`USP-PDU-Pro` live metered power outlets (cycle & on/off), PoE/port admin toggles, and real-time WebSocket event push (`/wss/s/{site}/events`). Every feature uses vendor-neutral core capabilities so non-UniFi hardware stays first-class.
 * **Unified Clients explorer (`/clients`)**: searchable wired and wireless client inventory across all network integrations with SSID, signal dBm, throughput, audited Reconnect/Block controls, and one-click jump links directly to the rack switch port.
@@ -24,7 +24,7 @@ A self-hosted server rack designer, live UniFi/homelab visualizer, and control p
 * **Fleet (`arcus` & `tend` over SSH)**: manage Arch and Debian/Ubuntu machines running [`arcus`](https://github.com/grunclepug/arcus) and [`tend`](https://github.com/grunclepug/tend) from **Fleet** (`/fleet`) and the shared **Arcus** tab inside Rack Studio. Hosts default to read-only status, doctor, fetch, pending-update checks, and secret-safe diff previews; opted-in hosts support reviewed `-plan-hash`-bound remote apply, fast-forward dot merges, full or no-package system updates, configured service restarts, and a deduplicated Fleet-wide Pending AUR Review queue (diff inspection, on-demand cached AI advice, and typed-name approval via [`aurlock`](https://github.com/grunclepug/aurlock)).
 * **Hardened session auth, idle lock, 2FA & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login, automatic idle session locking with optional quick-unlock PIN, optional RFC 6238 TOTP 2FA (inline SVG QR enrollment, single-use recovery codes, and granular per-action policies for login, unlock, Fleet mutations, and sensitive backups under `/account`), active session revocation, per-IP and per-user rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging.
 * **Backups, JSON export/import & SQLite snapshots**: one-click `VACUUM INTO` hot SQLite downloads, scheduled local snapshots with automatic retention pruning, and portable secret-free JSON config export/import (atomic `merge` or `replace` with automatic pre-import safety snapshots) under **Backups** (`/backups`).
-* **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS (auto-detected x64/arm64 with pinned SHA-256 verification), vendored HTMX 2.0.10, and SQLite via `modernc.org/sqlite`.
+* **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS (auto-detected x64/arm64 with pinned SHA-256 verification), vendored htmx 4.0.2, and SQLite via `modernc.org/sqlite`.
 
 ## Installation
 
@@ -32,6 +32,7 @@ A self-hosted server rack designer, live UniFi/homelab visualizer, and control p
 
 * Go 1.27.4 or newer
 * Make
+* Chromium or Google Chrome (only for `make test-browser`)
 * `ping` utility in `PATH` (only if using ICMP probes)
 
 ### Download
@@ -91,7 +92,7 @@ Settings are read from environment variables, loaded from `-env` (default `.env`
 | Variable | Flag | Default | Description |
 | --- | --- | --- | --- |
 | `BACKPLANE_ADDR` | `-addr` | `:8080` | HTTP listen address |
-| `BACKPLANE_DB_PATH` | `-db` | `data/backplane.db` | SQLite database file path |
+| `BACKPLANE_DB_PATH` | `-db` | `data/backplane.db` | SQLite database file path (a plain path; `:memory:` and `file:` URIs are rejected) |
 | `BACKPLANE_LOG_LEVEL` | | `info` | Log verbosity (`debug`, `info`, `warn`, `error`) |
 | `BACKPLANE_SECURE_COOKIES` | | `false` | Set `Secure` attribute on session cookies (enable behind HTTPS) |
 | `BACKPLANE_SESSION_TTL` | | `168h` | Browser session lifetime |
@@ -172,11 +173,11 @@ make test          # run all tests with -race
 make fmt           # format Go and templ files
 make lint          # run go vet and staticcheck
 make build         # build static bin/backplane
-make smoke-browser # run zero-dep headless Chromium smoke test (requires Chrome/Chromium + Node)
+make test-browser  # run headless Chromium tests via chromedp (set CHROME_BIN to pick the browser)
 make clean         # remove bin/ and generated assets
 ```
 
-HTMX 2.0.10 is vendored in `assets/htmx.min.js`, and IBM Plex Sans / IBM Plex Mono (OFL-1.1) subsets are vendored in `assets/fonts/`. The Tailwind CSS standalone CLI is downloaded into `tools/` by `make generate` with architecture detection and SHA-256 verification.
+htmx 4.0.2 is vendored in `assets/htmx.min.js`, and IBM Plex Sans / IBM Plex Mono (OFL-1.1) subsets are vendored in `assets/fonts/`. The Tailwind CSS standalone CLI is downloaded into `tools/` by `make generate` with architecture detection and SHA-256 verification.
 
 ## Contributing
 

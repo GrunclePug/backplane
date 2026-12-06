@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all build run test fmt fmt-check lint vuln release ci clean install uninstall generate smoke-browser
+.PHONY: all build run test test-browser fmt fmt-check lint vuln release ci clean install uninstall generate
 
 all: build
 
@@ -46,7 +46,9 @@ fmt-check:
 
 lint: generate
 	$(GO) vet ./...
+	$(GO) vet -tags browser ./internal/server
 	$(GO) tool staticcheck ./...
+	$(GO) tool staticcheck -tags browser ./internal/server
 
 vuln: generate
 	$(GO) tool govulncheck ./...
@@ -56,8 +58,9 @@ release: build
 
 ci: fmt-check lint test build vuln
 
-smoke-browser: build
-	node scripts/smoke-browser.mjs
+# Headless Chromium tests (chromedp) against an in-process server; set CHROME_BIN to pick the browser.
+test-browser: generate
+	$(GO) test -tags browser -count=1 -v -run TestBrowser ./internal/server
 
 clean:
 	rm -rf bin

@@ -22,6 +22,7 @@
 
   // --- In-App Confirmation Modal (replaces browser window.confirm) ---
   let pendingConfirm = null;
+  let pendingCancel = null;
   let pendingConfirmRequiresTOTP = false;
   let confirmRestoreFocus = null;
   let fleetRefreshDeferred = false;
@@ -32,7 +33,7 @@
     return Boolean(modal && !modal.hidden);
   }
 
-  function openConfirmModal(message, onConfirm, requireTOTP = false) {
+  function openConfirmModal(message, onConfirm, requireTOTP = false, onCancel = null) {
     const modal = document.getElementById("bp-confirm-modal");
     const msgEl = document.getElementById("bp-confirm-message");
     const okBtn = document.getElementById("bp-confirm-ok");
@@ -40,10 +41,17 @@
     const totpInput = document.getElementById("bp-confirm-totp-input");
     if (!modal || !msgEl || !okBtn) {
       if (window.confirm(message)) onConfirm("");
+      else if (onCancel) onCancel();
       return;
+    }
+    if (pendingCancel) {
+      const prevCancel = pendingCancel;
+      pendingCancel = null;
+      prevCancel();
     }
     confirmRestoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     pendingConfirm = onConfirm;
+    pendingCancel = onCancel;
     pendingConfirmRequiresTOTP = Boolean(requireTOTP && totpWrap && totpInput);
     msgEl.textContent = message;
     if (totpWrap && totpInput) {
@@ -59,12 +67,19 @@
     }
   }
 
-  function closeConfirmModal(cancelled = true) {
+  // outcome is "cancel" (user dismissed), "confirm" (caller runs the confirm
+  // callback itself), or "lock" (session locked: drop the pending request but
+  // don't resume deferred Fleet refreshes until unlock).
+  function closeConfirmModal(outcome = "cancel") {
+    const cancelled = outcome === "cancel";
     const modal = document.getElementById("bp-confirm-modal");
     const wasOpen = modal && !modal.hidden;
     if (modal) modal.hidden = true;
+    const cancelFn = pendingCancel;
     pendingConfirm = null;
+    pendingCancel = null;
     pendingConfirmRequiresTOTP = false;
+    if (outcome !== "confirm" && cancelFn) cancelFn();
     const totpWrap = document.getElementById("bp-confirm-totp-wrap");
     const totpInput = document.getElementById("bp-confirm-totp-input");
     if (totpWrap) totpWrap.hidden = true;
@@ -83,7 +98,7 @@
       fleetInspectorForceDeferred = false;
       reloadFleetInspectorForce();
     }
-    if (fleetRefreshDeferred && !fleetRefreshInFlight) {
+    if (fleetRefreshDeferred) {
       fleetRefreshDeferred = false;
       scheduleFleetLiveRefresh();
     }
@@ -112,7 +127,7 @@
 
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-confirm-cancel]") || e.target.id === "bp-confirm-modal") {
-      closeConfirmModal(true);
+      closeConfirmModal("cancel");
       return;
     }
     if (e.target.closest("#bp-confirm-ok")) {
@@ -127,7 +142,7 @@
         }
       }
       const fn = pendingConfirm;
-      closeConfirmModal(false);
+      closeConfirmModal("confirm");
       if (fn) fn(totpVal);
       return;
     }
@@ -172,32 +187,38 @@
     );
   });
 
-  document.addEventListener("htmx:confirm", (e) => {
-    const elt = e.detail?.elt;
-    if (!elt) return;
-    if (elt.matches?.("form[data-aur-approve-form]")) {
-      const expected = elt.dataset.expectedPkgbase || "";
-      const typed = elt.querySelector('input[name="confirm_pkgbase"]')?.value?.trim() || "";
-      if (expected && typed !== expected) {
-        e.preventDefault();
-        showToast(`Type "${expected}" exactly to confirm AUR approval.`, true);
-        elt.querySelector('input[name="confirm_pkgbase"]')?.focus();
-        return;
-      }
+  // Typed-pkgbase guard for AUR approval forms submitted through htmx.
+  document.addEventListener("htmx:config:request", (e) => {
+    const elt = e.target;
+    if (!elt?.matches?.("form[data-aur-approve-form]")) return;
+    const expected = elt.dataset.expectedPkgbase || "";
+    const typed = elt.querySelector('input[name="confirm_pkgbase"]')?.value?.trim() || "";
+    if (expected && typed !== expected) {
+      e.preventDefault();
+      showToast(`Type "${expected}" exactly to confirm AUR approval.`, true);
+      elt.querySelector('input[name="confirm_pkgbase"]')?.focus();
     }
-    const msg = elt.dataset?.confirm;
-    if (!msg) return;
+  });
+
+  // hx-confirm opens the in-app modal (optionally asking for a TOTP code) instead of window.confirm.
+  // The request body is already serialized at this point, so the code goes straight into it.
+  document.addEventListener("htmx:confirm", (e) => {
+    const elt = e.target;
+    const ctx = e.detail?.ctx;
+    const msg = ctx?.confirm;
+    if (!elt || !msg) return;
     e.preventDefault();
-    const needTOTP = elt.dataset.confirmTotp === "true";
+    const needTOTP = elt.dataset?.confirmTotp === "true";
     openConfirmModal(
       msg,
       (totpCode) => {
-        if (needTOTP && totpCode && elt.tagName === "FORM") {
-          setHiddenField(elt, "totp_code", totpCode);
+        if (needTOTP && totpCode && typeof ctx.request?.body?.set === "function") {
+          ctx.request.body.set("totp_code", totpCode);
         }
-        e.detail.issueRequest(true);
+        e.detail.issueRequest();
       },
-      needTOTP
+      needTOTP,
+      () => e.detail.dropRequest()
     );
   });
 
@@ -205,7 +226,7 @@
   let lastChildClickTs = -1000;
 
   // Prevent parent device inspector HTMX requests when clicking a nested port, hosted child device, or while in Patch Mode.
-  document.addEventListener("htmx:beforeRequest", (e) => {
+  document.addEventListener("htmx:before:request", (e) => {
     const elt = e.target;
     if (!elt || !elt.closest) return;
     if (
@@ -215,7 +236,7 @@
       e.preventDefault();
       return;
     }
-    const origTarget = e.detail?.triggeringEvent?.target || e.detail?.requestConfig?.triggeringEvent?.target;
+    const origTarget = e.detail?.ctx?.sourceEvent?.target;
     if (elt.matches("[data-child-device-id]")) {
       if (
         (origTarget && origTarget.closest && origTarget.closest("[data-port-id]")) ||
@@ -573,14 +594,18 @@
       const card = document.getElementById("bp-port-tooltip");
       if (card && !card.hidden) positionPortCard(card, e);
     }
-    if (patchState.active && patchState.canvas) {
-      if (patchState.movingCable && patchState.anchorEl) {
-        drawRubberBandCable(patchState.canvas, patchState.anchorEl, e, patchState.movingCable.color);
-      } else if (patchState.portAEl) {
-        drawRubberBandCable(patchState.canvas, patchState.portAEl, e);
-      }
-    }
+    redrawRubberBand(e);
   });
+
+  // Draw the in-progress patch cable from its anchor port to the pointer.
+  function redrawRubberBand(evt) {
+    if (!evt || !patchState.active || !patchState.canvas) return;
+    if (patchState.movingCable && patchState.anchorEl) {
+      drawRubberBandCable(patchState.canvas, patchState.anchorEl, evt, patchState.movingCable.color);
+    } else if (patchState.portAEl) {
+      drawRubberBandCable(patchState.canvas, patchState.portAEl, evt);
+    }
+  }
 
   document.addEventListener("mouseout", (e) => {
     const portEl = e.target.closest("[data-port-meta]");
@@ -660,6 +685,13 @@
     return null;
   }
 
+  // Client-only UI state lives in data-ui-* attributes: htmx morph swaps are
+  // configured (morphIgnore) to leave them alone, so selection, trace, drag,
+  // and patch markers survive live SSE refreshes of the rack elevation.
+  function clearSelectionMarks() {
+    document.querySelectorAll("[data-ui-selected]").forEach((el) => el.removeAttribute("data-ui-selected"));
+  }
+
   function clearSelectedCable() {
     selectedCableId = null;
     document.querySelectorAll(".cable-path.cable-selected").forEach((el) => el.classList.remove("cable-selected"));
@@ -674,9 +706,7 @@
   function openCableInspector(rackId, cableId, face) {
     if (!rackId || !cableId) return;
     selectedCableId = String(cableId);
-    document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
-      el.classList.remove("port-selected", "device-selected");
-    });
+    clearSelectionMarks();
     applySelectedCableHighlight();
     const viewFace = face || document.getElementById("rack-studio")?.dataset.viewFace || "front";
     const url = `/racks/${rackId}/cables/${cableId}/inspector?face=${encodeURIComponent(viewFace)}`;
@@ -813,12 +843,8 @@
       svg.querySelectorAll(".highlighted").forEach((el) => el.classList.remove("highlighted"));
       svg.querySelectorAll("[data-hover-trace]").forEach((el) => el.remove());
     });
-    document.querySelectorAll(".device-trace-highlight").forEach((el) => {
-      el.classList.remove("device-trace-highlight");
-      el.style.removeProperty("--trace-color");
-    });
-    document.querySelectorAll(".port-trace-highlight").forEach((el) => {
-      el.classList.remove("port-trace-highlight");
+    document.querySelectorAll("[data-ui-trace]").forEach((el) => {
+      el.removeAttribute("data-ui-trace");
       el.style.removeProperty("--trace-color");
     });
   }
@@ -1003,7 +1029,7 @@
       const accent = cableAccentColor(color);
       canvases.forEach((canvas) => {
         canvas.querySelectorAll(`[data-device-id="${devId}"]`).forEach((devEl) => {
-          devEl.classList.add("device-trace-highlight");
+          devEl.setAttribute("data-ui-trace", "");
           devEl.style.setProperty("--trace-color", accent);
         });
       });
@@ -1015,7 +1041,7 @@
       canvases.forEach((canvas) => {
         canvas.querySelectorAll(`[data-port-id="${portId}"][data-port-side="${side}"]`).forEach((pEl) => {
           if (pEl === portEl) return;
-          pEl.classList.add("port-trace-highlight");
+          pEl.setAttribute("data-ui-trace", "");
           pEl.style.setProperty("--trace-color", accent);
         });
       });
@@ -1196,6 +1222,8 @@
     });
 
     syncPatchPortStates();
+    // Clearing the SVG above also removed any in-progress patch cable; draw it again.
+    redrawRubberBand(lastPointerEvt);
   }
 
   function drawRubberBandCable(canvas, anchorEl, evt, overrideColor) {
@@ -1265,14 +1293,14 @@
       ].forEach(([pid, side]) => {
         if (!pid) return;
         cv.querySelectorAll(`[data-port-id="${pid}"][data-port-side="${side}"]`).forEach((pEl) => {
-          pEl.classList.add("port-trace-highlight");
+          pEl.setAttribute("data-ui-trace", "");
           pEl.style.setProperty("--trace-color", color);
         });
       });
       [cable.device_a_id, cable.device_b_id].forEach((devId) => {
         if (!devId) return;
         cv.querySelectorAll(`[data-device-id="${devId}"]`).forEach((devEl) => {
-          devEl.classList.add("device-trace-highlight");
+          devEl.setAttribute("data-ui-trace", "");
           devEl.style.setProperty("--trace-color", color);
         });
       });
@@ -1314,8 +1342,8 @@
         patchState.movingCable && pid === patchState.movingFromPortId && pSide === patchState.movingFromSide
       );
       const isBlocked = dragging && isOccupied && !isGrabbedOrigin;
-      el.classList.toggle("port-occupied-blocked", isBlocked);
-      el.classList.toggle("port-grabbed", isGrabbedOrigin);
+      el.toggleAttribute("data-ui-blocked", isBlocked);
+      el.toggleAttribute("data-ui-grabbed", isGrabbedOrigin);
     });
     document.querySelectorAll(".cable-path").forEach((p) => {
       p.classList.toggle("cable-moving", Boolean(patchState.movingCable && p.dataset.cableId === String(patchState.movingCable.id)));
@@ -1339,8 +1367,9 @@
     patchState.canvas = null;
     clearRubberBand();
     clearTraceHighlights();
-    document.querySelectorAll(".port-selected, .port-grabbed").forEach((el) => {
-      el.classList.remove("port-selected", "port-grabbed");
+    document.querySelectorAll("[data-ui-selected], [data-ui-grabbed]").forEach((el) => {
+      el.removeAttribute("data-ui-selected");
+      el.removeAttribute("data-ui-grabbed");
     });
 
     const btn = document.querySelector("[data-toggle-patch-mode]");
@@ -1363,8 +1392,6 @@
     const rackId = studio?.dataset.rackId;
     if (!studio || !rackId || !nextFace) return;
     studio.dataset.viewFace = nextFace;
-    const elev = document.getElementById("rack-elevations-live");
-    if (elev) elev.dataset.fragmentUrl = `/racks/${rackId}/fragment?face=${encodeURIComponent(nextFace)}`;
     document.querySelectorAll("[data-face-switch]").forEach((btn) => {
       const active = btn.dataset.faceSwitch === nextFace;
       btn.classList.toggle("bg-raised", active);
@@ -1389,14 +1416,14 @@
     const portRoot = insp.querySelector("[data-inspected-port-id]");
     if (portRoot) {
       const pid = portRoot.dataset.inspectedPortId;
-      document.querySelectorAll(`[data-port-id="${pid}"]`).forEach((el) => el.classList.add("port-selected"));
+      document.querySelectorAll(`[data-port-id="${pid}"]`).forEach((el) => el.setAttribute("data-ui-selected", ""));
       return;
     }
     const devRoot = insp.querySelector("[data-inspected-device-id]");
     if (devRoot) {
       const did = devRoot.dataset.inspectedDeviceId;
       document.querySelectorAll(`[data-device-id="${did}"], [data-child-device-id="${did}"]`).forEach((el) => {
-        el.classList.add("device-selected");
+        el.setAttribute("data-ui-selected", "");
       });
     }
   }
@@ -1432,7 +1459,7 @@
       }
       patchState.anchorEl = newAnchor;
       patchState.canvas = canvas;
-      newAnchor.classList.add("port-selected");
+      newAnchor.setAttribute("data-ui-selected", "");
     } else if (patchState.portA) {
       const sel = `[data-port-id="${patchState.portA}"][data-port-side="${patchState.portASide}"]`;
       const newPortA = document.querySelector(sel);
@@ -1442,26 +1469,31 @@
       }
       patchState.portAEl = newPortA;
       patchState.canvas = newPortA.closest("[data-rack-canvas]");
-      newPortA.classList.add("port-selected");
+      newPortA.setAttribute("data-ui-selected", "");
     }
     syncPatchPortStates();
   }
 
-  let pendingFaceXhr = null;
-  let dirtyRefreshRackId = null;
-
-  function refreshRackElevations(rackId) {
-    if (pendingFaceXhr) {
-      dirtyRefreshRackId = rackId;
-      return;
-    }
+  // Re-GET the elevation fragment and morph it in place. #rack-elevations-live owns the request
+  // (hx-trigger="bp:rack-refresh", hx-sync="this:replace"); face switches share its sync queue,
+  // so the newest request always wins and stale responses are aborted instead of swapped.
+  function refreshRackElevations() {
     const el = document.getElementById("rack-elevations-live");
     if (el && window.htmx) {
-      const url = el.dataset.fragmentUrl || `/racks/${rackId}/fragment`;
-      window.htmx.ajax("GET", url, { target: "#rack-elevations-live", swap: "innerHTML" });
+      window.htmx.trigger(el, "bp:rack-refresh");
     } else {
       window.location.reload();
     }
+  }
+
+  // Coalesce bursts of SSE topics (live, probes, alerts) into one fragment request.
+  let rackRefreshDebounce = null;
+  function scheduleRackRefresh() {
+    if (rackRefreshDebounce) return;
+    rackRefreshDebounce = setTimeout(() => {
+      rackRefreshDebounce = null;
+      refreshRackElevations();
+    }, 150);
   }
 
   // --- Capture-phase Port & Hosted-Child Click Handler (works cleanly with HTMX & strict CSP) ---
@@ -1474,10 +1506,8 @@
         if (childCard && !patchState.active) {
           lastChildClickTs = performance.now();
           clearSelectedCable();
-          document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
-            el.classList.remove("port-selected", "device-selected");
-          });
-          childCard.classList.add("device-selected");
+          clearSelectionMarks();
+          childCard.setAttribute("data-ui-selected", "");
         }
         return;
       }
@@ -1516,7 +1546,7 @@
             patchState.anchorEl = anchorEl || portBtn;
             patchState.anchorLabel = existingOnPort.otherLabel;
             patchState.canvas = anchorEl?.closest("[data-rack-canvas]") || canvas;
-            if (anchorEl) anchorEl.classList.add("port-selected");
+            if (anchorEl) anchorEl.setAttribute("data-ui-selected", "");
             if (status) {
               status.textContent = `Moving cable end from ${label} (anchored at ${existingOnPort.otherLabel}) — click a free port, or click ${label} to cancel`;
             }
@@ -1534,7 +1564,7 @@
           patchState.portAEl = portBtn;
           patchState.portALabel = label;
           patchState.canvas = canvas;
-          portBtn.classList.add("port-selected");
+          portBtn.setAttribute("data-ui-selected", "");
           if (status) status.textContent = `${label} selected — click destination port`;
           clearTraceHighlights();
           syncPatchPortStates();
@@ -1585,7 +1615,7 @@
               showToast(`Moved cable end to ${label}`, false);
               const movedId = String(cable.id);
               setPatchMode(true);
-              refreshRackElevations(rackId);
+              refreshRackElevations();
               if (document.querySelector(`[data-cable-inspector="${movedId}"]`)) {
                 openCableInspector(rackId, movedId);
               }
@@ -1631,7 +1661,7 @@
             if (!res.ok) throw new Error((await res.text()) || "Could not patch cable");
             showToast(`Patched ${startLabel} to ${label}`, false);
             setPatchMode(true);
-            refreshRackElevations(rackId);
+            refreshRackElevations();
           })
           .catch((err) => showToast(err.message, true));
         return;
@@ -1640,10 +1670,8 @@
       // Normal inspection click: mark selected port and block bubbling device-level HTMX trigger.
       lastPortClickTs = performance.now();
       clearSelectedCable();
-      document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
-        el.classList.remove("port-selected", "device-selected");
-      });
-      portBtn.classList.add("port-selected");
+      clearSelectionMarks();
+      portBtn.setAttribute("data-ui-selected", "");
     },
     true
   );
@@ -1703,9 +1731,7 @@
     const openCableBtn = e.target.closest("[data-open-cable-id]");
     if (openCableBtn) {
       selectedCableId = openCableBtn.dataset.openCableId;
-      document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
-        el.classList.remove("port-selected", "device-selected");
-      });
+      clearSelectionMarks();
       applySelectedCableHighlight();
       return;
     }
@@ -1791,17 +1817,15 @@
     const devUnit = e.target.closest(".rack-device-unit");
     if (devUnit && !e.target.closest("[data-port-id]") && !e.target.closest("[data-child-device-id]") && !patchState.active) {
       clearSelectedCable();
-      document.querySelectorAll(".port-selected, .device-selected").forEach((el) => {
-        el.classList.remove("port-selected", "device-selected");
-      });
-      devUnit.classList.add("device-selected");
+      clearSelectionMarks();
+      devUnit.setAttribute("data-ui-selected", "");
     }
   });
 
   function applyZoom(scale) {
-    const stage = document.getElementById("rack-zoom-stage");
-    if (!stage) return;
-    stage.style.zoom = scale;
+    const studio = document.getElementById("rack-studio");
+    if (!studio || !document.getElementById("rack-zoom-stage")) return;
+    studio.style.setProperty("--bp-rack-zoom", scale);
     try {
       sessionStorage.setItem("bp_rack_zoom", scale);
     } catch {
@@ -1887,9 +1911,7 @@
   let dragPayload = null;
 
   function clearDropHighlights() {
-    document.querySelectorAll(".drop-valid, .drop-invalid, .drop-swap").forEach((el) => {
-      el.classList.remove("drop-valid", "drop-invalid", "drop-swap");
-    });
+    document.querySelectorAll("[data-ui-drop]").forEach((el) => el.removeAttribute("data-ui-drop"));
   }
 
   function evaluateFootprint(canvas, startU, uHeight, excludeDeviceId) {
@@ -1990,7 +2012,7 @@
       };
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("text/plain", `device:${dragPayload.deviceId}`);
-      devEl.classList.add("opacity-45");
+      devEl.setAttribute("data-ui-dragging", "");
       return;
     }
 
@@ -2008,7 +2030,7 @@
   });
 
   document.addEventListener("dragend", () => {
-    document.querySelectorAll(".opacity-45").forEach((el) => el.classList.remove("opacity-45"));
+    document.querySelectorAll("[data-ui-dragging]").forEach((el) => el.removeAttribute("data-ui-dragging"));
     clearDropHighlights();
     dragPayload = null;
   });
@@ -2022,13 +2044,13 @@
     clearDropHighlights();
     if (hit.kind === "swap" && hit.targetEl) {
       e.dataTransfer.dropEffect = "move";
-      hit.targetEl.classList.add("drop-swap");
+      hit.targetEl.setAttribute("data-ui-drop", "swap");
       return;
     }
 
     const { valid, slots } = evaluateFootprint(hit.canvas, hit.targetU, dragPayload.uHeight, dragPayload.deviceId || "");
     e.dataTransfer.dropEffect = valid ? (dragPayload.kind === "template" ? "copy" : "move") : "none";
-    slots.forEach((s) => s.classList.add(valid ? "drop-valid" : "drop-invalid"));
+    slots.forEach((s) => s.setAttribute("data-ui-drop", valid ? "valid" : "invalid"));
   });
 
   document.addEventListener("drop", (e) => {
@@ -2062,7 +2084,7 @@
         .then(async (res) => {
           if (!res.ok) throw new Error(await res.text());
           showToast(`Swapped ${payload.deviceName} with ${hit.targetName}`, false);
-          refreshRackElevations(rackId);
+          refreshRackElevations();
         })
         .catch((err) => showToast(err.message || "Could not swap devices", true));
       return;
@@ -2084,7 +2106,7 @@
         .then(async (res) => {
           if (!res.ok) throw new Error(await res.text());
           showToast(`Moved to U${targetU}`, false);
-          refreshRackElevations(rackId);
+          refreshRackElevations();
         })
         .catch((err) => showToast(err.message || "Could not move device", true));
     } else if (payload.kind === "template") {
@@ -2101,158 +2123,11 @@
         .then(async (res) => {
           if (!res.ok) throw new Error(await res.text());
           showToast(`Mounted ${payload.model} at U${targetU}`, false);
-          refreshRackElevations(rackId);
+          refreshRackElevations();
         })
         .catch((err) => showToast(err.message || "Could not mount device", true));
     }
   });
-
-  // --- In-Place Live Rack Telemetry Patching (preserves zoom, drag, patch mode, tooltips) ---
-  let telemetryPending = false;
-  let telemetryQueued = false;
-  const LED_CLASSES = ["port-up-10g", "port-up-25g", "port-up-1g", "port-up-fe"];
-
-  function patchRackTelemetry() {
-    const studio = document.getElementById("rack-studio");
-    const url = studio?.dataset?.telemetryUrl;
-    if (!url) return;
-    if (telemetryPending) {
-      telemetryQueued = true;
-      return;
-    }
-    telemetryPending = true;
-    telemetryQueued = false;
-
-    fetch(url, { headers: { Accept: "application/json", "X-Backplane-Passive": "1" } })
-      .then((res) => {
-        if (res.status === 423 || res.headers.get("X-Backplane-Locked") === "true") {
-          showLockOverlay("idle");
-          return null;
-        }
-        return res.ok ? res.json() : null;
-      })
-      .then((data) => {
-        if (!data) return;
-        if (data.mode && studio.dataset.rackMode && data.mode !== studio.dataset.rackMode) {
-          window.location.reload();
-          return;
-        }
-
-        // 1. Update summary strip
-        const poeEl = document.querySelector('[data-tele-summary="poe"]');
-        if (poeEl) {
-          poeEl.textContent = data.poe_w_known ? `${Number(data.live_poe_w).toFixed(1)} W` : "—";
-          const poeWrap = poeEl.closest("[data-tele-poe-wrap]");
-          if (poeWrap) poeWrap.hidden = !data.poe_w_known;
-        }
-        const liveEl = document.querySelector('[data-tele-summary="live"]');
-        if (liveEl) {
-          liveEl.textContent =
-            data.warming_up && data.online_count === 0 && data.offline_count === 0
-              ? "Syncing…"
-              : `${data.online_count} online`;
-        }
-        const offEl = document.querySelector('[data-tele-summary="offline"]');
-        if (offEl) {
-          offEl.hidden = data.offline_count === 0;
-          offEl.textContent = `${data.offline_count} offline`;
-        }
-        const staleEl = document.querySelector('[data-tele-summary="stale"]');
-        if (staleEl) {
-          staleEl.hidden = data.stale_count === 0;
-          staleEl.textContent = `${data.stale_count} stale`;
-        }
-
-        // 2. Patch per-device status dots, LCM screens, CPU/RAM meters, and probe dots
-        const ownTele = (unit, sel) => {
-          const nodes = unit.querySelectorAll(sel);
-          for (const el of nodes) {
-            if (el.closest("[data-device-id]") === unit) return el;
-          }
-          return null;
-        };
-        if (data.devices) {
-          Object.entries(data.devices).forEach(([devId, dt]) => {
-            document.querySelectorAll(`[data-device-id="${devId}"]`).forEach((unit) => {
-              const dot = ownTele(unit, "[data-tele-dot]");
-              if (dot && dt.state) {
-                dot.className =
-                  dt.state === "online"
-                    ? "h-2 w-2 rounded-full bg-good shadow-[0_0_6px_#22c55e] shrink-0"
-                    : dt.state === "degraded" || dt.state === "adopting"
-                      ? "h-2 w-2 rounded-full bg-warn shadow-[0_0_6px_#f59e0b] shrink-0"
-                      : "h-2 w-2 rounded-full bg-bad shadow-[0_0_6px_#ef4444] shrink-0";
-              }
-              const lcm = ownTele(unit, "[data-tele-lcm]");
-              if (lcm && dt.state) {
-                if (dt.poe_w_known && dt.poe_total_w > 0) {
-                  lcm.innerHTML = `<span class="text-amber-300 font-medium">${Math.round(dt.poe_total_w)}W</span>`;
-                } else if (dt.state === "online") {
-                  lcm.innerHTML = `<span class="h-1.5 w-1.5 rounded-full bg-accent"></span><span>UP</span>`;
-                } else {
-                  lcm.innerHTML = `<span class="text-faint">--</span>`;
-                }
-              }
-              const cpuWrap = ownTele(unit, "[data-tele-cpu]");
-              if (cpuWrap && typeof dt.cpu_pct === "number") {
-                const pct = Math.max(0, Math.min(100, Math.round(dt.cpu_pct)));
-                const val = cpuWrap.querySelector("[data-tele-val]");
-                const bar = cpuWrap.querySelector("[data-tele-bar]");
-                if (val) val.textContent = `${pct}%`;
-                if (bar) bar.style.width = `${pct}%`;
-              }
-              const ramWrap = ownTele(unit, "[data-tele-ram]");
-              if (ramWrap && typeof dt.mem_pct === "number") {
-                const pct = Math.max(0, Math.min(100, Math.round(dt.mem_pct)));
-                const val = ramWrap.querySelector("[data-tele-val]");
-                const bar = ramWrap.querySelector("[data-tele-bar]");
-                if (val) val.textContent = `${pct}%`;
-                if (bar) bar.style.width = `${pct}%`;
-              }
-              const probeDot = ownTele(unit, "[data-tele-probe]");
-              if (probeDot && dt.probe_status) {
-                probeDot.className =
-                  dt.probe_status === "up"
-                    ? "h-2 w-2 rounded-full bg-good shadow-[0_0_6px_#22c55e] shrink-0"
-                    : dt.probe_status === "degraded"
-                      ? "h-2 w-2 rounded-full bg-warn shadow-[0_0_6px_#f59e0b] shrink-0"
-                      : dt.probe_status === "down"
-                        ? "h-2 w-2 rounded-full bg-bad shadow-[0_0_6px_#ef4444] shrink-0"
-                        : "h-2 w-2 rounded-full bg-faint shrink-0";
-              }
-            });
-          });
-        }
-
-        // 3. Patch per-port LEDs, PoE indicators, and hover tooltip metadata
-        if (data.ports) {
-          Object.entries(data.ports).forEach(([portId, pt]) => {
-            document.querySelectorAll(`[data-port-id="${portId}"]`).forEach((btn) => {
-              LED_CLASSES.forEach((cls) => btn.classList.remove(cls));
-              if (pt.led_class) btn.classList.add(pt.led_class);
-              const poeDot = btn.querySelector(".port-poe-dot");
-              if (poeDot) poeDot.hidden = !pt.poe_active;
-              if (pt.meta) {
-                btn.dataset.portMeta = JSON.stringify(pt.meta);
-                if (activeHoverPort === btn) {
-                  showPortCard(btn, lastPointerEvt);
-                }
-              }
-            });
-          });
-        }
-      })
-      .catch(() => {
-        // Ignore transient poll errors; SSE reconnect handles recovery.
-      })
-      .finally(() => {
-        telemetryPending = false;
-        if (telemetryQueued) {
-          telemetryQueued = false;
-          patchRackTelemetry();
-        }
-      });
-  }
 
   // --- Dynamic Add-Widget Form Field Visibility ---
   function syncWidgetFormFields() {
@@ -2367,9 +2242,7 @@
   });
 
   // --- Fleet Sub-Tabs, Update Fleet Modal & Single-Fetch OOB Live Refresh ---
-  let fleetRefreshInFlight = false;
   let fleetRefreshDebounce = null;
-  let fleetInspGen = 0;
 
   function isFleetUpdateModalOpen() {
     const modal = document.getElementById("fleet-update-modal");
@@ -2393,7 +2266,7 @@
     modal.hidden = true;
     const totp = modal.querySelector("#fleet-update-totp");
     if (totp) totp.value = "";
-    if (fleetRefreshDeferred && !fleetRefreshInFlight) {
+    if (fleetRefreshDeferred) {
       fleetRefreshDeferred = false;
       scheduleFleetLiveRefresh();
     }
@@ -2486,37 +2359,40 @@
     return Boolean(el.contains(document.activeElement) && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName));
   }
 
-  async function reloadFleetInspectorForce() {
+  function currentFleetInspectorState() {
     const insp = document.getElementById("fleet-host-inspector");
     const root = insp?.querySelector("[data-fleet-tabs-root]");
-    const hostId = root?.dataset.fleetInspectorHostId;
-    if (!insp || !hostId) return;
+    const page = document.getElementById("fleet-page");
+    return {
+      insp,
+      rootHostId: root?.dataset.fleetInspectorHostId || "",
+      hostId: root?.dataset.fleetInspectorHostId || page?.dataset.selectedHostId || "",
+      tab: root?.dataset.activeTab || "overview",
+    };
+  }
+
+  function reloadFleetInspectorForce() {
+    const { insp, rootHostId, tab } = currentFleetInspectorState();
+    if (!insp || !rootHostId || !window.htmx) return;
     if (isConfirmModalOpen()) {
       fleetInspectorForceDeferred = true;
       return;
     }
-    const curTab = root?.dataset.activeTab || "overview";
-    const gen = ++fleetInspGen;
-    try {
-      const res = await fetch(`/fleet/hosts/${encodeURIComponent(hostId)}/inspector?tab=${encodeURIComponent(curTab)}`);
-      if (!res.ok) return;
-      const html = await res.text();
-      const latestInsp = document.getElementById("fleet-host-inspector");
-      const latestHost = latestInsp?.querySelector("[data-fleet-tabs-root]")?.dataset.fleetInspectorHostId;
-      if (!latestInsp || gen !== fleetInspGen || latestHost !== hostId) return;
-      if (isConfirmModalOpen()) {
-        fleetInspectorForceDeferred = true;
-        return;
-      }
-      latestInsp.innerHTML = html;
-      if (window.htmx) window.htmx.process(latestInsp);
-    } catch {
-      // Ignore transient errors.
-    }
+    const url = `/fleet/hosts/${encodeURIComponent(rootHostId)}/inspector?tab=${encodeURIComponent(tab)}`;
+    // htmx.ajax copies extra options onto the request ctx; the before:swap guard reads it.
+    window.htmx.ajax("GET", url, { target: "#fleet-host-inspector", swap: "innerMorph", bpInspectorFor: `${rootHostId}:${tab}` });
   }
 
+  // Drop a forced inspector reload if the user selected another host or tab meanwhile.
+  document.addEventListener("htmx:before:swap", (e) => {
+    const want = e.detail?.ctx?.bpInspectorFor;
+    if (!want) return;
+    const { rootHostId, tab } = currentFleetInspectorState();
+    if (want !== `${rootHostId}:${tab}`) e.preventDefault();
+  });
+
   function scheduleFleetLiveRefresh() {
-    if (!document.getElementById("fleet-page")) return;
+    if (!document.getElementById("fleet-live")) return;
     if (fleetRefreshDebounce) return;
     fleetRefreshDebounce = setTimeout(() => {
       fleetRefreshDebounce = null;
@@ -2524,89 +2400,54 @@
     }, 150);
   }
 
-  async function refreshFleetViews() {
-    const page = document.getElementById("fleet-page");
-    if (!page || fleetRefreshInFlight) {
-      if (page && fleetRefreshInFlight) fleetRefreshDeferred = true;
+  // SSE "fleet" signal -> GET /fleet/live-fragment from #fleet-live -> each region morphs out of band.
+  function refreshFleetViews() {
+    const live = document.getElementById("fleet-live");
+    if (!live || !window.htmx) return;
+    if (isConfirmModalOpen() || isFleetUpdateModalOpen()) {
+      fleetRefreshDeferred = true;
       return;
     }
-    fleetRefreshInFlight = true;
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const insp = document.getElementById("fleet-host-inspector");
-      const root = insp?.querySelector("[data-fleet-tabs-root]");
-      const hostId = root?.dataset.fleetInspectorHostId || page.dataset.selectedHostId || "";
-      const curTab = root?.dataset.activeTab || "overview";
-      if (hostId) params.set("host", hostId);
-      if (curTab) params.set("tab", curTab);
-
-      const hasOpenPreview = Boolean(insp?.querySelector("[data-reviewed-preview-id]"));
-      const skipInspector = !insp || !hostId || hasOpenPreview || curTab === "settings" || isEditingContainer(insp);
-      if (skipInspector) {
-        params.set("skip_inspector", "1");
-      }
-      if (hasOpenPreview) {
-        const banner = insp.querySelector("[data-fleet-stale-banner]");
-        if (banner) banner.hidden = false;
-      }
-
-      const gen = ++fleetInspGen;
-      const res = await fetch("/fleet/live-fragment?" + params.toString(), {
-        headers: { "X-Backplane-Passive": "1" },
-      });
-      if (res.status === 423 || res.headers.get("X-Backplane-Locked") === "true") {
-        showLockOverlay("idle");
-        return;
-      }
-      if (!res.ok) return;
-      const html = await res.text();
-      if (isConfirmModalOpen()) {
-        fleetRefreshDeferred = true;
-        return;
-      }
-      const tpl = document.createElement("template");
-      tpl.innerHTML = html;
-
-      const swapRegion = (id, guardFn) => {
-        const incoming = tpl.content.querySelector(`[data-fleet-oob="${id}"]`);
-        const target = document.getElementById(id);
-        if (!incoming || !target) return;
-        if (guardFn && !guardFn(target, incoming)) return;
-        if (id === "fleet-active-jobs") {
-          target.dataset.hasActiveJobs = incoming.dataset.hasActiveJobs || "false";
-        }
-        target.innerHTML = incoming.innerHTML;
-        if (window.htmx) window.htmx.process(target);
-      };
-
-      swapRegion("fleet-verdict-bar");
-      swapRegion("fleet-active-jobs");
-      swapRegion("fleet-needs-you", (target) => !target.querySelector("details[open]") && !isEditingContainer(target));
-      swapRegion("fleet-host-table-body");
-      swapRegion("fleet-update-modal-body", () => !isFleetUpdateModalOpen());
-      if (!skipInspector) {
-        swapRegion("fleet-host-inspector", (target, incoming) => {
-          const latestRoot = target.querySelector("[data-fleet-tabs-root]");
-          return (
-            gen === fleetInspGen &&
-            incoming.dataset.inspectorHostId === hostId &&
-            latestRoot?.dataset.fleetInspectorHostId === hostId &&
-            latestRoot?.dataset.activeTab === curTab &&
-            !isEditingContainer(target) &&
-            !target.querySelector("[data-reviewed-preview-id]")
-          );
-        });
-      }
-    } catch {
-      // Ignore transient network errors.
-    } finally {
-      fleetRefreshInFlight = false;
-      if (fleetRefreshDeferred && !isConfirmModalOpen()) {
-        fleetRefreshDeferred = false;
-        scheduleFleetLiveRefresh();
-      }
-    }
+    window.htmx.trigger(live, "bp:fleet-refresh");
   }
+
+  // Build the live refresh query from the current page filters and inspector state
+  // (a listener rather than eval'd hx-vals, so strict CSP holds).
+  document.addEventListener("htmx:config:request", (e) => {
+    if (e.target?.id !== "fleet-live") return;
+    const ctx = e.detail.ctx;
+    const body = ctx.request.body;
+    const { insp, hostId, tab } = currentFleetInspectorState();
+    new URLSearchParams(window.location.search).forEach((v, k) => body.set(k, v));
+    if (hostId) body.set("host", hostId);
+    body.set("tab", tab);
+    const hasOpenPreview = Boolean(insp?.querySelector("[data-reviewed-preview-id]"));
+    const skip = !insp || !hostId || hasOpenPreview || tab === "settings";
+    if (skip) body.set("skip_inspector", "1");
+    if (hasOpenPreview) {
+      const banner = insp.querySelector("[data-fleet-stale-banner]");
+      if (banner) banner.hidden = false;
+    }
+    ctx.bpFleet = { hostId, tab, skip };
+  });
+
+  // Never morph a live refresh over a modal the user is acting in, or into an inspector
+  // whose host or tab changed while the request was in flight; refresh again instead.
+  document.addEventListener("htmx:before:swap", (e) => {
+    const ctx = e.detail?.ctx;
+    if (!ctx?.bpFleet) return;
+    if (isConfirmModalOpen() || isFleetUpdateModalOpen()) {
+      e.preventDefault();
+      fleetRefreshDeferred = true;
+      return;
+    }
+    if (ctx.bpFleet.skip) return;
+    const { insp, hostId, tab } = currentFleetInspectorState();
+    if (hostId !== ctx.bpFleet.hostId || tab !== ctx.bpFleet.tab || insp?.querySelector("[data-reviewed-preview-id]")) {
+      e.preventDefault();
+      scheduleFleetLiveRefresh();
+    }
+  });
 
   // --- Auth Password Reveal, Segmented PIN Input & Server-Enforced Idle Lock ---
   let sseController = null;
@@ -2693,7 +2534,7 @@
       sub.textContent = reason === "idle" && idleMins > 0 ? `Locked after ${idleMins}m idle` : "Locked";
     }
     setLockCardError(card, "");
-    closeConfirmModal(false);
+    closeConfirmModal("lock");
     closeFleetUpdateModal();
     if (fleetRefreshDebounce) {
       clearTimeout(fleetRefreshDebounce);
@@ -3013,7 +2854,7 @@
           if (document.getElementById("fleet-page")) {
             scheduleFleetLiveRefresh();
           } else if (document.getElementById("rack-studio")) {
-            patchRackTelemetry();
+            scheduleRackRefresh();
           } else {
             document.body.dispatchEvent(new CustomEvent("backplane:refresh", { detail: { topic: "reconnect" } }));
           }
@@ -3029,9 +2870,10 @@
           }
           return;
         }
-        // In Rack Studio, patch telemetry in-place so zoom/drag/patch/tooltips stay untouched.
-        if (document.getElementById("rack-studio")) {
-          patchRackTelemetry();
+        // In Rack Studio, re-GET the elevation fragment and morph it so zoom/drag/patch/tooltips stay untouched.
+        const studio = document.getElementById("rack-studio");
+        if (studio) {
+          if (studio.dataset.rackMode !== "blueprint") scheduleRackRefresh();
           return;
         }
         document.body.dispatchEvent(new CustomEvent("backplane:refresh", { detail: { topic } }));
@@ -3132,126 +2974,117 @@
     }
   });
 
-  // Refresh rack elevations in-place whenever an HTMX inspector mutation sets HX-Trigger: {"bpRackDirty":true}.
-  document.body.addEventListener("bpRackDirty", () => {
-    const rackId = document.getElementById("rack-studio")?.dataset.rackId;
-    if (rackId) {
-      refreshRackElevations(rackId);
+  // HX-Trigger events fire on the request's source element, or on document when the swap removed it,
+  // so listen on document. bpRackDirty: an inspector mutation changed the rack; morph the elevation.
+  document.addEventListener("bpRackDirty", () => {
+    if (document.getElementById("rack-studio")) {
+      refreshRackElevations();
     }
   });
 
-  document.body.addEventListener("bpToast", (e) => {
+  document.addEventListener("bpToast", (e) => {
     const detail = e.detail || {};
     if (detail.message) {
       showToast(String(detail.message), Boolean(detail.isError));
     }
   });
 
-  document.body.addEventListener("bpFleetDirty", () => {
+  document.addEventListener("bpFleetDirty", () => {
     if (isFleetUpdateModalOpen()) {
       closeFleetUpdateModal();
     }
     scheduleFleetLiveRefresh();
   });
 
-  // Prevent out-of-order elevation refreshes from undoing a newer Front/Rear/Split face switch.
-  let elevSwapGen = 0;
-
-  document.addEventListener("htmx:beforeRequest", (e) => {
-    const faceBtn = e.detail?.elt?.closest?.("[data-face-switch]");
-    if (faceBtn?.dataset.faceSwitch && e.detail?.xhr) {
-      pendingFaceXhr = e.detail.xhr;
-    }
-    const target = e.detail?.target;
-    if (target && target.id === "rack-elevations-live" && e.detail?.xhr) {
-      e.detail.xhr._bpElevGen = ++elevSwapGen;
-    }
-  });
-
-  document.addEventListener("htmx:beforeSwap", (e) => {
-    const target = e.detail?.target;
-    if (target && target.id === "rack-elevations-live" && e.detail?.xhr?._bpElevGen) {
-      if (e.detail.xhr._bpElevGen !== elevSwapGen) {
-        e.detail.shouldSwap = false;
-      }
-    }
-  });
-
   // Keep every Rack Studio HTMX request aligned with the current active face (single source of truth).
-  document.addEventListener("htmx:configRequest", (e) => {
+  document.addEventListener("htmx:config:request", (e) => {
     const studio = document.getElementById("rack-studio");
-    if (!studio) return;
-    const elt = e.detail?.elt;
-    if (!elt || !studio.contains(elt) || elt.closest?.("[data-face-switch]")) return;
-    const curFace = studio.dataset.viewFace || "front";
-    const params = e.detail.parameters;
-    if (elt.matches?.("[data-palette-mount-form]")) {
-      params.face = curFace === "rear" ? "rear" : "front";
-      params.view_face = curFace;
-    } else if (params && Object.prototype.hasOwnProperty.call(params, "view_face")) {
-      params.view_face = curFace;
+    const elt = e.target;
+    if (!studio || !elt?.closest || !studio.contains(elt)) return;
+    const faceBtn = elt.closest("[data-face-switch]");
+    if (faceBtn) {
+      // Adopt the new face now, so a live refresh that replaces this request loads the same face.
+      syncStudioFace(faceBtn.dataset.faceSwitch);
+      return;
     }
-    if (typeof e.detail.path === "string") {
-      if (/\/racks\/\d+\/(mode|update)$/.test(e.detail.path) && params && Object.prototype.hasOwnProperty.call(params, "face")) {
-        params.face = curFace;
-      }
-      if (/^\/actions\/devices\//.test(e.detail.path) && params) {
-        params.view_face = curFace;
-      }
-      // Slot picker ?face= specifies the clicked rail (front/rear), not the studio view mode (split).
-      const isSlotPicker = Boolean(elt.closest?.("[data-drop-face]")) || /\/racks\/\d+\/slot\/\d+/.test(e.detail.path);
-      if (!isSlotPicker && /[?&]face=/.test(e.detail.path)) {
-        e.detail.path = e.detail.path.replace(/([?&]face=)[^&]*/, `$1${encodeURIComponent(curFace)}`);
-      }
+    const ctx = e.detail.ctx;
+    const body = ctx.request.body;
+    const action = ctx.request.action || "";
+    const curFace = studio.dataset.viewFace || "front";
+    if (elt.matches("[data-palette-mount-form]")) {
+      body.set("face", curFace === "rear" ? "rear" : "front");
+      body.set("view_face", curFace);
+    } else if (body.has("view_face")) {
+      body.set("view_face", curFace);
+    }
+    if (/\/racks\/\d+\/(mode|update)$/.test(action) && body.has("face")) {
+      body.set("face", curFace);
+    }
+    if (/^\/actions\/devices\//.test(action)) {
+      body.set("view_face", curFace);
+    }
+    // Slot picker ?face= specifies the clicked rail (front/rear), not the studio view mode (split).
+    const isSlotPicker = Boolean(elt.closest("[data-drop-face]")) || /\/racks\/\d+\/slot\/\d+/.test(action);
+    if (!isSlotPicker && /[?&]face=/.test(action)) {
+      ctx.request.action = action.replace(/([?&]face=)[^&]*/, `$1${encodeURIComponent(curFace)}`);
     }
   });
 
-  document.addEventListener("htmx:afterSwap", (e) => {
-    if (activeHoverPort && !document.contains(activeHoverPort)) {
-      hidePortCard();
-    } else {
-      clearTraceHighlights();
+  // After the elevation is swapped or morphed: re-render client-drawn cables and hover traces,
+  // and re-check patch mode against the new cable list. Selection, drag, and patch markers live
+  // in data-ui-* attributes that morph leaves alone; zoom lives on #rack-studio outside the swap.
+  function afterElevationSwap() {
+    const studio = document.getElementById("rack-studio");
+    const stage = document.querySelector("#rack-elevations-live [data-stage-face]");
+    if (studio && stage?.dataset.stageMode && studio.dataset.rackMode && stage.dataset.stageMode !== studio.dataset.rackMode) {
+      // The rack switched Live/Blueprint elsewhere; the studio shell differs, so reload it.
+      window.location.reload();
+      return;
     }
-    const target = e.detail?.target;
-    if (target && target.id === "fleet-host-inspector") {
+    if (stage?.dataset.stageFace) {
+      syncStudioFace(stage.dataset.stageFace);
+    }
+    drawRackCables(document);
+    rebindPatchStateAfterSwap();
+    redrawRubberBand(lastPointerEvt);
+    restoreInspectedSelection();
+    if (activeHoverPort) {
+      if (!activeHoverPort.isConnected) {
+        hidePortCard();
+      } else {
+        const trace = computePortTraceForEl(activeHoverPort);
+        showPortCard(activeHoverPort, lastPointerEvt, trace);
+        if (!(patchState.active && (patchState.portA || patchState.movingCable))) {
+          applyPortTraceHighlight(activeHoverPort, trace);
+        }
+      }
+    }
+    requestAnimationFrame(() => drawRackCables(document));
+  }
+
+  document.addEventListener("htmx:after:swap", (e) => {
+    const target = e.detail?.ctx?.target;
+    if (target?.id === "fleet-host-inspector") {
       const newHostId = target.querySelector("[data-fleet-tabs-root]")?.dataset.fleetInspectorHostId;
       if (newHostId) syncFleetSelectedRow(newHostId);
     }
-    const touchedCanvas =
-      !target ||
-      target.id === "rack-elevations-live" ||
-      (target.querySelector && Boolean(target.querySelector("[data-rack-canvas]")));
-    if (touchedCanvas) {
-      const stageFaceEl = document.querySelector("#rack-elevations-live [data-stage-face]");
-      if (stageFaceEl?.dataset.stageFace) {
-        syncStudioFace(stageFaceEl.dataset.stageFace);
-      }
-      restoreSavedZoom();
-      drawRackCables(document);
-      rebindPatchStateAfterSwap();
-      restoreInspectedSelection();
-      requestAnimationFrame(() => drawRackCables(document));
+    if (target && (target.id === "rack-elevations-live" || target.querySelector?.("[data-rack-canvas]"))) {
+      afterElevationSwap();
     }
   });
 
-  document.addEventListener("htmx:afterRequest", (e) => {
-    if (pendingFaceXhr && e.detail?.xhr === pendingFaceXhr) {
-      pendingFaceXhr = null;
-      const queuedRack = dirtyRefreshRackId;
-      dirtyRefreshRackId = null;
-      if (queuedRack) {
-        refreshRackElevations(queuedRack);
-      }
-    }
-  });
-
-  document.addEventListener("htmx:responseError", (e) => {
-    const xhr = e.detail?.xhr;
-    if (xhr && (xhr.status === 423 || xhr.getResponseHeader?.("X-Backplane-Locked") === "true")) {
+  // htmx 4 swaps 4xx/5xx by default; the htmx-config meta tag restores no-swap for them, and this
+  // handler surfaces the server's error text instead. Background refreshes stay quiet.
+  document.addEventListener("htmx:response:error", (e) => {
+    const ctx = e.detail?.ctx;
+    const headers = ctx?.response?.headers;
+    if (ctx?.response?.status === 423 || headers?.get?.("X-Backplane-Locked") === "true") {
       showLockOverlay("idle");
       return;
     }
-    const msg = (xhr?.responseText || "").trim();
+    if (headers?.get?.("HX-Redirect")) return;
+    if (e.target?.id === "fleet-live" || e.target?.id === "rack-elevations-live") return;
+    const msg = (ctx?.text || "").trim();
     showToast(msg || "Request failed — please try again", true);
   });
 

@@ -191,7 +191,7 @@ func scanSession(scanner interface{ Scan(...any) error }) (Session, error) {
 // UserCount returns how many administrator accounts exist.
 func (s *Store) UserCount(ctx context.Context) (int, error) {
 	var n int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&n); err != nil {
+	if err := s.read.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&n); err != nil {
 		return 0, fmt.Errorf("count users: %w", err)
 	}
 	return n, nil
@@ -199,7 +199,7 @@ func (s *Store) UserCount(ctx context.Context) (int, error) {
 
 // GetUserByID loads an administrator account by ID.
 func (s *Store) GetUserByID(ctx context.Context, userID int64) (User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+selectUserCols+` FROM users WHERE id = ?`, userID))
+	u, err := scanUser(s.read.QueryRowContext(ctx, `SELECT `+selectUserCols+` FROM users WHERE id = ?`, userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -221,7 +221,7 @@ func (s *Store) CreateInitialUser(ctx context.Context, username, password string
 		return User{}, err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return User{}, fmt.Errorf("begin initial setup tx: %w", err)
 	}
@@ -269,7 +269,7 @@ func (s *Store) CreateUser(ctx context.Context, username, password string) (User
 	if err != nil {
 		return User{}, err
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO users (username, password_hash) VALUES (?, ?)`,
 		username, hash,
 	)
@@ -292,7 +292,7 @@ func (s *Store) CreateUser(ctx context.Context, username, password string) (User
 
 // AuthenticateUser verifies username and password in constant time even when the username is unknown.
 func (s *Store) AuthenticateUser(ctx context.Context, username, password string) (User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+selectUserCols+` FROM users WHERE username = ?`, strings.TrimSpace(username)))
+	u, err := scanUser(s.read.QueryRowContext(ctx, `SELECT `+selectUserCols+` FROM users WHERE username = ?`, strings.TrimSpace(username)))
 	if errors.Is(err, sql.ErrNoRows) {
 		_ = VerifyPassword(password, dummyHash)
 		return User{}, ErrInvalidCredentials
@@ -320,7 +320,7 @@ func (s *Store) BeginLogin(ctx context.Context, username, password string, ttl t
 		return LoginResult{}, err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("begin login tx: %w", err)
 	}
@@ -381,7 +381,7 @@ func (s *Store) PeekLoginChallenge(ctx context.Context, rawChallenge string) (Au
 	var ch AuthChallenge
 	var username string
 	var sessHash sql.NullString
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT c.token_hash, c.user_id, c.session_token_hash, c.purpose, c.attempts, c.expires_at, c.remote_addr, c.user_agent, c.created_at, u.username
 		 FROM auth_challenges c
 		 JOIN users u ON u.id = c.user_id
@@ -415,7 +415,7 @@ func (s *Store) CompleteLogin2FA(ctx context.Context, rawChallenge, code string,
 		return User{}, "", "", err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return User{}, "", "", fmt.Errorf("begin complete 2fa tx: %w", err)
 	}
@@ -518,7 +518,7 @@ func (s *Store) StartTOTPEnrollment(ctx context.Context, userID int64, currentPa
 		return "", err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return "", fmt.Errorf("begin enroll tx: %w", err)
 	}
@@ -572,7 +572,7 @@ func (s *Store) GetPendingTOTPEnrollment(ctx context.Context, userID int64, curr
 		return "", nil
 	}
 	var secret string
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT pending_secret FROM auth_challenges
 		 WHERE user_id = ? AND session_token_hash = ? AND purpose = 'enroll_2fa'
 		   AND expires_at > ? AND attempts < ?
@@ -593,7 +593,7 @@ func (s *Store) CancelTOTPEnrollment(ctx context.Context, userID int64, currentS
 	if currentSessionRaw == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.write.ExecContext(ctx,
 		`DELETE FROM auth_challenges WHERE user_id = ? AND session_token_hash = ? AND purpose = 'enroll_2fa'`,
 		userID, hashToken(currentSessionRaw),
 	)
@@ -612,7 +612,7 @@ func (s *Store) ConfirmTOTPEnrollment(ctx context.Context, userID int64, current
 		return "", nil, err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return "", nil, fmt.Errorf("begin confirm enroll tx: %w", err)
 	}
@@ -697,7 +697,7 @@ func (s *Store) ConfirmTOTPEnrollment(ctx context.Context, userID int64, current
 // Paused 2FA preserves totp_secret and recovery codes so it can be toggled back on without re-enrolling.
 // Single-factor verification: requires only a TOTP code (or recovery code when pausing), never password+2FA.
 func (s *Store) SetTOTPEnabled(ctx context.Context, userID int64, enable bool, code string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin toggle totp tx: %w", err)
 	}
@@ -756,7 +756,7 @@ func (s *Store) RemoveTOTP(ctx context.Context, userID int64, currentSessionRaw,
 		return "", err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return "", fmt.Errorf("begin remove totp tx: %w", err)
 	}
@@ -814,7 +814,7 @@ func (s *Store) RegenerateRecoveryCodes(ctx context.Context, userID int64, curre
 		return "", nil, err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return "", nil, fmt.Errorf("begin regenerate recovery codes tx: %w", err)
 	}
@@ -849,7 +849,7 @@ func (s *Store) RegenerateRecoveryCodes(ctx context.Context, userID int64, curre
 
 // VerifyUserTOTPOnly atomically checks a single TOTP (or optional recovery) code for gated actions.
 func (s *Store) VerifyUserTOTPOnly(ctx context.Context, userID int64, code string, allowRecovery bool) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin verify totp tx: %w", err)
 	}
@@ -884,7 +884,7 @@ func (s *Store) UpdateAuthPolicies(ctx context.Context, userID int64, p AuthPoli
 	if !ValidIdleLockMinutes(p.IdleLockMinutes) {
 		return errors.New("invalid idle lock timeout")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin update auth policies tx: %w", err)
 	}
@@ -948,7 +948,7 @@ func (s *Store) SetUserPIN(ctx context.Context, userID int64, pin, credential st
 		return err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin set pin tx: %w", err)
 	}
@@ -990,7 +990,7 @@ func (s *Store) RemoveUserPIN(ctx context.Context, userID int64, credential stri
 		return ErrInvalidCredentials
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin remove pin tx: %w", err)
 	}
@@ -1023,7 +1023,7 @@ func (s *Store) UpdatePassword(ctx context.Context, userID int64, newPassword st
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
@@ -1047,7 +1047,7 @@ func (s *Store) UpdatePassword(ctx context.Context, userID int64, newPassword st
 // ChangePassword verifies currentPassword before atomically replacing it and revoking all active sessions.
 func (s *Store) ChangePassword(ctx context.Context, userID int64, currentPassword, newPassword string) error {
 	var storedHash string
-	err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&storedHash)
+	err := s.read.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&storedHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -1061,7 +1061,7 @@ func (s *Store) ChangePassword(ctx context.Context, userID int64, currentPasswor
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin change password tx: %w", err)
 	}
@@ -1108,7 +1108,7 @@ func (s *Store) ChangePasswordAndRotate(ctx context.Context, userID int64, curre
 		return "", err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return "", fmt.Errorf("begin change password rotate tx: %w", err)
 	}
@@ -1146,7 +1146,7 @@ func (s *Store) TouchSessionActivity(ctx context.Context, tokenHash string, now 
 		return
 	}
 	cutoff := now.Add(-activityTouchWindow)
-	_, _ = s.db.ExecContext(ctx,
+	_, _ = s.write.ExecContext(ctx,
 		`UPDATE sessions
 		 SET last_activity_at = ?
 		 WHERE token_hash = ? AND locked_at IS NULL AND expires_at > ?
@@ -1161,7 +1161,7 @@ func (s *Store) LockSession(ctx context.Context, currentSessionRaw string) (bool
 		return false, nil
 	}
 	now := time.Now().UTC()
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`UPDATE sessions SET locked_at = ? WHERE token_hash = ? AND expires_at > ?`,
 		now, hashToken(currentSessionRaw), now,
 	)
@@ -1216,7 +1216,7 @@ func (s *Store) UnlockSession(ctx context.Context, currentSessionRaw, method, cr
 		return 0, ErrInvalidCredentials
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("begin unlock tx: %w", err)
 	}
@@ -1298,7 +1298,7 @@ func (s *Store) ListUserSessions(ctx context.Context, userID int64, currentSessi
 	if currentSessionRaw != "" {
 		curHash = hashToken(currentSessionRaw)
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT `+selectSessionCols+`
 		 FROM sessions s
 		 JOIN users u ON u.id = s.user_id
@@ -1325,7 +1325,7 @@ func (s *Store) ListUserSessions(ctx context.Context, userID int64, currentSessi
 
 // RevokeUserSession deletes a single session owned by userID.
 func (s *Store) RevokeUserSession(ctx context.Context, userID int64, targetTokenHash string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ? AND user_id = ?`, targetTokenHash, userID)
+	res, err := s.write.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ? AND user_id = ?`, targetTokenHash, userID)
 	if err != nil {
 		return false, fmt.Errorf("revoke session: %w", err)
 	}
@@ -1335,7 +1335,7 @@ func (s *Store) RevokeUserSession(ctx context.Context, userID int64, targetToken
 
 // RevokeOtherSessions deletes every session belonging to userID except currentSessionRaw.
 func (s *Store) RevokeOtherSessions(ctx context.Context, userID int64, currentSessionRaw string) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`,
 		userID, hashToken(currentSessionRaw),
 	)
@@ -1349,7 +1349,7 @@ func (s *Store) RevokeOtherSessions(ctx context.Context, userID int64, currentSe
 // CountUnusedRecoveryCodes returns how many unused single-use recovery codes remain for userID.
 func (s *Store) CountUnusedRecoveryCodes(ctx context.Context, userID int64) (int, error) {
 	var n int
-	if err := s.db.QueryRowContext(ctx,
+	if err := s.read.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM user_recovery_codes WHERE user_id = ? AND used_at IS NULL`,
 		userID,
 	).Scan(&n); err != nil {
@@ -1365,7 +1365,7 @@ func (s *Store) ResetUser2FA(ctx context.Context, username string) error {
 	if username == "" {
 		return errors.New("username is required")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin reset 2fa tx: %w", err)
 	}
@@ -1430,9 +1430,9 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, ttl time.Durati
 	now := time.Now().UTC()
 	expires := now.Add(ttl)
 
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now)
+	_, _ = s.write.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now)
 
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.write.ExecContext(ctx,
 		`INSERT INTO sessions (token_hash, user_id, expires_at, last_activity_at, user_agent, remote_addr)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		hashToken(raw), userID, expires, now, userAgent, remoteAddr,
@@ -1455,7 +1455,7 @@ func (s *Store) GetSessionByHash(ctx context.Context, tokenHash string) (Session
 	if tokenHash == "" {
 		return Session{}, ErrNotFound
 	}
-	sess, err := scanSession(s.db.QueryRowContext(ctx,
+	sess, err := scanSession(s.read.QueryRowContext(ctx,
 		`SELECT `+selectSessionCols+`
 		 FROM sessions s
 		 JOIN users u ON u.id = s.user_id
@@ -1477,7 +1477,7 @@ func (s *Store) IsSessionValid(ctx context.Context, tokenHash string) (bool, err
 		return false, nil
 	}
 	var one int
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?`,
 		tokenHash, time.Now().UTC(),
 	).Scan(&one)
@@ -1495,7 +1495,7 @@ func (s *Store) DeleteSession(ctx context.Context, rawToken string) error {
 	if rawToken == "" {
 		return nil
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(rawToken)); err != nil {
+	if _, err := s.write.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(rawToken)); err != nil {
 		return fmt.Errorf("delete session: %w", err)
 	}
 	return nil
@@ -1590,7 +1590,7 @@ func (s *Store) RecordAudit(ctx context.Context, actor, action, targetType, targ
 	if len(actor) > 64 {
 		actor = actor[:64]
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO audit_log (actor, action, target_type, target_name, detail, status) VALUES (?, ?, ?, ?, ?, ?)`,
 		actor, action, targetType, targetName, detail, status,
 	)
@@ -1606,7 +1606,7 @@ func (s *Store) UpdateAudit(ctx context.Context, id int64, status, detail string
 	if id <= 0 {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.write.ExecContext(ctx,
 		`UPDATE audit_log SET status = ?, detail = ? WHERE id = ?`,
 		status, detail, id,
 	)
@@ -1621,7 +1621,7 @@ func (s *Store) ListAudit(ctx context.Context, limit int) ([]AuditEntry, error) 
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, actor, action, target_type, target_name, detail, status, created_at
 		 FROM audit_log ORDER BY id DESC LIMIT ?`,
 		limit,

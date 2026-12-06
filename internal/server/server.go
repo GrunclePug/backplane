@@ -129,7 +129,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /d/{slug}", s.handlePublicDashboard)
 	s.mux.HandleFunc("GET /d/{slug}/fragment", s.handlePublicDashboardFragment)
 	s.mux.HandleFunc("GET /d/{slug}/events", s.handlePublicDashboardEvents)
-	s.mux.HandleFunc("GET /d/{slug}/telemetry.json", s.handlePublicDashboardTelemetryJSON)
 
 	auth("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/racks", http.StatusSeeOther)
@@ -179,7 +178,6 @@ func (s *Server) routes() {
 	auth("POST /racks", s.handleCreateRack)
 	auth("GET /racks/{id}", s.handleRackDetail)
 	auth("GET /racks/{id}/fragment", s.handleRackFragment)
-	auth("GET /racks/{id}/telemetry.json", s.handleRackTelemetryJSON)
 	auth("GET /racks/{id}/overview/inspector", s.handleRackOverviewInspector)
 	auth("GET /racks/{id}/settings/inspector", s.handleRackSettingsInspector)
 	auth("GET /racks/{id}/slot/{u}", s.handleSlotPicker)
@@ -348,7 +346,6 @@ func isPassiveBackgroundRequest(r *http.Request) bool {
 	}
 	p := r.URL.Path
 	return p == "/events" ||
-		strings.HasSuffix(p, "/telemetry.json") ||
 		strings.HasSuffix(p, "/fragment") ||
 		strings.HasSuffix(p, "-fragment")
 }

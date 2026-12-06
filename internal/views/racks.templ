@@ -267,9 +267,6 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 			data-rack-id={ strconv.FormatInt(data.Rack.ID, 10) }
 			data-rack-mode={ data.Rack.Mode }
 			data-view-face={ data.Face }
-			if !data.Rack.IsBlueprint() {
-				data-telemetry-url={ fmt.Sprintf("/racks/%d/telemetry.json", data.Rack.ID) }
-			}
 			data-highlight-port={ strconv.FormatInt(data.HighlightPortID, 10) }
 			class="flex-1 min-h-0 flex flex-col"
 		>
@@ -335,7 +332,8 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 							href={ templ.SafeURL(fmt.Sprintf("/racks/%d?face=front", data.Rack.ID)) }
 							hx-get={ fmt.Sprintf("/racks/%d/fragment?face=front", data.Rack.ID) }
 							hx-target="#rack-elevations-live"
-							hx-swap="innerHTML"
+							hx-swap="innerMorph"
+							hx-sync="#rack-elevations-live:replace"
 							hx-push-url={ fmt.Sprintf("/racks/%d?face=front", data.Rack.ID) }
 							data-face-switch="front"
 							class={ faceToggleClass(data.Face == "front") }
@@ -344,7 +342,8 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 							href={ templ.SafeURL(fmt.Sprintf("/racks/%d?face=rear", data.Rack.ID)) }
 							hx-get={ fmt.Sprintf("/racks/%d/fragment?face=rear", data.Rack.ID) }
 							hx-target="#rack-elevations-live"
-							hx-swap="innerHTML"
+							hx-swap="innerMorph"
+							hx-sync="#rack-elevations-live:replace"
 							hx-push-url={ fmt.Sprintf("/racks/%d?face=rear", data.Rack.ID) }
 							data-face-switch="rear"
 							class={ faceToggleClass(data.Face == "rear") }
@@ -353,7 +352,8 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 							href={ templ.SafeURL(fmt.Sprintf("/racks/%d?face=split", data.Rack.ID)) }
 							hx-get={ fmt.Sprintf("/racks/%d/fragment?face=split", data.Rack.ID) }
 							hx-target="#rack-elevations-live"
-							hx-swap="innerHTML"
+							hx-swap="innerMorph"
+							hx-sync="#rack-elevations-live:replace"
 							hx-push-url={ fmt.Sprintf("/racks/%d?face=split", data.Rack.ID) }
 							data-face-switch="split"
 							class={ faceToggleClass(data.Face == "split") }
@@ -507,12 +507,15 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 					</div>
 				</aside>
 				<!-- Center Stage: Physical Rack Elevation on Architectural Dot Grid -->
-				<!-- Note: Live polls patch DOM in-place via /racks/{id}/telemetry.json so zoom, drag, patch & tooltips never reset. -->
+				<!-- Live SSE signals re-GET the elevation fragment and morph it in place, so zoom, drag, patch mode, and tooltips never reset. -->
 				<section class="studio-stage bench-grid flex flex-col min-h-0 overflow-hidden">
 					<div class="flex-1 min-h-0 overflow-auto p-3.5 xl:p-6 pb-14">
 						<div
 							id="rack-elevations-live"
-							data-fragment-url={ fmt.Sprintf("/racks/%d/fragment?face=%s", data.Rack.ID, data.Face) }
+							hx-get={ fmt.Sprintf("/racks/%d/fragment?face=%s", data.Rack.ID, data.Face) }
+							hx-trigger="bp:rack-refresh"
+							hx-swap="innerMorph"
+							hx-sync="this:queue last"
 						>
 							@RackElevationsLiveFragment(data)
 						</div>
@@ -574,7 +577,7 @@ templ RackCableManifest(data RackViewData) {
 							hx-post={ fmt.Sprintf("/racks/%d/cables/%d/delete", data.Rack.ID, c.ID) }
 							hx-target="#inspector-panel"
 							hx-swap="innerHTML"
-							data-confirm={ fmt.Sprintf("Remove patch cable %s:%s — %s:%s?", c.DeviceAName, c.PortAName, c.DeviceBName, c.PortBName) }
+							hx-confirm={ fmt.Sprintf("Remove patch cable %s:%s — %s:%s?", c.DeviceAName, c.PortAName, c.DeviceBName, c.PortBName) }
 						>
 							<input type="hidden" name="view_face" value={ data.Face }/>
 							<input type="hidden" name="tab" value="cables"/>
@@ -589,14 +592,14 @@ templ RackCableManifest(data RackViewData) {
 
 templ RackStudioFragment(data RackViewData) {
 	@RackElevationsLiveFragment(data)
-	<div id="rack-cable-manifest" hx-swap-oob="innerHTML">
+	<div id="rack-cable-manifest" hx-swap-oob="innerMorph">
 		@RackCableManifest(data)
 	</div>
-	<span id="rack-cables-tab-count" hx-swap-oob="innerHTML">({ strconv.Itoa(len(data.Cables)) })</span>
+	<span id="rack-cables-tab-count" hx-swap-oob="innerMorph">({ strconv.Itoa(len(data.Cables)) })</span>
 }
 
 templ RackElevationsLiveFragment(data RackViewData) {
-	<div data-stage-face={ data.Face }>
+	<div data-stage-face={ data.Face } data-stage-mode={ data.Rack.Mode }>
 		<!-- Quiet Mode-Aware Capacity & Telemetry Readout Strip -->
 		<div class="mb-5 flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-line/80 pb-3 text-xs tabular">
 			<div class="flex items-center gap-2">
@@ -736,6 +739,7 @@ templ RackElevationCanvas(data RackViewData, face string, rows []RackRow) {
 						} else {
 							<button
 								type="button"
+								id={ rackDOMID("slot", face, int64(row.UStart)) }
 								data-drop-u={ strconv.Itoa(row.UStart) }
 								data-drop-face={ face }
 								hx-get={ fmt.Sprintf("/racks/%d/slot/%d?face=%s", data.Rack.ID, row.UStart, face) }
@@ -756,7 +760,7 @@ templ RackElevationCanvas(data RackViewData, face string, rows []RackRow) {
 			<!-- Right 19" Rail -->
 			<div class="rack-rail w-6 shrink-0 border-l"></div>
 			<!-- Dynamic SVG Cable Overlay -->
-			<svg data-cable-svg class="cable-overlay absolute inset-0 w-full h-full pointer-events-none z-10"></svg>
+			<svg data-cable-svg hx-morph-skip class="cable-overlay absolute inset-0 w-full h-full pointer-events-none z-10"></svg>
 		</div>
 	</div>
 }
@@ -782,6 +786,9 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 			draggable={ strconv.FormatBool(!data.ReadOnly) }
 			data-device-id={ strconv.FormatInt(dev.ID, 10) }
 			data-drag-device-id={ strconv.FormatInt(dev.ID, 10) }
+			if !data.ReadOnly {
+				id={ rackDOMID("dev", face, dev.ID) }
+			}
 			data-device-name={ dev.Name }
 			data-device-face={ dev.Face }
 			data-rear-mirror={ strconv.FormatBool(rearMirror) }
@@ -826,6 +833,9 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 			draggable={ strconv.FormatBool(!data.ReadOnly) }
 			data-device-id={ strconv.FormatInt(dev.ID, 10) }
 			data-drag-device-id={ strconv.FormatInt(dev.ID, 10) }
+			if !data.ReadOnly {
+				id={ rackDOMID("dev", face, dev.ID) }
+			}
 			data-device-name={ dev.Name }
 			data-device-face={ dev.Face }
 			data-rear-mirror={ strconv.FormatBool(rearMirror) }
@@ -931,6 +941,9 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 			draggable={ strconv.FormatBool(!data.ReadOnly) }
 			data-device-id={ strconv.FormatInt(dev.ID, 10) }
 			data-drag-device-id={ strconv.FormatInt(dev.ID, 10) }
+			if !data.ReadOnly {
+				id={ rackDOMID("dev", face, dev.ID) }
+			}
 			data-device-name={ dev.Name }
 			data-device-face={ dev.Face }
 			data-rear-mirror={ strconv.FormatBool(rearMirror) }
@@ -1002,6 +1015,9 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 			draggable={ strconv.FormatBool(!data.ReadOnly) }
 			data-device-id={ strconv.FormatInt(dev.ID, 10) }
 			data-drag-device-id={ strconv.FormatInt(dev.ID, 10) }
+			if !data.ReadOnly {
+				id={ rackDOMID("dev", face, dev.ID) }
+			}
 			data-device-name={ dev.Name }
 			data-device-face={ dev.Face }
 			data-rear-mirror={ strconv.FormatBool(rearMirror) }
@@ -1250,6 +1266,9 @@ templ UniFiDeviceUnit(data RackViewData, dev store.Device, fp *UniFiFaceplate, f
 		draggable={ strconv.FormatBool(!data.ReadOnly) }
 		data-device-id={ strconv.FormatInt(dev.ID, 10) }
 		data-drag-device-id={ strconv.FormatInt(dev.ID, 10) }
+		if !data.ReadOnly {
+			id={ rackDOMID("dev", face, dev.ID) }
+		}
 		data-device-name={ dev.Name }
 		data-device-face={ dev.Face }
 		data-rear-mirror={ strconv.FormatBool(rearMirror) }
@@ -1496,6 +1515,9 @@ templ HostedChildCard(data RackViewData, parent store.Device, child store.Device
 	<div
 		data-child-device-id={ strconv.FormatInt(child.ID, 10) }
 		data-device-id={ strconv.FormatInt(child.ID, 10) }
+		if !data.ReadOnly {
+			id={ rackDOMID("child", face, child.ID) }
+		}
 		data-device-name={ child.Name }
 		if !data.ReadOnly {
 			hx-get={ fmt.Sprintf("/racks/%d/devices/%d/inspector?face=%s", data.Rack.ID, child.ID, data.Face) }
@@ -1583,6 +1605,7 @@ templ RackPortButtonStyled(data RackViewData, dev store.Device, p store.DevicePo
 	} else {
 		<button
 			type="button"
+			id={ rackDOMID("port", face, p.ID) }
 			data-port-id={ strconv.FormatInt(p.ID, 10) }
 			data-port-side={ face }
 			data-port-label={ formatPortButtonLabel(dev.Name, p, face) }
@@ -1848,7 +1871,7 @@ templ RackSettingsFragment(data RackSettingsData) {
 						hx-post={ fmt.Sprintf("/racks/%d/mode", data.Rack.ID) }
 						hx-target="#inspector-panel"
 						hx-swap="innerHTML"
-						data-confirm={ fmt.Sprintf("Switch %s to Blueprint mode? Live telemetry, port LEDs, and remote actions will pause until switched back to Live.", data.Rack.Name) }
+						hx-confirm={ fmt.Sprintf("Switch %s to Blueprint mode? Live telemetry, port LEDs, and remote actions will pause until switched back to Live.", data.Rack.Name) }
 					>
 						<input type="hidden" name="face" value={ data.Face }/>
 						<input type="hidden" name="mode" value="blueprint"/>
@@ -2246,7 +2269,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 									hx-post={ fmt.Sprintf("/actions/devices/%d/restart", data.Device.ID) }
 									hx-target="#inspector-panel"
 									hx-swap="innerHTML"
-									data-confirm={ fmt.Sprintf("Restart %s? Traffic on this device will drop while it reboots.", data.Device.Name) }
+									hx-confirm={ fmt.Sprintf("Restart %s? Traffic on this device will drop while it reboots.", data.Device.Name) }
 								>
 									<button type="submit" class="rounded-md border border-warn/50 bg-warn/10 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-warn/20 cursor-pointer">Restart</button>
 								</form>
@@ -2256,7 +2279,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 									hx-post={ fmt.Sprintf("/actions/devices/%d/wol", data.Device.ID) }
 									hx-target="#inspector-panel"
 									hx-swap="innerHTML"
-									data-confirm={ fmt.Sprintf("Send a Wake-on-LAN packet to %s (%s)?", data.Device.Name, data.Device.MAC) }
+									hx-confirm={ fmt.Sprintf("Send a Wake-on-LAN packet to %s (%s)?", data.Device.Name, data.Device.MAC) }
 								>
 									<button type="submit" class="rounded-md border border-line-strong bg-raised px-2.5 py-1 text-xs font-medium text-ink hover:border-accent cursor-pointer">Wake on LAN</button>
 								</form>
@@ -2297,7 +2320,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 								hx-post={ fmt.Sprintf("/actions/devices/%d/wol", data.Device.ID) }
 								hx-target="#inspector-panel"
 								hx-swap="innerHTML"
-								data-confirm={ fmt.Sprintf("Send a Wake-on-LAN packet to %s (%s)?", data.Device.Name, data.Device.MAC) }
+								hx-confirm={ fmt.Sprintf("Send a Wake-on-LAN packet to %s (%s)?", data.Device.Name, data.Device.MAC) }
 							>
 								<button type="submit" class="rounded-md border border-line-strong bg-raised px-2.5 py-1 text-xs font-medium text-ink hover:border-accent cursor-pointer">Wake on LAN</button>
 							</form>
@@ -2376,23 +2399,23 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 									</div>
 									<div class="flex items-center gap-1 shrink-0">
 										if g.Status != "running" {
-											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" data-confirm={ fmt.Sprintf("Start %s %d (%s)?", g.GuestType, g.VMID, g.Name) }>
+											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" hx-confirm={ fmt.Sprintf("Start %s %d (%s)?", g.GuestType, g.VMID, g.Name) }>
 												<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
 												<input type="hidden" name="op" value="vm_start"/>
 												<button type="submit" class="rounded border border-good/40 bg-good/10 px-2 py-0.5 text-[11px] text-good hover:bg-good/20 cursor-pointer">Start</button>
 											</form>
 										} else {
-											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" data-confirm={ fmt.Sprintf("Reboot %s %d (%s)?", g.GuestType, g.VMID, g.Name) }>
+											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" hx-confirm={ fmt.Sprintf("Reboot %s %d (%s)?", g.GuestType, g.VMID, g.Name) }>
 												<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
 												<input type="hidden" name="op" value="vm_reboot"/>
 												<button type="submit" class="rounded border border-line-strong bg-raised px-1.5 py-0.5 text-[11px] text-ink hover:border-warn cursor-pointer">Reboot</button>
 											</form>
-											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" data-confirm={ fmt.Sprintf("Gracefully shut down %s %d (%s)?", g.GuestType, g.VMID, g.Name) }>
+											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" hx-confirm={ fmt.Sprintf("Gracefully shut down %s %d (%s)?", g.GuestType, g.VMID, g.Name) }>
 												<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
 												<input type="hidden" name="op" value="vm_shutdown"/>
 												<button type="submit" class="rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-[11px] text-amber-200 hover:bg-warn/20 cursor-pointer">Stop</button>
 											</form>
-											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" data-confirm={ fmt.Sprintf("FORCE STOP (immediate power off) %s %d (%s)? Unsaved data in memory will be lost.", g.GuestType, g.VMID, g.Name) }>
+											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" hx-confirm={ fmt.Sprintf("FORCE STOP (immediate power off) %s %d (%s)? Unsaved data in memory will be lost.", g.GuestType, g.VMID, g.Name) }>
 												<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
 												<input type="hidden" name="op" value="vm_stop"/>
 												<button type="submit" class="rounded border border-bad/40 bg-bad/10 px-1.5 py-0.5 text-[11px] text-bad hover:bg-bad/20 cursor-pointer" title="Hard power off">Force</button>
@@ -2492,7 +2515,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 										hx-post={ fmt.Sprintf("/racks/%d/devices/%d/delete", data.Rack.ID, ch.ID) }
 										hx-target="#inspector-panel"
 										hx-swap="innerHTML"
-										data-confirm={ fmt.Sprintf("Remove %s from %s?", ch.Name, data.Device.Name) }
+										hx-confirm={ fmt.Sprintf("Remove %s from %s?", ch.Name, data.Device.Name) }
 									>
 										<input type="hidden" name="view_face" value={ curFace }/>
 										<input type="hidden" name="return_parent" value="1"/>
@@ -2684,7 +2707,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 										hx-post={ fmt.Sprintf("/racks/%d/devices/%d/ports/group/delete", data.Rack.ID, data.Device.ID) }
 										hx-target="#inspector-panel"
 										hx-swap="innerHTML"
-										data-confirm={ fmt.Sprintf("Remove %s (%d port%s) from %s?", g.Label(), len(g.Ports), pluralS(len(g.Ports)), data.Device.Name) }
+										hx-confirm={ fmt.Sprintf("Remove %s (%d port%s) from %s?", g.Label(), len(g.Ports), pluralS(len(g.Ports)), data.Device.Name) }
 									>
 										<input type="hidden" name="port_ids" value={ g.IDsCSV() }/>
 										<input type="hidden" name="view_face" value={ curFace }/>
@@ -2776,7 +2799,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 															hx-post={ fmt.Sprintf("/racks/%d/devices/%d/ports/%d/delete", data.Rack.ID, data.Device.ID, p.ID) }
 															hx-target="#inspector-panel"
 															hx-swap="innerHTML"
-															data-confirm={ fmt.Sprintf("Remove port %s from %s?", p.Name, data.Device.Name) }
+															hx-confirm={ fmt.Sprintf("Remove port %s from %s?", p.Name, data.Device.Name) }
 														>
 															<input type="hidden" name="view_face" value={ curFace }/>
 															<button type="submit" class="rounded border border-line bg-panel px-1.5 py-0.5 text-[11px] text-faint hover:text-bad cursor-pointer" title="Remove port">×</button>
@@ -3035,7 +3058,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 										hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/power-cycle", data.Device.ID, o.Index) }
 										hx-target="#inspector-panel"
 										hx-swap="innerHTML"
-										data-confirm={ fmt.Sprintf("Power-cycle outlet #%d (%s) on %s? Connected equipment will lose power briefly.", o.Index, o.Name, data.Device.Name) }
+										hx-confirm={ fmt.Sprintf("Power-cycle outlet #%d (%s) on %s? Connected equipment will lose power briefly.", o.Index, o.Name, data.Device.Name) }
 									>
 										<button type="submit" class="rounded border border-warn/40 bg-warn/10 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-warn/20 cursor-pointer">Cycle</button>
 									</form>
@@ -3046,7 +3069,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 											hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/toggle", data.Device.ID, o.Index) }
 											hx-target="#inspector-panel"
 											hx-swap="innerHTML"
-											data-confirm={ fmt.Sprintf("Turn OFF outlet #%d (%s) on %s?", o.Index, o.Name, data.Device.Name) }
+											hx-confirm={ fmt.Sprintf("Turn OFF outlet #%d (%s) on %s?", o.Index, o.Name, data.Device.Name) }
 										>
 											<input type="hidden" name="state" value="off"/>
 											<button type="submit" class="rounded border border-bad/40 bg-bad/10 px-2 py-0.5 text-[11px] text-bad hover:bg-bad/20 cursor-pointer">Off</button>
@@ -3056,7 +3079,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 											hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/toggle", data.Device.ID, o.Index) }
 											hx-target="#inspector-panel"
 											hx-swap="innerHTML"
-											data-confirm={ fmt.Sprintf("Turn ON outlet #%d (%s) on %s?", o.Index, o.Name, data.Device.Name) }
+											hx-confirm={ fmt.Sprintf("Turn ON outlet #%d (%s) on %s?", o.Index, o.Name, data.Device.Name) }
 										>
 											<input type="hidden" name="state" value="on"/>
 											<button type="submit" class="rounded border border-good/40 bg-good/10 px-2 py-0.5 text-[11px] text-good hover:bg-good/20 cursor-pointer">On</button>
@@ -3159,7 +3182,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 					hx-post={ fmt.Sprintf("/racks/%d/devices/%d/delete", data.Rack.ID, data.Device.ID) }
 					hx-target="#inspector-panel"
 					hx-swap="innerHTML"
-					data-confirm={ removeDeviceConfirm(data.Device, len(data.Children)) }
+					hx-confirm={ removeDeviceConfirm(data.Device, len(data.Children)) }
 				>
 					<input type="hidden" name="view_face" value={ curFace }/>
 					<button type="submit" class="w-full rounded-md border border-bad/40 bg-bad/10 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-bad/20 cursor-pointer">Remove from rack</button>
@@ -3400,7 +3423,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 									hx-post={ fmt.Sprintf("/actions/devices/%d/ports/%d/power-cycle", data.Device.ID, data.Port.PortIdx) }
 									hx-target="#inspector-panel"
 									hx-swap="innerHTML"
-									data-confirm={ fmt.Sprintf("Power-cycle PoE on %s %s? Any powered AP, camera, or switch on this port will reboot.", data.Device.Name, data.Port.Name) }
+									hx-confirm={ fmt.Sprintf("Power-cycle PoE on %s %s? Any powered AP, camera, or switch on this port will reboot.", data.Device.Name, data.Port.Name) }
 								>
 									<button type="submit" class="w-full rounded-md border border-warn/50 bg-warn/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-warn/25 cursor-pointer">
 										Power cycle PoE port
@@ -3415,7 +3438,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 												hx-post={ fmt.Sprintf("/actions/devices/%d/ports/%d/poe", data.Device.ID, data.Port.PortIdx) }
 												hx-target="#inspector-panel"
 												hx-swap="innerHTML"
-												data-confirm={ fmt.Sprintf("Turn PoE OFF on %s %s?", data.Device.Name, data.Port.Name) }
+												hx-confirm={ fmt.Sprintf("Turn PoE OFF on %s %s?", data.Device.Name, data.Port.Name) }
 											>
 												<input type="hidden" name="state" value="off"/>
 												<button type="submit" class="w-full rounded-md border border-bad/40 bg-bad/10 px-2.5 py-1.5 text-xs font-medium text-bad hover:bg-bad/20 cursor-pointer">PoE off</button>
@@ -3425,7 +3448,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 												hx-post={ fmt.Sprintf("/actions/devices/%d/ports/%d/poe", data.Device.ID, data.Port.PortIdx) }
 												hx-target="#inspector-panel"
 												hx-swap="innerHTML"
-												data-confirm={ fmt.Sprintf("Enable PoE (auto) on %s %s?", data.Device.Name, data.Port.Name) }
+												hx-confirm={ fmt.Sprintf("Enable PoE (auto) on %s %s?", data.Device.Name, data.Port.Name) }
 											>
 												<input type="hidden" name="state" value="on"/>
 												<button type="submit" class="w-full rounded-md border border-good/40 bg-good/10 px-2.5 py-1.5 text-xs font-medium text-good hover:bg-good/20 cursor-pointer">PoE on</button>
@@ -3438,7 +3461,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 												hx-post={ fmt.Sprintf("/actions/devices/%d/ports/%d/admin", data.Device.ID, data.Port.PortIdx) }
 												hx-target="#inspector-panel"
 												hx-swap="innerHTML"
-												data-confirm={ fmt.Sprintf("Re-enable %s %s?", data.Device.Name, data.Port.Name) }
+												hx-confirm={ fmt.Sprintf("Re-enable %s %s?", data.Device.Name, data.Port.Name) }
 											>
 												<input type="hidden" name="state" value="enable"/>
 												<button type="submit" class="w-full rounded-md border border-good/40 bg-good/10 px-2.5 py-1.5 text-xs font-medium text-good hover:bg-good/20 cursor-pointer">Enable port</button>
@@ -3448,7 +3471,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 												hx-post={ fmt.Sprintf("/actions/devices/%d/ports/%d/admin", data.Device.ID, data.Port.PortIdx) }
 												hx-target="#inspector-panel"
 												hx-swap="innerHTML"
-												data-confirm={ fmt.Sprintf("Administratively DISABLE %s %s? Link traffic will stop immediately.", data.Device.Name, data.Port.Name) }
+												hx-confirm={ fmt.Sprintf("Administratively DISABLE %s %s? Link traffic will stop immediately.", data.Device.Name, data.Port.Name) }
 											>
 												<input type="hidden" name="state" value="disable"/>
 												<button type="submit" class="w-full rounded-md border border-bad/40 bg-bad/10 px-2.5 py-1.5 text-xs font-medium text-bad hover:bg-bad/20 cursor-pointer">Disable port</button>
@@ -3516,7 +3539,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 					hx-post={ fmt.Sprintf("/racks/%d/devices/%d/ports/%d/delete", data.Rack.ID, data.Device.ID, data.Port.ID) }
 					hx-target="#inspector-panel"
 					hx-swap="innerHTML"
-					data-confirm={ fmt.Sprintf("Remove port %s from %s?", data.Port.Name, data.Device.Name) }
+					hx-confirm={ fmt.Sprintf("Remove port %s from %s?", data.Port.Name, data.Device.Name) }
 				>
 					<input type="hidden" name="view_face" value={ pViewFace }/>
 					<input type="hidden" name="from" value="port"/>
@@ -3551,7 +3574,7 @@ templ PortCableCard(rackID, devID, portID int64, c store.Cable, viewFace string)
 				hx-post={ fmt.Sprintf("/racks/%d/cables/%d/delete", rackID, c.ID) }
 				hx-target="#inspector-panel"
 				hx-swap="innerHTML"
-				data-confirm={ fmt.Sprintf("Remove patch cable %s:%s — %s:%s?", c.DeviceAName, c.PortAName, c.DeviceBName, c.PortBName) }
+				hx-confirm={ fmt.Sprintf("Remove patch cable %s:%s — %s:%s?", c.DeviceAName, c.PortAName, c.DeviceBName, c.PortBName) }
 			>
 				<input type="hidden" name="view_face" value={ viewFace }/>
 				<input type="hidden" name="return_device_id" value={ strconv.FormatInt(devID, 10) }/>
@@ -3738,7 +3761,7 @@ templ CableInspectorFragment(data CableInspectorData) {
 				hx-post={ fmt.Sprintf("/racks/%d/cables/%d/delete", data.Rack.ID, data.Cable.ID) }
 				hx-target="#inspector-panel"
 				hx-swap="innerHTML"
-				data-confirm={ fmt.Sprintf("Remove patch cable %s:%s — %s:%s?", data.Cable.DeviceAName, data.Cable.PortAName, data.Cable.DeviceBName, data.Cable.PortBName) }
+				hx-confirm={ fmt.Sprintf("Remove patch cable %s:%s — %s:%s?", data.Cable.DeviceAName, data.Cable.PortAName, data.Cable.DeviceBName, data.Cable.PortBName) }
 			>
 				<input type="hidden" name="view_face" value={ data.ViewFace }/>
 				<button type="submit" class="w-full rounded-md border border-bad/50 bg-bad/15 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-bad/25 cursor-pointer">

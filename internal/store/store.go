@@ -5,8 +5,10 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,70 +21,88 @@ import (
 //go:embed migrations/*.sql
 var migrationFS embed.FS
 
-// Store wraps the SQLite database connection pool.
+// Store holds two SQLite connection pools on the same database file:
+// write (one connection) for mutations, write transactions and checkpoints,
+// and read (read-only, several connections) for standalone reads, read-only
+// snapshot transactions and VACUUM INTO backups. WAL lets readers run while
+// the single writer commits.
 type Store struct {
-	db *sql.DB
+	write *sql.DB
+	read  *sql.DB
 }
 
-// Open opens (or creates) the SQLite database at path and applies pending migrations.
+// Open opens (or creates) the SQLite database file at path and applies
+// pending migrations. The write pool is opened, pinged and migrated before
+// the read pool is opened.
 func Open(ctx context.Context, path string) (*Store, error) {
-	isFile := path != ":memory:" && !strings.HasPrefix(path, "file:")
-	if isFile {
-		dir := filepath.Dir(path)
-		if dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return nil, fmt.Errorf("create db dir %s: %w", dir, err)
-			}
+	if strings.TrimSpace(path) == "" || path == ":memory:" || strings.HasPrefix(path, "file:") {
+		return nil, fmt.Errorf("sqlite path %q must be a plain file path", path)
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("create db dir %s: %w", dir, err)
 		}
 	}
 
-	dsn := buildDSN(path)
-	db, err := sql.Open("sqlite", dsn)
+	write, err := sql.Open("sqlite", writeDSN(path))
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
+		return nil, fmt.Errorf("open sqlite write pool: %w", err)
 	}
-	// Small connection pool: WAL allows concurrent readers while _txlock=immediate serializes writers.
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(2)
+	write.SetMaxOpenConns(1)
+	write.SetMaxIdleConns(1)
+	if err := write.PingContext(ctx); err != nil {
+		_ = write.Close()
+		return nil, fmt.Errorf("ping sqlite write pool: %w", err)
+	}
+	_ = os.Chmod(path, 0o600)
 
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("ping sqlite: %w", err)
-	}
-	if isFile {
-		_ = os.Chmod(path, 0o600)
-	}
-
-	s := &Store{db: db}
+	s := &Store{write: write}
 	if err := s.migrate(ctx); err != nil {
-		_ = db.Close()
+		_ = write.Close()
 		return nil, fmt.Errorf("migrate db: %w", err)
 	}
+
+	read, err := sql.Open("sqlite", readDSN(path))
+	if err != nil {
+		_ = write.Close()
+		return nil, fmt.Errorf("open sqlite read pool: %w", err)
+	}
+	read.SetMaxOpenConns(4)
+	read.SetMaxIdleConns(4)
+	if err := read.PingContext(ctx); err != nil {
+		_ = read.Close()
+		_ = write.Close()
+		return nil, fmt.Errorf("ping sqlite read pool: %w", err)
+	}
+	s.read = read
 	return s, nil
 }
 
-// Close closes the underlying database connection.
+// Close closes the read pool, then the write pool.
 func (s *Store) Close() error {
-	return s.db.Close()
+	return errors.Join(s.read.Close(), s.write.Close())
 }
 
-// Ping checks database health.
+// Ping checks database health on both pools.
 func (s *Store) Ping(ctx context.Context) error {
-	return s.db.PingContext(ctx)
+	if err := s.write.PingContext(ctx); err != nil {
+		return err
+	}
+	return s.read.PingContext(ctx)
 }
 
-func buildDSN(path string) string {
-	pragmas := "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate"
-	if path == ":memory:" {
-		return "file::memory:?cache=shared&" + pragmas
-	}
-	if strings.HasPrefix(path, "file:") {
-		if strings.Contains(path, "?") {
-			return path + "&" + pragmas
-		}
-		return path + "?" + pragmas
-	}
-	return "file:" + path + "?" + pragmas
+// fileURI turns a filesystem path into an SQLite URI path with every
+// character that is special in a URI escaped.
+func fileURI(path string) string {
+	return "file:" + (&url.URL{Path: path}).EscapedPath()
+}
+
+func writeDSN(path string) string {
+	return fileURI(path) + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate"
+}
+
+func readDSN(path string) string {
+	return fileURI(path) + "?mode=ro&_pragma=busy_timeout(5000)"
 }
 
 type migration struct {
@@ -93,7 +113,7 @@ type migration struct {
 
 func (s *Store) migrate(ctx context.Context) error {
 	var current int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+	if err := s.write.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
 		return fmt.Errorf("read user_version: %w", err)
 	}
 
@@ -127,7 +147,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		if m.version <= current {
 			continue
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.write.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin migration %s: %w", m.name, err)
 		}

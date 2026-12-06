@@ -13,7 +13,7 @@ import (
 
 // ListSites returns all configured sites ordered by ID.
 func (s *Store) ListSites(ctx context.Context) ([]Site, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, slug, description, created_at FROM sites ORDER BY id`)
+	rows, err := s.read.QueryContext(ctx, `SELECT id, name, slug, description, created_at FROM sites ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("list sites: %w", err)
 	}
@@ -39,7 +39,7 @@ func (s *Store) CreateSite(ctx context.Context, name, slug, description string) 
 	if slug == "" {
 		slug = Slugify(name)
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO sites (name, slug, description) VALUES (?, ?, ?)`, name, slug, description)
+	res, err := s.write.ExecContext(ctx, `INSERT INTO sites (name, slug, description) VALUES (?, ?, ?)`, name, slug, description)
 	if err != nil {
 		return Site{}, fmt.Errorf("create site: %w", err)
 	}
@@ -49,7 +49,7 @@ func (s *Store) CreateSite(ctx context.Context, name, slug, description string) 
 
 // ListRacks returns all racks with their site name.
 func (s *Store) ListRacks(ctx context.Context) ([]Rack, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT r.id, r.site_id, s.name, r.name, r.location, r.u_height, r.width_mm, r.depth_mm,
 		        r.power_budget_w, r.weight_limit_kg, r.numbering, r.mode, r.notes, r.created_at, r.updated_at
 		 FROM racks r
@@ -80,7 +80,7 @@ func (s *Store) ListRacks(ctx context.Context) ([]Rack, error) {
 // GetRack returns a single rack by ID.
 func (s *Store) GetRack(ctx context.Context, id int64) (Rack, error) {
 	var r Rack
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT r.id, r.site_id, s.name, r.name, r.location, r.u_height, r.width_mm, r.depth_mm,
 		        r.power_budget_w, r.weight_limit_kg, r.numbering, r.mode, r.notes, r.created_at, r.updated_at
 		 FROM racks r
@@ -127,7 +127,7 @@ func (s *Store) CreateRack(ctx context.Context, r Rack) (Rack, error) {
 		r.Numbering = "bottom_up"
 	}
 	r.Mode = NormalizeRackMode(r.Mode)
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO racks (site_id, name, location, u_height, width_mm, depth_mm, power_budget_w, weight_limit_kg, numbering, mode, notes)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.SiteID, r.Name, r.Location, r.UHeight, r.WidthMM, r.DepthMM, r.PowerBudgetW, r.WeightLimitKG, r.Numbering, r.Mode, r.Notes,
@@ -165,7 +165,7 @@ func (s *Store) UpdateRack(ctx context.Context, r Rack) error {
 	}
 	r.Mode = NormalizeRackMode(r.Mode)
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin update rack tx: %w", err)
 	}
@@ -265,7 +265,7 @@ func clearBlueprintRackBindingsTx(ctx context.Context, tx *sql.Tx, rackID int64)
 // SetRackMode switches a rack between 'live' and 'blueprint' mode, refusing activation if dormant bindings clash with another live rack.
 func (s *Store) SetRackMode(ctx context.Context, id int64, mode string) error {
 	norm := NormalizeRackMode(mode)
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin set rack mode tx: %w", err)
 	}
@@ -304,7 +304,7 @@ func (s *Store) SetRackMode(ctx context.Context, id int64, mode string) error {
 // DuplicateRackAsBlueprint atomically clones srcRackID (including devices, hosted children, ports, drives, and cables)
 // into a new blueprint rack with all live integration bindings stripped.
 func (s *Store) DuplicateRackAsBlueprint(ctx context.Context, srcRackID int64, newName string) (Rack, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return Rack{}, fmt.Errorf("begin duplicate blueprint tx: %w", err)
 	}
@@ -553,7 +553,7 @@ func (s *Store) DuplicateRackAsBlueprint(ctx context.Context, srcRackID int64, n
 
 // DeleteRack deletes a rack and its mounted devices/cables via cascade.
 func (s *Store) DeleteRack(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM racks WHERE id = ?`, id)
+	_, err := s.write.ExecContext(ctx, `DELETE FROM racks WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete rack %d: %w", id, err)
 	}
@@ -562,7 +562,7 @@ func (s *Store) DeleteRack(ctx context.Context, id int64) error {
 
 // ListDeviceTemplates returns all hardware templates ordered by category and model.
 func (s *Store) ListDeviceTemplates(ctx context.Context) ([]DeviceTemplate, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, manufacturer, model, category, u_height, depth_mm, weight_kg, wattage_w, face_style, ports_json, is_builtin, created_at
 		 FROM device_templates ORDER BY category, manufacturer, model`,
 	)
@@ -594,7 +594,7 @@ func (s *Store) GetDeviceTemplate(ctx context.Context, id int64) (DeviceTemplate
 	var t DeviceTemplate
 	var portsJSON string
 	var builtin int
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT id, manufacturer, model, category, u_height, depth_mm, weight_kg, wattage_w, face_style, ports_json, is_builtin, created_at
 		 FROM device_templates WHERE id = ?`,
 		id,
@@ -635,7 +635,7 @@ func (s *Store) CreateDeviceTemplate(ctx context.Context, t DeviceTemplate) (Dev
 		return DeviceTemplate{}, fmt.Errorf("marshal template ports: %w", err)
 	}
 	builtin := boolToInt(t.IsBuiltin)
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO device_templates (manufacturer, model, category, u_height, depth_mm, weight_kg, wattage_w, face_style, ports_json, is_builtin)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		strings.TrimSpace(t.Manufacturer), strings.TrimSpace(t.Model), t.Category,
@@ -660,7 +660,7 @@ func (s *Store) UpdateDeviceTemplate(ctx context.Context, t DeviceTemplate) erro
 	if err != nil {
 		return fmt.Errorf("marshal template ports: %w", err)
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`UPDATE device_templates
 		 SET manufacturer = ?, model = ?, category = ?, u_height = ?, depth_mm = ?,
 		     weight_kg = ?, wattage_w = ?, face_style = ?, ports_json = ?
@@ -679,7 +679,7 @@ func (s *Store) UpdateDeviceTemplate(ctx context.Context, t DeviceTemplate) erro
 
 // DeleteDeviceTemplate deletes a custom (non-builtin) device template.
 func (s *Store) DeleteDeviceTemplate(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM device_templates WHERE id = ? AND is_builtin = 0`, id)
+	res, err := s.write.ExecContext(ctx, `DELETE FROM device_templates WHERE id = ? AND is_builtin = 0`, id)
 	if err != nil {
 		return fmt.Errorf("delete template %d: %w", id, err)
 	}
@@ -691,7 +691,7 @@ func (s *Store) DeleteDeviceTemplate(ctx context.Context, id int64) error {
 
 // ListRackDevices returns all devices mounted in rackID (top-level and hosted), sorted top-down.
 func (s *Store) ListRackDevices(ctx context.Context, rackID int64) ([]Device, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, rack_id, parent_device_id, slot_order, template_id, name, manufacturer, model, category, u_position, u_height,
 		        face, depth_mm, weight_kg, wattage_w, face_style, mgmt_ip, mgmt_url, mac, serial,
 		        notes, integration_id, external_id, created_at, updated_at
@@ -716,7 +716,7 @@ func (s *Store) ListRackDevices(ctx context.Context, rackID int64) ([]Device, er
 
 // ListAllDevices returns every mounted device across all racks.
 func (s *Store) ListAllDevices(ctx context.Context) ([]Device, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, rack_id, parent_device_id, slot_order, template_id, name, manufacturer, model, category, u_position, u_height,
 		        face, depth_mm, weight_kg, wattage_w, face_style, mgmt_ip, mgmt_url, mac, serial,
 		        notes, integration_id, external_id, created_at, updated_at
@@ -740,7 +740,7 @@ func (s *Store) ListAllDevices(ctx context.Context) ([]Device, error) {
 
 // GetDevice returns a single device by ID.
 func (s *Store) GetDevice(ctx context.Context, id int64) (Device, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.read.QueryRowContext(ctx,
 		`SELECT id, rack_id, parent_device_id, slot_order, template_id, name, manufacturer, model, category, u_position, u_height,
 		        face, depth_mm, weight_kg, wattage_w, face_style, mgmt_ip, mgmt_url, mac, serial,
 		        notes, integration_id, external_id, created_at, updated_at
@@ -847,7 +847,7 @@ func (s *Store) CreateDevice(ctx context.Context, d Device, ports []TemplatePort
 		d.FaceStyle = "server_dark"
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return Device{}, fmt.Errorf("begin tx: %w", err)
 	}
@@ -989,7 +989,7 @@ func (r rackSlotItem) top() int { return r.UPosition + r.UHeight - 1 }
 // swap with swapTargetID that reflows neighboring devices down or up so multi-U swaps fit snugly
 // without overlaps or gaps. Full-depth devices retain face="full" unless edited explicitly.
 func (s *Store) SwapOrMoveDeviceInRack(ctx context.Context, expectedRackID, deviceID int64, uPos int, swapTargetID int64, face string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
@@ -1366,7 +1366,7 @@ func cascadeAndValidateRackLayout(rackUHeight int, all, ordered []rackSlotItem, 
 // automatically shift down (growing) or up (shrinking) to keep the rack snug.
 func (s *Store) UpdateDevice(ctx context.Context, d Device) error {
 	d.ExternalID = strings.TrimSpace(d.ExternalID)
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
@@ -1522,7 +1522,7 @@ func (s *Store) AttachDeviceToParent(ctx context.Context, rackID, deviceID, pare
 	if deviceID == parentID {
 		return errors.New("cannot attach a device to itself")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
@@ -1608,7 +1608,7 @@ func (s *Store) DetachDeviceFromParent(ctx context.Context, rackID, deviceID int
 		return err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
@@ -1630,7 +1630,7 @@ func (s *Store) DetachDeviceFromParent(ctx context.Context, rackID, deviceID int
 
 // DeleteDevice removes a device from its rack.
 func (s *Store) DeleteDevice(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE id = ?`, id)
+	_, err := s.write.ExecContext(ctx, `DELETE FROM devices WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete device %d: %w", id, err)
 	}
@@ -1639,7 +1639,7 @@ func (s *Store) DeleteDevice(ctx context.Context, id int64) error {
 
 // DeleteDeviceInRack removes deviceID only when it belongs to rackID.
 func (s *Store) DeleteDeviceInRack(ctx context.Context, rackID, deviceID int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND rack_id = ?`, deviceID, rackID)
+	res, err := s.write.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND rack_id = ?`, deviceID, rackID)
 	if err != nil {
 		return fmt.Errorf("delete device %d: %w", deviceID, err)
 	}
@@ -1680,7 +1680,7 @@ func resolveCablePortSide(requested, portFace string) (string, error) {
 
 // ListDevicePorts returns all ports for a device ordered by port_idx.
 func (s *Store) ListDevicePorts(ctx context.Context, deviceID int64) ([]DevicePort, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, device_id, port_idx, name, kind, face, speed_mbps, poe_capable, vlan_tag, notes
 		 FROM device_ports WHERE device_id = ? ORDER BY port_idx`,
 		deviceID,
@@ -1706,7 +1706,7 @@ func (s *Store) ListDevicePorts(ctx context.Context, deviceID int64) ([]DevicePo
 
 // ListRackPorts returns a map of deviceID -> sorted DevicePorts for all devices in rackID.
 func (s *Store) ListRackPorts(ctx context.Context, rackID int64) (map[int64][]DevicePort, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT p.id, p.device_id, p.port_idx, p.name, p.kind, p.face, p.speed_mbps, p.poe_capable, p.vlan_tag, p.notes
 		 FROM device_ports p
 		 JOIN devices d ON d.id = p.device_id
@@ -1762,7 +1762,7 @@ func updatePortFaceTx(ctx context.Context, tx *sql.Tx, portID int64, targetFace 
 
 // UpdateDevicePortSpec updates a port's configured speed (when speedMbps >= 0), optional name, optional kind, and optional face.
 func (s *Store) UpdateDevicePortSpec(ctx context.Context, rackID, deviceID, portID int64, name, kind, face string, speedMbps int) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin port spec tx: %w", err)
 	}
@@ -1807,7 +1807,7 @@ func (s *Store) UpdateDevicePortSpec(ctx context.Context, rackID, deviceID, port
 // UpdateDevicePortFace moves a single port to "front", "rear", or "both" (passthrough).
 func (s *Store) UpdateDevicePortFace(ctx context.Context, rackID, deviceID, portID int64, face string) error {
 	targetFace := normalizePortFace(face)
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin port face tx: %w", err)
 	}
@@ -1833,7 +1833,7 @@ func (s *Store) UpdateDevicePortFace(ctx context.Context, rackID, deviceID, port
 // SetAllDevicePortsFace moves every port on deviceID to "front", "rear", or "both".
 func (s *Store) SetAllDevicePortsFace(ctx context.Context, rackID, deviceID int64, face string) error {
 	targetFace := normalizePortFace(face)
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin bulk port face tx: %w", err)
 	}
@@ -1936,7 +1936,7 @@ func (s *Store) AddDevicePortsBatch(ctx context.Context, rackID, deviceID int64,
 		prefix = defaultPortNamePrefix(normKind)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin add ports batch tx: %w", err)
 	}
@@ -1999,7 +1999,7 @@ func (s *Store) UpdateDevicePortsGroup(ctx context.Context, rackID, deviceID int
 	if len(portIDs) == 0 {
 		return errors.New("no ports specified")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin update port group tx: %w", err)
 	}
@@ -2053,7 +2053,7 @@ func (s *Store) DeleteDevicePortsBatch(ctx context.Context, rackID, deviceID int
 	if len(portIDs) == 0 {
 		return errors.New("no ports specified")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin delete ports tx: %w", err)
 	}
@@ -2096,7 +2096,7 @@ func (s *Store) DeleteDevicePortsBatch(ctx context.Context, rackID, deviceID int
 
 // ListRackCables returns all patch cables within a rack with resolved device and port names.
 func (s *Store) ListRackCables(ctx context.Context, rackID int64) ([]Cable, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT c.id, c.rack_id, c.port_a_id, c.port_a_side, c.port_b_id, c.port_b_side,
 		        da.id, da.name, pa.name, pa.port_idx,
 		        db.id, db.name, pb.name, pb.port_idx,
@@ -2153,7 +2153,7 @@ func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 		c.LengthM = 0.5
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("begin cable tx: %w", err)
 	}
@@ -2218,7 +2218,7 @@ func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 // GetCableInRack returns a single patch cable with resolved device and port names scoped to rackID.
 func (s *Store) GetCableInRack(ctx context.Context, rackID, cableID int64) (Cable, error) {
 	var c Cable
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT c.id, c.rack_id, c.port_a_id, c.port_a_side, c.port_b_id, c.port_b_side,
 		        da.id, da.name, pa.name, pa.port_idx,
 		        db.id, db.name, pb.name, pb.port_idx,
@@ -2268,7 +2268,7 @@ func (s *Store) UpdateCable(ctx context.Context, c Cable) error {
 		c.LengthM = 0.5
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin update cable tx: %w", err)
 	}
@@ -2337,7 +2337,7 @@ func (s *Store) UpdateCable(ctx context.Context, c Cable) error {
 
 // DeleteCable removes a patch cable by ID.
 func (s *Store) DeleteCable(ctx context.Context, id int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM cables WHERE id = ?`, id)
+	_, err := s.write.ExecContext(ctx, `DELETE FROM cables WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete cable %d: %w", id, err)
 	}
@@ -2346,7 +2346,7 @@ func (s *Store) DeleteCable(ctx context.Context, id int64) error {
 
 // DeleteCableInRack removes cableID only if it belongs to rackID.
 func (s *Store) DeleteCableInRack(ctx context.Context, rackID, cableID int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM cables WHERE id = ? AND rack_id = ?`, cableID, rackID)
+	res, err := s.write.ExecContext(ctx, `DELETE FROM cables WHERE id = ? AND rack_id = ?`, cableID, rackID)
 	if err != nil {
 		return fmt.Errorf("delete cable %d: %w", cableID, err)
 	}
@@ -2501,7 +2501,7 @@ func NormalizeDriveType(raw string) string {
 // ListBoundDevicesByIntegration returns all mounted devices bound to integrationID in live racks.
 // Devices inside blueprint racks are excluded so background reconciliation never mutates static plans.
 func (s *Store) ListBoundDevicesByIntegration(ctx context.Context, integrationID int64) ([]Device, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT d.id, d.rack_id, d.parent_device_id, d.slot_order, d.template_id, d.name, d.manufacturer, d.model, d.category,
 		        d.u_position, d.u_height, d.face, d.depth_mm, d.weight_kg, d.wattage_w, d.face_style,
 		        d.mgmt_ip, d.mgmt_url, d.mac, d.serial, d.notes, d.integration_id, d.external_id, d.created_at, d.updated_at
@@ -2529,7 +2529,7 @@ func (s *Store) ListBoundDevicesByIntegration(ctx context.Context, integrationID
 
 // ListDeviceDrives returns all physical drives stored on deviceID ordered by slot index.
 func (s *Store) ListDeviceDrives(ctx context.Context, deviceID int64) ([]DeviceDrive, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, device_id, slot_idx, name, drive_type, model, serial, interface, size_bytes, rpm, pool, source
 		 FROM device_drives
 		 WHERE device_id = ?
@@ -2561,7 +2561,7 @@ func (s *Store) ListDeviceDrives(ctx context.Context, deviceID int64) ([]DeviceD
 
 // ListRackDrives returns all drives for every device mounted in rackID, grouped by device ID.
 func (s *Store) ListRackDrives(ctx context.Context, rackID int64) (map[int64][]DeviceDrive, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT dr.id, dr.device_id, dr.slot_idx, dr.name, dr.drive_type, dr.model, dr.serial,
 		        dr.interface, dr.size_bytes, dr.rpm, dr.pool, dr.source
 		 FROM device_drives dr
@@ -2598,7 +2598,7 @@ func (s *Store) CreateDeviceDrivesBatch(ctx context.Context, rackID, deviceID in
 	if count < 1 || count > 24 {
 		return nil, errors.New("drive quantity must be between 1 and 24")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin create drives batch tx: %w", err)
 	}
@@ -2686,7 +2686,7 @@ func (s *Store) CreateDeviceDrive(ctx context.Context, rackID, deviceID int64, d
 
 // DeleteDeviceDrive removes a physical drive entry from deviceID inside rackID.
 func (s *Store) DeleteDeviceDrive(ctx context.Context, rackID, deviceID, driveID int64) error {
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`DELETE FROM device_drives
 		 WHERE id = ? AND device_id = ?
 		   AND EXISTS (SELECT 1 FROM devices WHERE id = ? AND rack_id = ?)`,
@@ -2713,7 +2713,7 @@ func (s *Store) SyncDeviceHardwareFromLive(ctx context.Context, deviceID int64, 
 		return false, nil
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("begin sync hardware tx: %w", err)
 	}

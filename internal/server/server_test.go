@@ -230,21 +230,21 @@ func TestTypedActionsValidationAndTelemetryJSON(t *testing.T) {
 		t.Fatalf("expected Wake on LAN button on unbound device inspector, got %d", rec.Code)
 	}
 
-	// 4. Lightweight /racks/{id}/telemetry.json returns live ports and summary without HTML swap!
+	// 4. The live elevation fragment (re-fetched and morphed on SSE signals) carries live LEDs,
+	// the summary strip, stable morph ids, and a morph-skipped cable overlay.
 	racks, _ := st.ListRacks(ctx)
-	req = httptest.NewRequest(http.MethodGet, "/racks/"+strconv.FormatInt(racks[0].ID, 10)+"/telemetry.json", nil)
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+strconv.FormatInt(racks[0].ID, 10)+"/fragment?face=front", nil)
 	req.AddCookie(sessCookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("telemetry.json failed: %d", rec.Code)
+		t.Fatalf("rack fragment failed: %d", rec.Code)
 	}
-	var tele rackTelemetryPayload
-	if err := json.Unmarshal(rec.Body.Bytes(), &tele); err != nil {
-		t.Fatalf("decode telemetry.json: %v", err)
-	}
-	if tele.OnlineCount < 4 || !tele.PoEWattsKnown || len(tele.Ports) < 20 {
-		t.Fatalf("unexpected telemetry payload: online=%d poeKnown=%v ports=%d", tele.OnlineCount, tele.PoEWattsKnown, len(tele.Ports))
+	frag := rec.Body.String()
+	for _, want := range []string{`data-stage-mode="live"`, `data-tele-summary="live"`, "port-up-", `id="rk-front-port-`, `id="rk-front-dev-`, "data-cable-svg hx-morph-skip", `hx-swap-oob="innerMorph"`} {
+		if !strings.Contains(frag, want) {
+			t.Fatalf("live rack fragment missing %q", want)
+		}
 	}
 }
 
@@ -1259,20 +1259,16 @@ func TestBlueprintBoundaryAndHTMXInspectorFlows(t *testing.T) {
 		t.Fatal("blueprint rack HTML contains inline JS handler (violates CSP)")
 	}
 
-	// 3. GET /racks/{bpID}/telemetry.json returns static empty telemetry payload.
+	// 3. The blueprint elevation fragment carries no live telemetry.
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/racks/"+bpIDStr+"/telemetry.json", nil)
+	req = httptest.NewRequest(http.MethodGet, "/racks/"+bpIDStr+"/fragment?face=front", nil)
 	req.AddCookie(sessCookie)
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("blueprint telemetry.json failed: %d", rec.Code)
+		t.Fatalf("blueprint fragment failed: %d", rec.Code)
 	}
-	var bpTele rackTelemetryPayload
-	if err := json.Unmarshal(rec.Body.Bytes(), &bpTele); err != nil {
-		t.Fatalf("decode blueprint telemetry: %v", err)
-	}
-	if bpTele.OnlineCount != 0 || bpTele.PoEWattsKnown || len(bpTele.Ports) != 0 || len(bpTele.Devices) != 0 {
-		t.Fatalf("expected empty telemetry on blueprint rack, got %+v", bpTele)
+	if bpFrag := rec.Body.String(); !strings.Contains(bpFrag, `data-stage-mode="blueprint"`) || strings.Contains(bpFrag, "port-up-") || strings.Contains(bpFrag, `data-tele-summary="live"`) {
+		t.Fatal("expected blueprint fragment without live LEDs or live summary")
 	}
 
 	// 4. Reject mounting live integration hardware onto a blueprint rack.
@@ -1363,10 +1359,10 @@ func TestBlueprintBoundaryAndHTMXInspectorFlows(t *testing.T) {
 		ConfigJSON: `{"device_id":` + strconv.FormatInt(r1PDU.ID, 10) + `}`,
 	})
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/d/rack-monitor/telemetry.json", nil)
+	req = httptest.NewRequest(http.MethodGet, "/d/rack-monitor/fragment", nil)
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Blueprint") || strings.Contains(rec.Body.String(), "Active PoE draw") {
-		t.Fatalf("expected kiosk telemetry.json to suppress Blueprint live PoE/CPU, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected kiosk fragment to suppress Blueprint live PoE/CPU, got %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/dashboards/"+strconv.FormatInt(dashes[0].ID, 10), nil)

@@ -423,33 +423,6 @@ func (s *Server) handlePublicDashboardFragment(w http.ResponseWriter, r *http.Re
 	s.render(w, r, http.StatusOK, views.DashboardGridFragment(data))
 }
 
-func (s *Server) handlePublicDashboardTelemetryJSON(w http.ResponseWriter, r *http.Request) {
-	slug := r.PathValue("slug")
-	d, err := s.store.GetDashboardBySlug(r.Context(), slug)
-	if err != nil || !checkPublicDashboardAccess(d, r) {
-		http.NotFound(w, r)
-		return
-	}
-	data, err := s.buildDashboardView(r.Context(), d.ID, true)
-	if err != nil {
-		http.Error(w, "could not load dashboard", http.StatusInternalServerError)
-		return
-	}
-	metrics := make(map[int64]*views.MetricTileData)
-	for _, wd := range data.Widgets {
-		if wd.Metric != nil {
-			metrics[wd.Widget.ID] = wd.Metric
-		}
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"dashboard_id": d.ID,
-		"slug":         d.Slug,
-		"metrics":      metrics,
-	})
-}
-
 func (s *Server) handlePublicDashboardEvents(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	d, err := s.store.GetDashboardBySlug(r.Context(), slug)

@@ -479,7 +479,7 @@ func TestFleetDeviceDeleteTriggersAndPreviewConsumption(t *testing.T) {
 	}
 	// Mark applyJob finished and delete/prune it — preview MUST STILL be rejected because consumed_at is set on preview row!
 	_ = st.CompleteFleetJob(ctx, applyJob.ID, FleetJobCompletion{Status: "succeeded"})
-	if _, err := st.db.ExecContext(ctx, `DELETE FROM fleet_jobs WHERE id = ?`, applyJob.ID); err != nil {
+	if _, err := st.write.ExecContext(ctx, `DELETE FROM fleet_jobs WHERE id = ?`, applyJob.ID); err != nil {
 		t.Fatalf("delete apply job: %v", err)
 	}
 	if _, err := st.ClaimPreviewForApply(ctx, prevJob.ID, "admin", sess3.TokenHash, "", nil); !errors.Is(err, ErrConflict) {

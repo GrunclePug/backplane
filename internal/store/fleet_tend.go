@@ -134,7 +134,7 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 	if u.TendJSON == "" {
 		u.TendJSON = "{}"
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin update tend snapshot %d: %w", hostID, err)
 	}
@@ -224,7 +224,7 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 // failure, truncated output, or parse error), so ClearHostReconcile fails closed
 // until a fresh successful tend check observes lock_held=false.
 func (s *Store) MarkManagedHostTendLockUnknown(ctx context.Context, hostID, expectedConfigVersion int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin mark tend lock unknown %d: %w", hostID, err)
 	}
@@ -278,7 +278,7 @@ func (s *Store) CreateTendRunJob(
 		}
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return FleetJob{}, fmt.Errorf("begin create tend_run tx: %w", err)
 	}
@@ -445,7 +445,7 @@ func (s *Store) CreateTendActionJob(
 	if kind != "tend_approve_aur" && kind != "tend_restart_service" && kind != "tend_restart_t3" {
 		return FleetJob{}, fmt.Errorf("unsupported tend action job kind %q", kind)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return FleetJob{}, fmt.Errorf("begin create %s tx: %w", kind, err)
 	}
@@ -497,7 +497,7 @@ func (s *Store) CreateTendActionJob(
 // FindLatestUnknownTendRun returns the newest outcome_unknown tend_run job for hostID
 // that carries a run_id, or ErrNotFound.
 func (s *Store) FindLatestUnknownTendRun(ctx context.Context, hostID int64) (FleetJob, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.read.QueryRowContext(ctx,
 		`SELECT `+selectFleetJobCols+`
 		 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
 		 WHERE j.host_id = ? AND j.kind = 'tend_run' AND j.status = 'outcome_unknown' AND j.run_id <> ''
@@ -518,7 +518,7 @@ func (s *Store) FindLatestUnknownTendRun(ctx context.Context, hostID int64) (Fle
 // state (succeeded/failed) after tend check --run-id observes completion, clearing
 // needs_reconcile on the host if no other outcome_unknown jobs remain.
 func (s *Store) ReconcileTendRunJob(ctx context.Context, jobID, hostID int64, status, errText, planJSON string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin reconcile tend_run tx: %w", err)
 	}
@@ -564,7 +564,7 @@ func (s *Store) ReconcileTendRunJob(ctx context.Context, jobID, hostID int64, st
 // GetAURAICache retrieves a cached on-demand AI verdict for (pkgbase, commitSHA).
 func (s *Store) GetAURAICache(ctx context.Context, pkgbase, commitSHA string) (AURAICacheEntry, error) {
 	var e AURAICacheEntry
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT pkgbase, commit_sha, command, advice, created_at
 		 FROM aur_ai_cache WHERE pkgbase = ? AND commit_sha = ?`,
 		pkgbase, commitSHA,
@@ -586,7 +586,7 @@ func (s *Store) PutAURAICache(ctx context.Context, e AURAICacheEntry) error {
 	if err := ValidateHexSHA(e.CommitSHA, 40); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.write.ExecContext(ctx,
 		`INSERT INTO aur_ai_cache (pkgbase, commit_sha, command, advice, created_at)
 		 VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
 		 ON CONFLICT(pkgbase, commit_sha) DO UPDATE SET
@@ -610,7 +610,7 @@ func (s *Store) CreateFleetBatch(ctx context.Context, id, actor, sessionTokenHas
 	if ttl <= 0 {
 		ttl = 2 * time.Hour
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return FleetBatch{}, fmt.Errorf("begin create fleet batch: %w", err)
 	}
@@ -640,7 +640,7 @@ func (s *Store) CreateFleetBatch(ctx context.Context, id, actor, sessionTokenHas
 
 // UpdateFleetBatchStatus updates the terminal/current status of a fleet batch.
 func (s *Store) UpdateFleetBatchStatus(ctx context.Context, id, status string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE fleet_batches SET status = ? WHERE id = ?`, status, id)
+	_, err := s.write.ExecContext(ctx, `UPDATE fleet_batches SET status = ? WHERE id = ?`, status, id)
 	return err
 }
 
@@ -667,7 +667,7 @@ func verifyBatchAuthTx(ctx context.Context, tx *sql.Tx, batchID string, now time
 // approved and pushed to dot by a succeeded tend_approve_aur job. Used so peer
 // hosts with stale pre-pull snapshots do not keep prompting for re-review.
 func (s *Store) ListApprovedAURCommits(ctx context.Context) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT target_ref, aur_pushed_sha, error_text
 		 FROM fleet_jobs
 		 WHERE kind = 'tend_approve_aur' AND status = 'succeeded' AND target_ref != ''
