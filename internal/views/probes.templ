@@ -28,7 +28,7 @@ templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, 
 			id="probes-grid"
 			hx-get="/probes/fragment"
 			hx-trigger="backplane:refresh from:body"
-			hx-swap="innerHTML"
+			hx-swap="innerMorph"
 			class="mb-6"
 		>
 			@ProbesListFragment(probes)

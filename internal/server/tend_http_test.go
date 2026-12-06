@@ -359,7 +359,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 		t.Fatalf("GET /fleet/live-fragment = %d", recLive.Code)
 	}
 	liveHTML := recLive.Body.String()
-	for _, want := range []string{`data-fleet-oob="fleet-verdict-bar"`, `data-fleet-oob="fleet-needs-you"`, `data-fleet-oob="fleet-host-table-body"`, "Update Fleet (1)", "config/arcus/mod.toml", "OS packages only"} {
+	for _, want := range []string{`id="fleet-verdict-bar" hx-swap-oob="innerMorph"`, `id="fleet-needs-you" hx-swap-oob="innerMorph"`, `id="fleet-host-table-body" hx-swap-oob="innerMorph"`, `id="fleet-active-jobs" hx-swap-oob="outerMorph"`, `id="fleet-host-row-1"`, "Update Fleet (1)", "config/arcus/mod.toml", "OS packages only"} {
 		if !strings.Contains(liveHTML, want) {
 			t.Fatalf("live-fragment missing %q:\n%s", want, liveHTML)
 		}

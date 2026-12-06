@@ -184,6 +184,8 @@ templ FleetPage(meta PageMeta, data FleetPageData) {
 					Note: the built-in pure-Go SSH client ignores <code class="font-mono text-ink">~/.ssh/config</code> (no <code class="font-mono text-ink">ProxyJump</code>); mount a dedicated <code class="font-mono text-ink">0600</code> key and strict <code class="font-mono text-ink">known_hosts</code> file.
 				</div>
 			}
+			<!-- Live refresh: SSE "fleet" signals trigger this GET; its response morphs each region below out of band. -->
+			<div id="fleet-live" hidden hx-get="/fleet/live-fragment" hx-trigger="bp:fleet-refresh" hx-swap="none" hx-sync="this:replace"></div>
 			<!-- Top Verdict Bar: Single Refresh all + Single Update Fleet (N) -->
 			<div id="fleet-verdict-bar">
 				@FleetVerdictBar(data)
@@ -271,27 +273,29 @@ templ FleetPage(meta PageMeta, data FleetPageData) {
 	}
 }
 
-// FleetLiveOOBFragment bundles every live-refreshable region on /fleet into one response.
+// FleetLiveOOBFragment bundles every live-refreshable region on /fleet into
+// one response of hx-swap-oob morph swaps, so a single SSE-triggered GET
+// updates each region in place (open <details>, focus, and typed input survive).
 templ FleetLiveOOBFragment(data FleetPageData, includeInspector bool) {
-	<div data-fleet-oob="fleet-verdict-bar">
+	<div id="fleet-verdict-bar" hx-swap-oob="innerMorph">
 		@FleetVerdictBar(data)
 	</div>
-	<div data-fleet-oob="fleet-active-jobs" data-has-active-jobs={ strconv.FormatBool(len(data.ActiveJobs) > 0) }>
+	<div id="fleet-active-jobs" hx-swap-oob="outerMorph" data-fleet-active-jobs data-has-active-jobs={ strconv.FormatBool(len(data.ActiveJobs) > 0) }>
 		@FleetActiveJobsBanner(data.ActiveJobs, data.LiveStages)
 	</div>
-	<div data-fleet-oob="fleet-needs-you">
+	<div id="fleet-needs-you" hx-swap-oob="innerMorph">
 		@FleetNeedsYouInbox(data)
 	</div>
 	<table>
-		<tbody data-fleet-oob="fleet-host-table-body">
+		<tbody id="fleet-host-table-body" hx-swap-oob="innerMorph">
 			@FleetHostTableRows(data)
 		</tbody>
 	</table>
-	<div data-fleet-oob="fleet-update-modal-body">
+	<div id="fleet-update-modal-body" hx-swap-oob="innerMorph">
 		@FleetUpdateModalBody(data)
 	</div>
 	if includeInspector && data.SelectedHost != nil {
-		<div data-fleet-oob="fleet-host-inspector" data-inspector-host-id={ strconv.FormatInt(data.SelectedHost.Host.ID, 10) }>
+		<div id="fleet-host-inspector" hx-swap-oob="innerMorph">
 			@FleetHostInspector(*data.SelectedHost)
 		</div>
 	}
@@ -476,7 +480,7 @@ templ FleetActiveJobsBanner(jobs []store.FleetJob, liveStages map[int64]fleet.Li
 								</form>
 							}
 							if j.Status == "running" && store.IsMutationKind(j.Kind) {
-								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/jobs/%d/detach", j.ID)) } hx-post={ fmt.Sprintf("/fleet/jobs/%d/detach", j.ID) } hx-swap="none" class="inline" data-confirm="Detach local SSH connection from this running mutation? The remote process is not killed and the host will be marked needs_reconcile until verified.">
+								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/jobs/%d/detach", j.ID)) } hx-post={ fmt.Sprintf("/fleet/jobs/%d/detach", j.ID) } hx-swap="none" class="inline" hx-confirm="Detach local SSH connection from this running mutation? The remote process is not killed and the host will be marked needs_reconcile until verified.">
 									<button type="submit" class="rounded border border-bad/50 bg-bad/20 px-2 py-0.5 text-[11px] text-red-200 hover:bg-bad/30 cursor-pointer">Detach</button>
 								</form>
 							}
@@ -536,6 +540,7 @@ templ FleetHostTableRows(data FleetPageData) {
 	for _, item := range data.Hosts {
 		{{ v := item.Verdict }}
 		<tr
+			id={ fmt.Sprintf("fleet-host-row-%d", item.Host.ID) }
 			class={ fleetRowClass(item.Host.ID == selID) }
 			data-fleet-host-row={ strconv.FormatInt(item.Host.ID, 10) }
 			data-fleet-host-name={ item.Host.Name }
@@ -592,7 +597,7 @@ templ FleetHostTableRows(data FleetPageData) {
 						hx-post="/fleet/update"
 						hx-swap="none"
 						class="inline"
-						data-confirm={ fmt.Sprintf("Run Update on %s?\n\n%s", item.Host.Name, v.PlanSummaryText) }
+						hx-confirm={ fmt.Sprintf("Run Update on %s?\n\n%s", item.Host.Name, v.PlanSummaryText) }
 						data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 					>
 						<input type="hidden" name="host_ids" value={ strconv.FormatInt(item.Host.ID, 10) }/>
@@ -609,7 +614,7 @@ templ FleetHostTableRows(data FleetPageData) {
 						hx-post="/fleet/update"
 						hx-swap="none"
 						class="inline"
-						data-confirm={ fmt.Sprintf("Run OS packages only on %s (%d pkg)? Skips dotfiles, arcus, and AUR.", item.Host.Name, v.PackagesCount) }
+						hx-confirm={ fmt.Sprintf("Run OS packages only on %s (%d pkg)? Skips dotfiles, arcus, and AUR.", item.Host.Name, v.PackagesCount) }
 						data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 					>
 						<input type="hidden" name="host_ids" value={ strconv.FormatInt(item.Host.ID, 10) }/>
@@ -624,7 +629,7 @@ templ FleetHostTableRows(data FleetPageData) {
 						hx-post={ fmt.Sprintf("/fleet/hosts/%d/tend/restart", item.Host.ID) }
 						hx-swap="none"
 						class="inline"
-						data-confirm={ tendRestartConfirmText(item.Host.Name, svc) }
+						hx-confirm={ tendRestartConfirmText(item.Host.Name, svc) }
 						data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 					>
 						<input type="hidden" name="service" value={ svc.Name }/>

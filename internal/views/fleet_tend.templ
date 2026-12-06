@@ -91,7 +91,7 @@ templ FleetNeedsYouInbox(data FleetPageData) {
 											hx-post="/fleet/update"
 											hx-swap="none"
 											class="inline shrink-0"
-											data-confirm={ fmt.Sprintf("Run OS packages only on %s (%d pkg)? Skips dotfiles, arcus, and AUR.", item.Host.Name, item.Verdict.PackagesCount) }
+											hx-confirm={ fmt.Sprintf("Run OS packages only on %s (%d pkg)? Skips dotfiles, arcus, and AUR.", item.Host.Name, item.Verdict.PackagesCount) }
 											data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 										>
 											<input type="hidden" name="host_ids" value={ strconv.FormatInt(item.Host.ID, 10) }/>
@@ -177,7 +177,7 @@ templ FleetNeedsYouInbox(data FleetPageData) {
 												hx-post={ fmt.Sprintf("/fleet/hosts/%d/tend/restart", item.Host.ID) }
 												hx-swap="none"
 												class="inline"
-												data-confirm={ tendRestartConfirmText(item.Host.Name, svc) }
+												hx-confirm={ tendRestartConfirmText(item.Host.Name, svc) }
 												data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 											>
 												<input type="hidden" name="service" value={ svc.Name }/>
@@ -404,7 +404,7 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 					class="space-y-2.5"
 					data-aur-approve-form="true"
 					data-expected-pkgbase={ data.Diff.PkgBase }
-					data-confirm={ fmt.Sprintf("Approve %s at commit %s and push approval to dot fleet-wide via %s?", data.Diff.PkgBase, shortHex(data.Diff.Commit, 10), data.Host.Name) }
+					hx-confirm={ fmt.Sprintf("Approve %s at commit %s and push approval to dot fleet-wide via %s?", data.Diff.PkgBase, shortHex(data.Diff.Commit, 10), data.Host.Name) }
 					data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 				>
 					<input type="hidden" name="host_id" value={ strconv.FormatInt(data.Host.ID, 10) }/>
@@ -606,7 +606,7 @@ templ FleetHostTendSection(data FleetHostViewData) {
 							hx-post="/fleet/update"
 							hx-swap="none"
 							class="inline"
-							data-confirm={ tendHostUpdateConfirmText(data) }
+							hx-confirm={ tendHostUpdateConfirmText(data) }
 							data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 						>
 							<input type="hidden" name="host_ids" value={ strconv.FormatInt(data.Host.ID, 10) }/>
@@ -626,7 +626,7 @@ templ FleetHostTendSection(data FleetHostViewData) {
 							hx-post="/fleet/update"
 							hx-swap="none"
 							class="inline"
-							data-confirm={ fmt.Sprintf("Run OS packages only on %s (%d pkg)? Skips dotfiles, arcus, and AUR until dot is clean.", data.Host.Name, v.PackagesCount) }
+							hx-confirm={ fmt.Sprintf("Run OS packages only on %s (%d pkg)? Skips dotfiles, arcus, and AUR until dot is clean.", data.Host.Name, v.PackagesCount) }
 							data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 						>
 							<input type="hidden" name="host_ids" value={ strconv.FormatInt(data.Host.ID, 10) }/>
@@ -644,7 +644,7 @@ templ FleetHostTendSection(data FleetHostViewData) {
 								hx-post={ fmt.Sprintf("/fleet/hosts/%d/tend/restart", data.Host.ID) }
 								hx-swap="none"
 								class="inline"
-								data-confirm={ tendRestartConfirmText(data.Host.Name, svc) }
+								hx-confirm={ tendRestartConfirmText(data.Host.Name, svc) }
 								data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 							>
 								<input type="hidden" name="service" value={ svc.Name }/>

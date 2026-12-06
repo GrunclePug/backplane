@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -589,127 +588,6 @@ func (s *Server) handleRackFragment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, http.StatusOK, views.RackStudioFragment(data))
-}
-
-type rackTelemetryPayload struct {
-	RackID        int64                    `json:"rack_id"`
-	Mode          string                   `json:"mode"`
-	WarmingUp     bool                     `json:"warming_up"`
-	StaleCount    int                      `json:"stale_count"`
-	OnlineCount   int                      `json:"online_count"`
-	OfflineCount  int                      `json:"offline_count"`
-	LivePoEWatts  float64                  `json:"live_poe_w"`
-	PoEWattsKnown bool                     `json:"poe_w_known"`
-	RatedWatts    int                      `json:"rated_w"`
-	Devices       map[int64]deviceTeleJSON `json:"devices"`
-	Ports         map[int64]portTeleJSON   `json:"ports"`
-}
-
-type deviceTeleJSON struct {
-	State         string  `json:"state"`
-	Stale         bool    `json:"stale"`
-	CPUPct        float64 `json:"cpu_pct"`
-	MemPct        float64 `json:"mem_pct"`
-	PoETotalW     float64 `json:"poe_total_w"`
-	PoEWattsKnown bool    `json:"poe_w_known"`
-	UplinkRx      string  `json:"uplink_rx"`
-	UplinkTx      string  `json:"uplink_tx"`
-	ProbeStatus   string  `json:"probe_status,omitempty"`
-}
-
-type portTeleJSON struct {
-	LEDClass  string              `json:"led_class"`
-	PoEActive bool                `json:"poe_active"`
-	Meta      views.PortHoverMeta `json:"meta"`
-}
-
-// handleRackTelemetryJSON serves a lightweight live delta snapshot so Rack Studio patches
-// LEDs, meters, and hover tooltips in-place without tearing down DOM/zoom/patch state.
-func (s *Server) handleRackTelemetryJSON(w http.ResponseWriter, r *http.Request) {
-	id, err := parseID(r.PathValue("id"))
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	rk, err := s.store.GetRack(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	devs, err := s.store.ListRackDevices(r.Context(), id)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if rk.IsBlueprint() {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(rackTelemetryPayload{
-			RackID:  id,
-			Mode:    rk.Mode,
-			Devices: map[int64]deviceTeleJSON{},
-			Ports:   map[int64]portTeleJSON{},
-		})
-		return
-	}
-	portsByDev, _ := s.store.ListRackPorts(r.Context(), id)
-	cables, _ := s.store.ListRackCables(r.Context(), id)
-	probesByDev, _ := s.store.ListProbesByRack(r.Context(), id)
-	live := s.ints.Live().LoadRackLiveState(devs, probesByDev)
-	summary := store.SummarizeRack(rk, devs, cables, live.Devices)
-
-	resp := rackTelemetryPayload{
-		RackID:        id,
-		Mode:          rk.Mode,
-		WarmingUp:     s.isAnyIntegrationWarmingUp(r.Context(), devs),
-		StaleCount:    summary.StaleCount,
-		OnlineCount:   summary.OnlineCount,
-		OfflineCount:  summary.OfflineCount,
-		LivePoEWatts:  summary.LivePoEWatts,
-		PoEWattsKnown: summary.PoEWattsKnown,
-		RatedWatts:    summary.RatedWatts,
-		Devices:       make(map[int64]deviceTeleJSON, len(devs)),
-		Ports:         make(map[int64]portTeleJSON),
-	}
-
-	for _, d := range devs {
-		dt := deviceTeleJSON{
-			ProbeStatus: views.ProbeRollupStatus(live.ProbesByDev[d.ID]),
-		}
-		if ld, ok := live.Devices[d.ID]; ok {
-			dt.State = ld.State
-			dt.Stale = ld.Stale
-			dt.CPUPct = ld.CPUPct
-			dt.MemPct = ld.MemPct
-			dt.PoETotalW = ld.PoETotalW
-			dt.PoEWattsKnown = ld.PoEWattsKnown
-			dt.UplinkRx = views.FormatBps(ld.UplinkRxBps)
-			dt.UplinkTx = views.FormatBps(ld.UplinkTxBps)
-		}
-		resp.Devices[d.ID] = dt
-
-		lpMap := live.Ports[d.ID]
-		for _, p := range portsByDev[d.ID] {
-			var lpPtr *store.LivePort
-			if lp, ok := lpMap[p.PortIdx]; ok {
-				cp := lp
-				lpPtr = &cp
-			}
-			resp.Ports[p.ID] = portTeleJSON{
-				LEDClass:  views.PortLEDClass(lpPtr),
-				PoEActive: lpPtr != nil && lpPtr.PoEActive,
-				Meta:      views.BuildPortHoverMeta(d.Name, p, lpPtr),
-			}
-		}
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (s *Server) handleSlotPicker(w http.ResponseWriter, r *http.Request) {

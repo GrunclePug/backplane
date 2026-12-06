@@ -1426,3 +1426,10 @@ func RowSpanClass(span int) string {
 		return ""
 	}
 }
+
+// rackDOMID returns a stable, face-scoped element id for a Rack Studio
+// device, hosted child, port, or empty slot, so htmx morph swaps keep each
+// element (and its client-only data-ui-* state) matched to the same object.
+func rackDOMID(kind, face string, id int64) string {
+	return fmt.Sprintf("rk-%s-%s-%d", face, kind, id)
+}
