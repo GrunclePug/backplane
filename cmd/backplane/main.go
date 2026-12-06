@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -27,6 +28,15 @@ import (
 var Version = "dev"
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+// run is the whole program behind main. It returns the process exit status
+// so deferred cleanup (store close, goroutine drain) always runs first.
+func run(parent context.Context, args []string, stdout, stderr io.Writer) int {
 	var (
 		envFile      string
 		showVersion  bool
@@ -36,31 +46,38 @@ func main() {
 		dbFlag       string
 		reset2FAUser string
 	)
-	flag.StringVar(&envFile, "env", ".env", "path to optional .env file")
-	flag.BoolVar(&showVersion, "version", false, "print version and exit")
-	flag.BoolVar(&healthcheck, "healthcheck", false, "probe the running instance /healthz endpoint and exit 0 if healthy")
-	flag.BoolVar(&demoFlag, "demo", false, "seed sample demo rack, simulator, and IPAM data on an empty database")
-	flag.StringVar(&addrFlag, "addr", "", "override listen address (e.g. :8080)")
-	flag.StringVar(&dbFlag, "db", "", "override SQLite database path")
-	flag.StringVar(&reset2FAUser, "reset-2fa", "", "disable 2FA and revoke all sessions for the named administrator, then exit")
-	flag.Parse()
+	fs := flag.NewFlagSet("backplane", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&envFile, "env", ".env", "path to optional .env file")
+	fs.BoolVar(&showVersion, "version", false, "print version and exit")
+	fs.BoolVar(&healthcheck, "healthcheck", false, "probe the running instance /healthz endpoint and exit 0 if healthy")
+	fs.BoolVar(&demoFlag, "demo", false, "seed sample demo rack, simulator, and IPAM data on an empty database")
+	fs.StringVar(&addrFlag, "addr", "", "override listen address (e.g. :8080)")
+	fs.StringVar(&dbFlag, "db", "", "override SQLite database path")
+	fs.StringVar(&reset2FAUser, "reset-2fa", "", "disable 2FA and revoke all sessions for the named administrator, then exit")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
 
 	if showVersion {
-		fmt.Println(Version)
-		return
+		_, _ = fmt.Fprintln(stdout, Version)
+		return 0
 	}
 	if healthcheck {
 		if err := runHealthcheck(envFile, addrFlag); err != nil {
-			fmt.Fprintf(os.Stderr, "backplane: unhealthy: %v\n", err)
-			os.Exit(1)
+			_, _ = fmt.Fprintf(stderr, "backplane: unhealthy: %v\n", err)
+			return 1
 		}
-		return
+		return 0
 	}
 
 	cfg, err := config.Load(envFile)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "backplane: config error: %v\n", err)
-		os.Exit(1)
+		_, _ = fmt.Fprintf(stderr, "backplane: config error: %v\n", err)
+		return 1
 	}
 	if demoFlag {
 		cfg.DemoSeed = true
@@ -72,34 +89,36 @@ func main() {
 		cfg.DBPath = dbFlag
 	}
 	if err := cfg.Validate(); err != nil {
-		fmt.Fprintf(os.Stderr, "backplane: invalid config: %v\n", err)
-		os.Exit(1)
+		_, _ = fmt.Fprintf(stderr, "backplane: invalid config: %v\n", err)
+		return 1
 	}
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	// stop cancels every background worker: on a signal (parent) or when the
+	// HTTP listener fails.
+	ctx, stop := context.WithCancel(parent)
 	defer stop()
 
 	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		logger.Error("open store", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	defer func() { _ = st.Close() }()
 
 	if reset2FAUser != "" {
 		if err := st.ResetUser2FA(ctx, reset2FAUser); err != nil {
-			fmt.Fprintf(os.Stderr, "backplane: reset-2fa %q: %v\n", reset2FAUser, err)
-			os.Exit(1)
+			_, _ = fmt.Fprintf(stderr, "backplane: reset-2fa %q: %v\n", reset2FAUser, err)
+			return 1
 		}
-		fmt.Printf("backplane: 2FA disabled and all sessions revoked for user %q\n", reset2FAUser)
-		return
+		_, _ = fmt.Fprintf(stdout, "backplane: 2FA disabled and all sessions revoked for user %q\n", reset2FAUser)
+		return 0
 	}
 
 	if err := st.SeedBuiltins(ctx); err != nil {
 		logger.Error("seed builtin templates", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	if cfg.DemoSeed {
 		if err := st.SeedDemoData(ctx); err != nil {
@@ -113,7 +132,7 @@ func main() {
 			logger.Info("bootstrapped initial admin user", "user", cfg.AdminUser)
 		} else if !errors.Is(err, store.ErrSetupComplete) {
 			logger.Error("bootstrap admin user", "err", err)
-			os.Exit(1)
+			return 1
 		}
 	}
 
@@ -128,14 +147,14 @@ func main() {
 		client, err := bpssh.NewClient(cfg.SSHKeyPath, cfg.SSHKnownHosts, cfg.SSHDialTimeout)
 		if err != nil {
 			logger.Error("configure fleet ssh", "err", err)
-			os.Exit(1)
+			return 1
 		}
 		sshDialer = client
 	}
 	fleetCoord := fleet.NewCoordinator(cfg, st, sshDialer, broker, logger)
 	if err := fleetCoord.RecoverOrphans(ctx); err != nil {
 		logger.Error("recover orphaned fleet jobs", "err", err)
-		os.Exit(1)
+		return 1
 	}
 
 	var wg sync.WaitGroup
@@ -177,13 +196,14 @@ func main() {
 		errCh <- httpSrv.ListenAndServe()
 	}()
 
+	code := 0
 	select {
 	case <-ctx.Done():
 		logger.Info("shutting down gracefully")
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("http server failed", "err", err)
-			stop()
+			code = 1
 		}
 	}
 
@@ -200,6 +220,7 @@ func main() {
 	// Drain any already-running fleet mutations cleanly before closing SQLite.
 	fleetCoord.Shutdown()
 	wg.Wait()
+	return code
 }
 
 func runHealthcheck(envFile, addrOverride string) error {
