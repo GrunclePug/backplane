@@ -350,7 +350,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 		t.Fatalf("GET /home/fragment = %d", recLive.Code)
 	}
 	liveHTML := recLive.Body.String()
-	for _, want := range []string{`id="home-headline"`, "arch-dirty has unsaved dotfiles", "config/arcus/mod.toml", "only its packages are updated", "Update all", "8 updates on arch-dirty and arch-v2."} {
+	for _, want := range []string{`id="home-headline"`, "arch-dirty has unsaved dotfiles", "config/arcus/mod.toml", "only its packages are updated", "Update all", "8 updates on arch-dirty and arch-v2.", "arch-dirty and arch-v2 don&#39;t update themselves at night."} {
 		if !strings.Contains(liveHTML, want) {
 			t.Fatalf("home fragment missing %q:\n%s", want, liveHTML)
 		}

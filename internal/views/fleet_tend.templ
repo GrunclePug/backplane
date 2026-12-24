@@ -141,7 +141,7 @@ templ machineLater(data FleetHostViewData) {
 		{{ advice = data.TendCheck.Advisories }}
 	}
 	{{ doctor := data.hasArcus() && data.Snapshot.DoctorIssues > 0 }}
-	if doctor || data.hasTend() && len(advice.PacnewFiles)+len(advice.RebuildPackages) > 0 {
+	if doctor || data.hasTend() && (len(advice.PacnewFiles)+len(advice.RebuildPackages) > 0 || advice.PacnewPartial) {
 		<section>
 			<h2 class="fleet-heading">When you have time</h2>
 			<ul class="asks mt-0 grid-cols-1">
@@ -160,9 +160,9 @@ templ machineLater(data FleetHostViewData) {
 						</div>
 					</li>
 				}
-				if len(advice.PacnewFiles) > 0 {
+				if len(advice.PacnewFiles) > 0 || advice.PacnewPartial {
 					<li data-tend-config-drift>
-						@machineNews(configTitle(advice), configText(advice, data.Snapshot.TendOSBackend), true) {
+						@machineNews(configTitle(advice), configText(advice, data.Snapshot.TendOSBackend), len(advice.PacnewFiles) > 0) {
 							<ul class="code overflow-auto whitespace-pre">
 								for _, f := range advice.PacnewFiles {
 									<li>{ f }</li>
@@ -193,6 +193,9 @@ templ machineLater(data FleetHostViewData) {
 }
 
 func configTitle(a fleet.TendAdvisories) string {
+	if len(a.PacnewFiles) == 0 {
+		return "The search for leftover config files stopped early"
+	}
 	files := Plural(len(a.PacnewFiles), "leftover config file")
 	if a.PacnewPartial {
 		files = "at least " + files
@@ -204,8 +207,12 @@ func configTitle(a fleet.TendAdvisories) string {
 var numberedSave = regexp.MustCompile(`\.pacsave\.[0-9]+$`)
 
 func configText(a fleet.TendAdvisories, backend string) string {
-	text := "Left behind by updates and removed packages."
+	if len(a.PacnewFiles) == 0 {
+		return "It hadn't found any yet. Check the machine again."
+	}
+	text := "Left behind by updates."
 	if backend == "pacman" {
+		text = "Left behind by updates and removed packages."
 		numbered := 0
 		for _, f := range a.PacnewFiles {
 			if numberedSave.MatchString(f) {

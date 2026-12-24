@@ -715,7 +715,8 @@ func byClick(machines []homeMachine, now time.Time) string {
 		if m.nightly() || !m.v.HasTend || !m.Host.AllowRemoteApply || m.Host.NeedsReconcile || byHand(m.v) || machineForm(m) != "" {
 			continue
 		}
-		if _, blocked := askBlocked(m, now); !blocked { // that comes first
+		// What keeps a machine from being checked or updated comes first. One that is off can wait.
+		if _, blocked := askBlocked(m, now); !blocked && (m.reachable() || m.off()) {
 			names = append(names, m.Host.Name)
 		}
 	}

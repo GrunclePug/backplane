@@ -662,7 +662,8 @@ func TestHomeByClick(t *testing.T) {
 		{"machines the switch isn't for", "", []store.ManagedHostWithStatus{box(1, "e14", laptop), box(2, "pve", proxmox), box(3, "look", readOnly), box(4, "bare", noTend),
 			box(5, "old", disabled), box(6, "idea", planned), box(7, "new", unchecked)}},
 		{"servers that can't update at all", "", []store.ManagedHostWithStatus{box(1, "a", lostTouch), box(2, "b", noSudo), box(3, "c", tend(`,"config_error":"x"`)),
-			box(4, "d", snap(func(s *store.ManagedHostSnapshot) { s.TendJSON = `{"schema_version":1,"tend_version":"0.1.4"}` }))}},
+			box(4, "d", snap(func(s *store.ManagedHostSnapshot) { s.TendJSON = `{"schema_version":1,"tend_version":"0.1.4"}` })),
+			box(5, "e", refuses(2*time.Hour, bpssh.ErrHostKeyChanged.Error())), box(6, "f", refuses(2*time.Hour, "ssh: no key fits"))}},
 	} {
 		if got := buildHome(input(tt.machines...)).ByClick; got != tt.want {
 			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
