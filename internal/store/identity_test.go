@@ -209,3 +209,115 @@ func TestExportNeverOpensTokenDashboards(t *testing.T) {
 		}
 	}
 }
+
+// Merging a backup into the database it came from makes copies of its racks. Only one device
+// may stay linked to a live device, while a full restore keeps the links as they were.
+func TestMergeImportKeepsOneLiveLink(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "bp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	site, err := st.CreateSite(ctx, "Lab", "lab", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rack, err := st.CreateRack(ctx, Rack{SiteID: site.ID, Name: "R", UHeight: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := st.CreateIntegration(ctx, Integration{SiteID: site.ID, Kind: "proxmox", Name: "pve", BaseURL: "https://pve.lan:8006", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateDevice(ctx, Device{RackID: rack.ID, Name: "srv", Category: "server", UPosition: 5, UHeight: 1, Face: "front",
+		IntegrationID: &it.ID, ExternalID: "node-1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := st.ExportConfig(ctx, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := func() (devices, linked int) {
+		t.Helper()
+		if err := st.read.QueryRowContext(ctx,
+			`SELECT COUNT(*), COALESCE(SUM(integration_id IS NOT NULL AND external_id = 'node-1'), 0) FROM devices`,
+		).Scan(&devices, &linked); err != nil {
+			t.Fatal(err)
+		}
+		return devices, linked
+	}
+
+	sum, err := st.ImportConfig(ctx, bundle, ImportModeMerge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, l := links(); d != 2 || l != 1 || sum.UnlinkedDevices != 1 {
+		t.Errorf("merge: %d devices, %d linked, %d reported unlinked; want 2, 1, 1", d, l, sum.UnlinkedDevices)
+	}
+	if sum, err = st.ImportConfig(ctx, bundle, ImportModeReplace); err != nil {
+		t.Fatal(err)
+	}
+	if d, l := links(); d != 1 || l != 1 || sum.UnlinkedDevices != 0 {
+		t.Errorf("replace: %d devices, %d linked, %d reported unlinked; want 1, 1, 0", d, l, sum.UnlinkedDevices)
+	}
+}
+
+// Locking the screen doesn't stop an update batch, but revoking its session does.
+func TestRevokingSessionCancelsItsQueuedJobs(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "bp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	u, err := st.CreateInitialUser(ctx, "admin", "password-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateManagedHost(ctx, ManagedHost{Name: "app-01", Address: "app-01.lan", SSHUser: "ops", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := func() (raw, hash string) {
+		t.Helper()
+		raw, err := st.CreateSession(ctx, u.ID, time.Hour, "test", "127.0.0.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw, hashToken(raw)
+	}
+	job := func(hash, status string) int64 {
+		t.Helper()
+		j, err := st.CreateFleetJob(ctx, FleetJob{HostID: host.ID, Kind: "tend_run", Actor: "admin", Status: status, SessionTokenHash: hash, BatchID: "upd-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j.ID
+	}
+	want := func(id int64, status string) {
+		t.Helper()
+		if j, err := st.GetFleetJob(ctx, id); err != nil || j.Status != status {
+			t.Errorf("job %d is %q (%v), want %q", id, j.Status, err, status)
+		}
+	}
+
+	mine, mineHash := session()
+	_, lost := session()
+	_, other := session()
+	running, queued, otherQueued, mineQueued := job(lost, "running"), job(lost, "queued"), job(other, "queued"), job(mineHash, "queued")
+
+	if ok, err := st.RevokeUserSession(ctx, u.ID, lost); err != nil || !ok {
+		t.Fatalf("revoke: %v, %v", ok, err)
+	}
+	want(running, "running")
+	want(queued, "cancelled")
+	want(otherQueued, "queued")
+
+	if n, err := st.RevokeOtherSessions(ctx, u.ID, mine); err != nil || n != 1 {
+		t.Fatalf("revoke others: %d, %v", n, err)
+	}
+	want(otherQueued, "cancelled")
+	want(mineQueued, "queued")
+}

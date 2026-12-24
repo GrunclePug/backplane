@@ -153,3 +153,28 @@ func TestDeviceSettingsKeepSilentSource(t *testing.T) {
 		t.Fatalf("settings form doesn't keep the current source selected (want %s):\n%s", want, rec.Body.String())
 	}
 }
+
+// After a switch is replaced or relinked, the address saved on the device is the old one's.
+func TestControllerActionsUseTheLiveAddress(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	devices, err := st.ListAllDevices(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dev := range devices {
+		ld, ok := srv.liveDeviceForMounted(dev)
+		if !ok || ld.MAC == "" {
+			continue
+		}
+		dev.MAC = "02:00:00:00:00:01"
+		if got := srv.actionMAC(dev); got != ld.MAC {
+			t.Errorf("action on %s goes to %s, want the live address %s", dev.Name, got, ld.MAC)
+		}
+		dev.ExternalID = "gone"
+		if got := srv.actionMAC(dev); got != dev.MAC {
+			t.Errorf("without live data, action goes to %q, want the saved address", got)
+		}
+		return
+	}
+	t.Fatal("no linked live device in the demo data")
+}

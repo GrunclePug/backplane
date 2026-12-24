@@ -273,6 +273,7 @@ type ImportSummary struct {
 	RedactedIntegrations int
 	Racks                int
 	Devices              int
+	UnlinkedDevices      int // copies of a device that is already linked to the same live device
 	Ports                int
 	Cables               int
 	Networks             int
@@ -1589,6 +1590,19 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 					intID = sql.NullInt64{Int64: iid, Valid: true}
 				}
 			}
+			externalID := strings.TrimSpace(bd.ExternalID)
+			if mode == ImportModeMerge && intID.Valid && externalID != "" {
+				var taken int
+				if err := tx.QueryRowContext(ctx,
+					`SELECT COUNT(*) FROM devices WHERE integration_id = ? AND external_id = ?`, intID, externalID,
+				).Scan(&taken); err != nil {
+					return ImportSummary{}, fmt.Errorf("check live link of %q: %w", bd.Name, err)
+				}
+				if taken > 0 {
+					intID, externalID = sql.NullInt64{}, ""
+					summary.UnlinkedDevices++
+				}
+			}
 			cat := strings.TrimSpace(bd.Category)
 			if cat == "" {
 				cat = "server"
@@ -1614,7 +1628,7 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 				bd.UPosition, bd.UHeight, face, bd.DepthMM, bd.WeightKG, bd.WattageW, faceStyle,
 				strings.TrimSpace(bd.MgmtIP), sanitizeSafeURL(bd.MgmtURL, false),
 				strings.ToLower(strings.TrimSpace(bd.MAC)), strings.TrimSpace(bd.Serial), bd.Notes,
-				intID, strings.TrimSpace(bd.ExternalID),
+				intID, externalID,
 			)
 			if err != nil {
 				return ImportSummary{}, fmt.Errorf("insert device %q: %w", bd.Name, err)

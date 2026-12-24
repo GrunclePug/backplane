@@ -132,6 +132,9 @@ func (s *Server) handleImportConfigJSON(w http.ResponseWriter, r *http.Request) 
 
 	msg := fmt.Sprintf("Imported (%s): %d racks, %d devices, %d cables, %d networks, %d probes, %d dashboards, %d hosts",
 		summary.Mode, summary.Racks, summary.Devices, summary.Cables, summary.Networks, summary.Probes, summary.Dashboards, summary.ManagedHosts)
+	if summary.UnlinkedDevices > 0 {
+		msg += fmt.Sprintf(" (%d imported without their live link, which another device already has)", summary.UnlinkedDevices)
+	}
 	if summary.RedactedIntegrations > 0 {
 		msg += fmt.Sprintf(" (%d integration(s) disabled until API keys are re-entered)", summary.RedactedIntegrations)
 	}

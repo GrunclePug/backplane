@@ -36,6 +36,15 @@ func (s *Server) liveDeviceForMounted(dev store.Device) (store.LiveDevice, bool)
 	return s.ints.Live().GetLiveDevice(*dev.IntegrationID, dev.ExternalID)
 }
 
+// actionMAC is the address a controller action is sent to: the linked live device's when it
+// is known, because the saved one can belong to hardware that has since been replaced.
+func (s *Server) actionMAC(dev store.Device) string {
+	if ld, ok := s.liveDeviceForMounted(dev); ok && ld.MAC != "" {
+		return ld.MAC
+	}
+	return dev.MAC
+}
+
 func splitActionOutcome(res integrations.ActionResult, err error) (string, string) {
 	if err != nil {
 		return "", err.Error()
@@ -63,15 +72,10 @@ func (s *Server) handleActionRestartDevice(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "device does not support remote restart", http.StatusBadRequest)
 		return
 	}
-	mac := dev.MAC
-	if mac == "" {
-		mac = ld.MAC
-	}
-
 	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, dev.Name, integrations.ActionRequest{
 		Action:     "restart_device",
 		ExternalID: dev.ExternalID,
-		MAC:        mac,
+		MAC:        s.actionMAC(dev),
 	})
 	okMsg, errStr := splitActionOutcome(res, actErr)
 	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
@@ -109,15 +113,10 @@ func (s *Server) handleActionLocateDevice(w http.ResponseWriter, r *http.Request
 	if raw := strings.TrimSpace(r.FormValue("enable")); raw != "" {
 		enable = raw == "1" || strings.EqualFold(raw, "true")
 	}
-	mac := dev.MAC
-	if mac == "" {
-		mac = ld.MAC
-	}
-
 	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, dev.Name, integrations.ActionRequest{
 		Action:     "locate_device",
 		ExternalID: dev.ExternalID,
-		MAC:        mac,
+		MAC:        s.actionMAC(dev),
 		Enable:     enable,
 	})
 	okMsg, errStr := splitActionOutcome(res, actErr)
@@ -242,7 +241,7 @@ func (s *Server) handleActionPoECycle(w http.ResponseWriter, r *http.Request) {
 		Action:     "power_cycle_port",
 		ExternalID: dev.ExternalID,
 		PortIdx:    portIdx,
-		MAC:        dev.MAC,
+		MAC:        s.actionMAC(dev),
 	})
 	okMsg, errStr := splitActionOutcome(res, actErr)
 
@@ -267,18 +266,11 @@ func (s *Server) handleActionTogglePoE(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = r.ParseForm()
 	enable := strings.EqualFold(strings.TrimSpace(r.FormValue("state")), "on")
-	mac := dev.MAC
-	if mac == "" {
-		if ld, ok := s.liveDeviceForMounted(dev); ok {
-			mac = ld.MAC
-		}
-	}
-
 	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, fmt.Sprintf("%s:P%d", dev.Name, portIdx), integrations.ActionRequest{
 		Action:     "toggle_poe_port",
 		ExternalID: dev.ExternalID,
 		PortIdx:    portIdx,
-		MAC:        mac,
+		MAC:        s.actionMAC(dev),
 		Enable:     enable,
 	})
 	okMsg, errStr := splitActionOutcome(res, actErr)
@@ -304,18 +296,11 @@ func (s *Server) handleActionTogglePortAdmin(w http.ResponseWriter, r *http.Requ
 	}
 	_ = r.ParseForm()
 	enable := strings.EqualFold(strings.TrimSpace(r.FormValue("state")), "enable")
-	mac := dev.MAC
-	if mac == "" {
-		if ld, ok := s.liveDeviceForMounted(dev); ok {
-			mac = ld.MAC
-		}
-	}
-
 	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, fmt.Sprintf("%s:P%d", dev.Name, portIdx), integrations.ActionRequest{
 		Action:     "toggle_port_admin",
 		ExternalID: dev.ExternalID,
 		PortIdx:    portIdx,
-		MAC:        mac,
+		MAC:        s.actionMAC(dev),
 		Enable:     enable,
 	})
 	okMsg, errStr := splitActionOutcome(res, actErr)
@@ -379,18 +364,11 @@ func (s *Server) handleOutletControl(w http.ResponseWriter, r *http.Request, act
 		http.Error(w, "outlet does not support on/off switching", http.StatusBadRequest)
 		return
 	}
-	mac := dev.MAC
-	if mac == "" {
-		if ld, ok := s.liveDeviceForMounted(dev); ok {
-			mac = ld.MAC
-		}
-	}
-
 	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, fmt.Sprintf("%s:Outlet%d (%s)", dev.Name, outletIdx, target.Name), integrations.ActionRequest{
 		Action:     action,
 		ExternalID: dev.ExternalID,
 		OutletIdx:  outletIdx,
-		MAC:        mac,
+		MAC:        s.actionMAC(dev),
 		Enable:     enable,
 	})
 	okMsg, errStr := splitActionOutcome(res, actErr)

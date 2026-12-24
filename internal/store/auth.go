@@ -1323,27 +1323,40 @@ func (s *Store) ListUserSessions(ctx context.Context, userID int64, currentSessi
 	return out, rows.Err()
 }
 
-// RevokeUserSession deletes a single session owned by userID.
+// RevokeUserSession deletes a single session owned by userID and cancels the Fleet work it queued.
 func (s *Store) RevokeUserSession(ctx context.Context, userID int64, targetTokenHash string) (bool, error) {
-	res, err := s.write.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ? AND user_id = ?`, targetTokenHash, userID)
-	if err != nil {
-		return false, fmt.Errorf("revoke session: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	n, err := s.revokeSessions(ctx, `user_id = ? AND token_hash = ?`, userID, targetTokenHash)
+	return n > 0, err
 }
 
-// RevokeOtherSessions deletes every session belonging to userID except currentSessionRaw.
+// RevokeOtherSessions deletes every session belonging to userID except currentSessionRaw and
+// cancels the Fleet work they queued.
 func (s *Store) RevokeOtherSessions(ctx context.Context, userID int64, currentSessionRaw string) (int64, error) {
-	res, err := s.write.ExecContext(ctx,
-		`DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`,
-		userID, hashToken(currentSessionRaw),
-	)
+	return s.revokeSessions(ctx, `user_id = ? AND token_hash <> ?`, userID, hashToken(currentSessionRaw))
+}
+
+// revokeSessions deletes the sessions matching where. An update batch outlives its session on
+// purpose, so that locking the screen doesn't stop it, but revoking means the session may be
+// in someone else's hands: jobs that haven't started are cancelled with it.
+func (s *Store) revokeSessions(ctx context.Context, where string, args ...any) (int64, error) {
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("revoke other sessions: %w", err)
+		return 0, fmt.Errorf("begin revoke sessions tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE fleet_jobs SET status = 'cancelled', error_text = 'the session that started it was revoked', finished_at = ?
+		 WHERE status = 'queued' AND session_token_hash IN (SELECT token_hash FROM sessions WHERE `+where+`)`,
+		append([]any{time.Now().UTC()}, args...)...,
+	); err != nil {
+		return 0, fmt.Errorf("cancel jobs of revoked sessions: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE `+where, args...)
+	if err != nil {
+		return 0, fmt.Errorf("revoke sessions: %w", err)
 	}
 	n, _ := res.RowsAffected()
-	return n, nil
+	return n, tx.Commit()
 }
 
 // CountUnusedRecoveryCodes returns how many unused single-use recovery codes remain for userID.

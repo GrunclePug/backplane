@@ -1144,7 +1144,14 @@ func (c *Coordinator) execMergePlan(ctx context.Context, host store.ManagedHost,
 		return
 	}
 
-	auditID, _ := c.store.RecordAudit(ctx, job.Actor, "fleet_merge_plan", "managed_host", host.Name, fmt.Sprintf("merge --ff-only %s", shortSHA(pinnedSHA)), "running")
+	auditID, auditErr := c.store.RecordAudit(ctx, job.Actor, "fleet_merge_plan", "managed_host", host.Name, fmt.Sprintf("merge --ff-only %s", shortSHA(pinnedSHA)), "running")
+	if auditErr != nil {
+		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
+			Status:    "failed",
+			ErrorText: "failed to record audit intent before dispatch: " + auditErr.Error(),
+		})
+		return
+	}
 
 	mergeRes, mergeErr := bpssh.RunShell(ctx, c.dialer, sshTarget(host), script, c.mutOpts(handle))
 	// Clear detach handle as soon as Phase 1 finishes so DetachJob cannot invoke a closed SSH handle during Phase 2.
@@ -1259,7 +1266,14 @@ func (c *Coordinator) execApply(ctx context.Context, host store.ManagedHost, job
 	}
 
 	detail := fmt.Sprintf("%s %s plan=%s", action, job.TargetRef, shortSHA(job.ExpectedPlanHash))
-	auditID, _ := c.store.RecordAudit(ctx, job.Actor, "fleet_"+action, "managed_host", host.Name, strings.TrimSpace(detail), "running")
+	auditID, auditErr := c.store.RecordAudit(ctx, job.Actor, "fleet_"+action, "managed_host", host.Name, strings.TrimSpace(detail), "running")
+	if auditErr != nil {
+		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
+			Status:    "failed",
+			ErrorText: "failed to record audit intent before dispatch: " + auditErr.Error(),
+		})
+		return
+	}
 
 	res, runErr := c.dialer.Run(ctx, sshTarget(host), cmd, c.mutOpts(handle))
 	handle.setDetach(nil)
