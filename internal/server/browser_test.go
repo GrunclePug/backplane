@@ -27,6 +27,7 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/log"
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
@@ -53,6 +54,7 @@ type browserEnv struct {
 	problems []string
 	held     map[string]*heldAnswer // by path
 	down     bool                   // every request loses its connection
+	replaced http.Handler           // answers instead of the server
 }
 
 // heldAnswer is an answer the server has decided on but not sent yet.
@@ -94,9 +96,20 @@ func (e *browserEnv) setDown(down bool) {
 	e.down = down
 }
 
-func (e *browserEnv) serveHeld(next http.Handler) http.Handler {
+// replace has another handler answer from now on, or the server again if it is nil.
+func (e *browserEnv) replace(h http.Handler) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.replaced = h
+}
+
+func (e *browserEnv) serveHeld(server http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next := server
 		e.mu.Lock()
+		if e.replaced != nil {
+			next = e.replaced
+		}
 		h, down := e.held[r.URL.Path], e.down
 		delete(e.held, r.URL.Path)
 		e.mu.Unlock()
@@ -474,19 +487,44 @@ func (e *browserEnv) unlock(t *testing.T) {
 // (25 seconds at most), so until then a page finds out when a request of its own is refused.
 func (e *browserEnv) lockUnnoticed(t *testing.T) {
 	t.Helper()
+	if ok, err := e.st.LockSession(t.Context(), e.sessionToken(t)); err != nil || !ok {
+		t.Fatalf("lock session: %v %v", ok, err)
+	}
+}
+
+// endUnnoticed ends the session in the same way, as -reset-2fa or another device does.
+func (e *browserEnv) endUnnoticed(t *testing.T) {
+	t.Helper()
+	if err := e.st.DeleteSession(t.Context(), e.sessionToken(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *browserEnv) sessionToken(t *testing.T) string {
+	t.Helper()
 	res, err := chromedp.Call(e.ctx, network.GetCookies, network.GetCookiesParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range res.Cookies {
 		if c.Name == sessionCookieName {
-			if ok, err := e.st.LockSession(t.Context(), c.Value); err != nil || !ok {
-				t.Fatalf("lock session: %v %v", ok, err)
-			}
-			return
+			return c.Value
 		}
 	}
 	t.Fatal("no session cookie")
+	return ""
+}
+
+// signIn signs in again on the sign-in page that is open.
+func (e *browserEnv) signIn(t *testing.T) {
+	t.Helper()
+	e.exec(t, `(() => {
+		const form = document.querySelector('form[action="/login"]');
+		form.querySelector('input[name="username"]').value = "browseradmin";
+		form.querySelector('input[name="password"]').value = "browserpass123";
+		form.requestSubmit();
+	})()`)
+	e.waitJS(t, `location.pathname === "/" && document.documentElement.dataset.bpReady === "1"`, "signed in")
 }
 
 // newTab opens another tab of the same browser, so with the same session.
@@ -1171,8 +1209,9 @@ func TestBrowser(t *testing.T) {
 				}
 				env.exec(t, tc.send)
 				env.waitJS(t, `window.__bp.refused === 1`, "refusal")
-				if !eval[bool](t, env, locked) {
-					t.Fatal("no lock screen for a locked session")
+				env.waitJS(t, locked, "lock screen for a locked session")
+				if !eval[bool](t, env, pageLive) {
+					t.Error("only the end of the event stream opened the lock screen")
 				}
 				env.unlock(t)
 			})
@@ -1200,13 +1239,15 @@ func TestBrowser(t *testing.T) {
 			t.Helper()
 			env.openLive(t, path)
 			env.exec(t, `(() => {
-				const bp = window.__bp = { asked: [], told: 0, sent: [], signedOut: false };
+				const bp = window.__bp = { asked: [], told: 0, sent: [] };
+				// A page without an event stream also asks from time to time while it is visible.
+				Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
 				const send = window.fetch;
 				window.fetch = async (url, init) => {
 					const path = new URL(url, location).pathname;
 					bp.sent.push(path);
 					if (path === "/home/badge") bp.asked.push(performance.now());
-					const res = await (bp.signedOut ? send("/login") : send(url, init));
+					const res = await send(url, init);
 					if (path === "/home/badge") setTimeout(() => bp.told++);
 					return res;
 				};
@@ -1265,6 +1306,11 @@ func TestBrowser(t *testing.T) {
 			})()`)
 			env.waitJS(t, locked, "lock screen when the tab is shown again")
 			env.unlock(t)
+			open(t, planPath)
+			env.lockUnnoticed(t)
+			env.exec(t, `window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))`)
+			env.waitJS(t, locked, "lock screen when the browser takes the page out of its cache")
+			env.unlock(t)
 
 			// The browser may take this page out of its cache.
 			env.openLive(t, "/racks/1")
@@ -1291,6 +1337,22 @@ func TestBrowser(t *testing.T) {
 				t.Error("the page opened in a locked session")
 			}
 			env.unlock(t)
+		})
+
+		t.Run("not because of an answer from before the unlock", func(t *testing.T) {
+			other.run(t, chromedp.Navigate("about:blank")) // only the first tab asks
+			open(t, planPath)
+			env.lock(t)
+			h := env.hold("/home/badge")
+			env.exec(t, `new BroadcastChannel("bp-session").postMessage("open")`)
+			h.decided(t, http.StatusLocked)
+			env.unlock(t)
+			env.exec(t, `window.__bp.told = 0`)
+			close(h.release)
+			env.waitJS(t, `window.__bp.told === 2 || `+locked, "late answer, and page asked again")
+			if eval[bool](t, env, locked) {
+				t.Error("the lock screen is back")
+			}
 		})
 
 		t.Run("not while another tab is in use", func(t *testing.T) {
@@ -1349,6 +1411,9 @@ func TestBrowser(t *testing.T) {
 			if eval[bool](t, env, locked) {
 				t.Error("lock screen after a restart")
 			}
+			if path := eval[string](t, env, `location.pathname`); path != "/racks/1" {
+				t.Errorf("a restart led to %s", path)
+			}
 		})
 
 		// drag drops one part of the rack on another.
@@ -1385,8 +1450,8 @@ func TestBrowser(t *testing.T) {
 				}
 				env.exec(t, `(() => { `+tc.js+` })()`)
 				env.waitJS(t, locked, "lock screen after "+tc.name)
-				if sent := eval[[]string](t, env, `window.__bp.sent`); len(sent) != 1 || !strings.HasSuffix(sent[0], tc.path) {
-					t.Errorf("the page sent %q, want only %s", sent, tc.path)
+				if sent := eval[[]string](t, env, `window.__bp.sent`); len(sent) != 2 || !strings.HasSuffix(sent[0], tc.path) || sent[1] != "/home/badge" {
+					t.Errorf("the page sent %q, want %s and one question", sent, tc.path)
 				}
 				if msg := eval[string](t, env, `document.getElementById("bp-toast")?.textContent || ""`); msg != "" {
 					t.Errorf("the page also says %q", msg)
@@ -1417,6 +1482,28 @@ func TestBrowser(t *testing.T) {
 			}
 		})
 
+		t.Run("a lock that arrives after the question", func(t *testing.T) {
+			open(t, planPath)
+			other.run(t, chromedp.Navigate("about:blank"))
+			lock := env.holdBack("/account/lock", true)
+			env.lock(t)
+			h := env.hold("/home/badge")
+			env.exec(t, `new BroadcastChannel("bp-session").postMessage("open")`)
+			h.decided(t, http.StatusOK)
+			env.exec(t, `(() => {
+				window.__news = [];
+				new BroadcastChannel("bp-session").onmessage = (e) => window.__news.push(e.data);
+			})()`)
+			close(lock.release)
+			env.waitJS(t, `window.__news.includes("locked")`, "answer to the lock")
+			close(h.release)
+			env.waitJS(t, `window.__bp.told === 1`, "late answer")
+			if !eval[bool](t, env, locked) {
+				t.Error("the page opened in a locked session")
+			}
+			env.unlock(t)
+		})
+
 		t.Run("a lock that arrives after unlocking", func(t *testing.T) {
 			open(t, planPath)
 			h := env.holdBack("/account/lock", true)
@@ -1433,21 +1520,191 @@ func TestBrowser(t *testing.T) {
 			env.unlock(t)
 		})
 
-		t.Run("a lock that ended at the login page", func(t *testing.T) {
-			open(t, planPath)
-			env.exec(t, `window.__bp.signedOut = true`)
-			env.lock(t)
-			env.exec(t, `window.__bp.signedOut = false`)
-			other.openLive(t, "/racks/1")
-			env.waitJS(t, `window.__bp.told === 1`, "page asked because of the other tab")
-			if !eval[bool](t, env, locked) {
-				t.Error("the page opened without a password")
+		for _, p := range env.takeProblems() {
+			if !strings.Contains(p, "status of 423 (Locked)") && !strings.Contains(p, "net::ERR_") {
+				t.Errorf("browser problem: %s", p)
 			}
-			env.unlock(t)
+		}
+	})
+
+	t.Run("a page notices that its session has ended", func(t *testing.T) {
+		const signIn = `location.pathname === "/login" && document.documentElement.dataset.bpReady === "1"`
+		const signOut = `document.querySelector('nav form[action="/logout"]').requestSubmit()`
+		const newPassword = `(() => {
+			const form = document.querySelector('form[action="/account/password"]');
+			for (const input of form.querySelectorAll("input")) input.value = "browserpass123";
+			form.requestSubmit();
+		})()`
+		other := env.newTab(t)
+		plan, err := env.st.CreateRack(ctx, store.Rack{SiteID: 1, Name: "Next plan", UHeight: 12, Mode: "blueprint"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		planPath := fmt.Sprintf("/racks/%d", plan.ID) // has no event stream
+
+		for _, tc := range []struct{ name, path string }{{"a rack", "/racks/1"}, {"a page without an event stream", planPath}} {
+			t.Run("signed out in another tab, "+tc.name, func(t *testing.T) {
+				env.openLive(t, tc.path)
+				env.exec(t, `Object.defineProperty(document, "hidden", { get: () => true })`) // no question without news
+				other.openLive(t, "/account")
+				other.exec(t, signOut)
+				env.waitJS(t, signIn, "sign-in page")
+				other.waitJS(t, signIn, "sign-in page in the other tab")
+				env.signIn(t)
+				other.waitJS(t, `location.pathname === "/"`, "other tab signed in as well")
+			})
+		}
+		t.Run("signed out in another tab, lock screen", func(t *testing.T) {
+			env.openLive(t, "/racks/1")
+			other.openLive(t, "/racks/1")
+			other.lock(t)
+			env.waitJS(t, `!document.getElementById("bp-lock-overlay").hidden`, "lock screen in the first tab")
+			other.exec(t, `document.querySelector('#bp-lock-overlay form[action="/logout"]').requestSubmit()`)
+			env.waitJS(t, signIn, "sign-in page")
+			env.signIn(t)
+		})
+
+		t.Run("signed out here, and back again", func(t *testing.T) {
+			other.run(t, chromedp.Navigate("about:blank")) // from here on only one tab asks
+			env.openLive(t, "/racks/1")
+			env.exec(t, signOut)
+			env.waitJS(t, signIn, "sign-in page")
+			start := time.Now()
+			env.exec(t, `history.back()`)
+			env.waitJS(t, `!(`+signIn+`)`, "page from before")
+			env.waitJS(t, signIn, "sign-in page again")
+			if d := time.Since(start); d > 15*time.Second {
+				t.Errorf("the page stayed for %s", d)
+			}
+			env.signIn(t)
+		})
+
+		t.Run("when only the event stream ends", func(t *testing.T) {
+			env.openLive(t, "/racks/1")
+			env.endUnnoticed(t)
+			env.broker.Publish("session-revoked:1", "")
+			env.waitJS(t, signIn, "sign-in page")
+			env.signIn(t)
+		})
+
+		t.Run("without an event stream and without news", func(t *testing.T) {
+			script, err := chromedp.Call(env.ctx, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: `{
+				Object.defineProperty(document, "hidden", { get: () => false });
+				const every = window.setInterval;
+				window.setInterval = (run, ms, ...args) => every(run, ms === 25000 ? 250 : ms, ...args);
+			}`})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.openLive(t, planPath)
+			if _, err := chromedp.Call(env.ctx, page.RemoveScriptToEvaluateOnNewDocument, page.RemoveScriptToEvaluateOnNewDocumentParams(script)); err != nil {
+				t.Fatal(err)
+			}
+			env.endUnnoticed(t)
+			env.waitJS(t, signIn, "sign-in page")
+			env.signIn(t)
+		})
+
+		for _, tc := range []struct{ name, js string }{
+			{"entering the password", `(() => {
+				const form = document.querySelector('#bp-lock-overlay form[data-lock-form="password"]');
+				form.querySelector('input[name="credential"]').value = "browserpass123";
+				form.requestSubmit();
+			})()`},
+			{"locking", `document.querySelector("[data-bp-lock-now]").click()`},
+			{"placing a device", `(() => {
+				const rack = document.getElementById("rack-elevations-live");
+				const dataTransfer = new DataTransfer();
+				document.querySelector('[data-drag-template-id][data-u-height="1"]').dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer }));
+				rack.querySelector('[data-drop-u][data-drop-face="front"]').dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+			})()`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				env.openLive(t, "/racks/1")
+				if tc.name == "entering the password" {
+					env.lock(t)
+				}
+				env.endUnnoticed(t)
+				h := env.hold("/home/badge")
+				env.exec(t, tc.js)
+				h.decided(t, http.StatusUnauthorized)
+				if msg := eval[string](t, env, `[...document.querySelectorAll("#bp-toast, #bp-lock-overlay [data-lock-error]")].map((el) => el.textContent.trim()).join("")`); msg != "" {
+					t.Errorf("the page says %q", msg)
+				}
+				close(h.release)
+				env.waitJS(t, signIn, "sign-in page")
+				env.signIn(t)
+			})
+		}
+
+		t.Run("not when another tab changes the password", func(t *testing.T) {
+			// The first answer still belongs to the old cookie. The page asks again once the new one is there.
+			env.openLive(t, "/racks/1")
+			env.exec(t, `(() => {
+				const bp = window.__bp = { told: [], refused: 0 };
+				document.addEventListener("htmx:response:error", () => setTimeout(() => bp.refused++));
+				const newCookie = new Promise((done) => bp.newCookie = done);
+				const send = window.fetch;
+				window.fetch = async (url, init) => {
+					const question = new URL(url, location).pathname === "/home/badge";
+					if (question && bp.told.length) await newCookie;
+					const res = await send(url, init);
+					if (question) setTimeout(() => bp.told.push(res.status));
+					return res;
+				};
+			})()`)
+			other.openLive(t, "/account")
+			h := env.hold("/account/password")
+			other.exec(t, newPassword)
+			h.decided(t, http.StatusSeeOther)
+			env.waitJS(t, `window.__bp.told.length === 1`, "answer for the old cookie")
+			env.exec(t, `window.htmx.trigger(document.querySelector('#rack-elevations-live button[data-port-id][id^="rk-front-port-"]'), "click")`)
+			env.waitJS(t, `window.__bp.refused === 1`, "htmx request with the old cookie")
+			close(h.release)
+			other.waitJS(t, `location.search.startsWith("?ok=")`, "password changed")
+			env.exec(t, `window.__bp.newCookie()`)
+			env.waitJS(t, `window.__bp.told.length >= 2 && `+pageLive, "page live again")
+			if told := eval[[]int](t, env, `window.__bp.told`); told[0] != http.StatusUnauthorized || told[1] != http.StatusOK {
+				t.Errorf("the server answered %d, want 401 and then 200", told)
+			}
+		})
+
+		t.Run("not while the next page is on its way", func(t *testing.T) {
+			// The page closes its event stream when it leaves, and opens it again after a second.
+			other.run(t, chromedp.Navigate("about:blank"))
+			env.openLive(t, "/account")
+			h := env.hold("/account/password")
+			asked := env.hold("/home/badge")
+			env.exec(t, newPassword)
+			h.decided(t, http.StatusSeeOther)
+			for range 2 {
+				asked.decided(t, http.StatusUnauthorized)
+				next := env.hold("/home/badge")
+				close(asked.release)
+				asked = next
+			}
+			asked.decided(t, http.StatusUnauthorized) // two answers were not enough to leave
+			close(asked.release)
+			close(h.release)
+			env.waitJS(t, `location.pathname === "/account" && location.search.startsWith("?ok=")`, "answer to the form")
+		})
+
+		t.Run("on a server with new data", func(t *testing.T) {
+			env.openLive(t, "/racks/1")
+			st, err := store.Open(ctx, filepath.Join(t.TempDir(), "new.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			env.replace(New(config.Config{SessionTTL: time.Hour}, st, env.ints, nil, env.broker, slog.New(slog.DiscardHandler), "0.0.0-browser").Handler())
+			defer env.replace(nil)
+			env.ts.CloseClientConnections()
+			env.waitJS(t, `location.pathname === "/setup" && document.documentElement.dataset.bpReady === "1"`, "setup page")
 		})
 
 		for _, p := range env.takeProblems() {
-			if !strings.Contains(p, "status of 423 (Locked)") && !strings.Contains(p, "net::ERR_") {
+			if !strings.Contains(p, "status of 401 (Unauthorized)") && !strings.Contains(p, "status of 423 (Locked)") &&
+				!strings.Contains(p, "net::ERR_") && !strings.Contains(p, "EventSource's response has a MIME type") {
 				t.Errorf("browser problem: %s", p)
 			}
 		}
