@@ -446,6 +446,10 @@ func (s *Server) handleFleetCreateHost(w http.ResponseWriter, r *http.Request) {
 		devID = &id
 	}
 
+	if allowApply && !s.verifyOptionalFleet2FA(w, r, sess, "/fleet") {
+		return
+	}
+
 	allowAutoAUR := allowApply && r.FormValue("allow_auto_approve_clean_aur") == "1"
 	host, err := s.store.CreateManagedHost(r.Context(), store.ManagedHost{
 		Name:                     r.FormValue("name"),
@@ -524,6 +528,11 @@ func (s *Server) handleFleetUpdateHost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		devID = &id
+	}
+
+	grantsMore := (allowApply && !existing.AllowRemoteApply) || (allowAutoAUR && !existing.AllowAutoApproveCleanAUR)
+	if grantsMore && !s.verifyOptionalFleet2FA(w, r, sess, fmt.Sprintf("/fleet?host=%d&tab=settings", hostID)) {
+		return
 	}
 
 	updated, err := s.store.UpdateManagedHost(r.Context(), store.ManagedHost{
@@ -829,9 +838,11 @@ func fleetReturnDest(r *http.Request, hostID int64) string {
 }
 
 func (s *Server) verifyOptionalFleet2FA(w http.ResponseWriter, r *http.Request, sess store.Session, errDest string) bool {
-	if !sess.Effective2FAOnFleet() {
-		return true
-	}
+	return !sess.Effective2FAOnFleet() || s.verify2FACode(w, r, sess, errDest, "fleet")
+}
+
+// verify2FACode checks the form's totp_code. When it returns false it has already replied.
+func (s *Server) verify2FACode(w http.ResponseWriter, r *http.Request, sess store.Session, errDest, area string) bool {
 	userKey := fmt.Sprintf("user:%d", sess.UserID)
 	if allowed, _ := s.totpLimiter.Allow(userKey); !allowed {
 		w.Header().Set("Retry-After", "300")
@@ -840,11 +851,11 @@ func (s *Server) verifyOptionalFleet2FA(w http.ResponseWriter, r *http.Request, 
 	}
 	code := strings.TrimSpace(r.FormValue("totp_code"))
 	if code == "" {
-		fleetActionReply(w, r, errDest, "err", "Enter your 6-digit 2FA code to confirm this remote Fleet action.")
+		fleetActionReply(w, r, errDest, "err", "Enter your 6-digit 2FA code to confirm this action.")
 		return false
 	}
 	if err := s.store.VerifyUserTOTPOnly(r.Context(), sess.UserID, code, true); err != nil {
-		s.recordAuditBestEffort(r.Context(), sess.Username, "fleet_2fa", "fleet", sess.Username, err.Error(), "denied")
+		s.recordAuditBestEffort(r.Context(), sess.Username, area+"_2fa", area, sess.Username, err.Error(), "denied")
 		fleetActionReply(w, r, errDest, "err", "Invalid 2FA verification code.")
 		return false
 	}

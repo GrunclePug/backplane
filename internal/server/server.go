@@ -287,9 +287,9 @@ func (s *Server) routes() {
 	auth("GET /backups", s.handleBackupsPage)
 	auth("GET /backups/config.json", s.handleExportConfigJSON)
 	auth("POST /backups/config/import", s.handleImportConfigJSON)
-	auth("GET /backups/sqlite", s.handleDownloadSQLiteBackup)
+	auth("POST /backups/sqlite", s.handleDownloadSQLiteBackup)
 	auth("POST /backups/snapshots", s.handleCreateSnapshot)
-	auth("GET /backups/snapshots/{name}", s.handleDownloadSnapshot)
+	auth("POST /backups/snapshots/{name}/download", s.handleDownloadSnapshot)
 	auth("POST /backups/snapshots/{name}/delete", s.handleDeleteSnapshot)
 }
 

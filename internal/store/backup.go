@@ -286,6 +286,10 @@ type ImportSummary struct {
 // VacuumInto writes a consistent, standalone SQLite hot backup of the live database
 // to destPath using SQLite's VACUUM INTO statement.
 func (s *Store) VacuumInto(ctx context.Context, destPath string) error {
+	return vacuumInto(ctx, s.read, destPath)
+}
+
+func vacuumInto(ctx context.Context, db *sql.DB, destPath string) error {
 	destPath = strings.TrimSpace(destPath)
 	if destPath == "" {
 		return errors.New("destination path is required")
@@ -307,7 +311,7 @@ func (s *Store) VacuumInto(ctx context.Context, destPath string) error {
 	}
 	tmpPath := filepath.Join(stageDir, "snapshot.db")
 
-	if _, err := s.read.ExecContext(ctx, `VACUUM INTO ?`, tmpPath); err != nil {
+	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmpPath); err != nil {
 		return fmt.Errorf("sqlite vacuum into: %w", err)
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
@@ -480,32 +484,39 @@ func isValidSnapshotName(name string) bool {
 	return true
 }
 
-// RunSnapshotLoop takes periodic SQLite hot snapshots into backupDir until ctx is canceled.
+// snapshotRetry is how soon a failed scheduled snapshot is tried again.
+const snapshotRetry = 10 * time.Minute
+
+// RunSnapshotLoop keeps a SQLite snapshot no older than interval in backupDir until ctx is
+// canceled. The schedule follows the newest snapshot rather than the process, so restarts
+// don't postpone it.
 func (s *Store) RunSnapshotLoop(ctx context.Context, backupDir string, interval time.Duration, keep int, logger *slog.Logger) {
 	if strings.TrimSpace(backupDir) == "" || interval <= 0 {
 		return
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
 	for {
+		var wait time.Duration
+		if snaps, err := ListSnapshots(backupDir); err == nil && len(snaps) > 0 {
+			wait = max(0, interval-time.Since(snaps[0].ModTime))
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			snapCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			info, err := s.CreateSnapshot(snapCtx, backupDir, keep)
-			cancel()
-			if err != nil {
-				if logger != nil {
-					logger.Warn("scheduled sqlite snapshot failed", "dir", backupDir, "err", err)
-				}
-				continue
-			}
-			if logger != nil {
-				logger.Info("scheduled sqlite snapshot created", "file", info.Name, "bytes", info.SizeBytes)
-			}
+		case <-time.After(wait):
 		}
+		snapCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		info, err := s.CreateSnapshot(snapCtx, backupDir, keep)
+		cancel()
+		if err != nil {
+			logger.Warn("scheduled sqlite snapshot failed", "dir", backupDir, "err", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(min(interval, snapshotRetry)):
+			}
+			continue
+		}
+		logger.Info("scheduled sqlite snapshot created", "file", info.Name, "bytes", info.SizeBytes)
 	}
 }
 
@@ -923,9 +934,11 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 	}
 	_ = pRows.Close()
 
-	// 7. Dashboards & Widgets (access_token omitted; numeric rack_id/device_id lifted to portable refs)
+	// 7. Dashboards & Widgets (numeric rack_id/device_id lifted to portable refs). Access tokens
+	// are secrets and stay out, so a dashboard that needs one is exported as private: restoring
+	// it as public would drop the token and open it to everyone.
 	dRows, err := tx.QueryContext(ctx,
-		`SELECT id, name, slug, description, is_public, refresh_sec, columns FROM dashboards ORDER BY id`,
+		`SELECT id, name, slug, description, is_public AND access_token = '', refresh_sec, columns FROM dashboards ORDER BY id`,
 	)
 	if err != nil {
 		return ConfigBundle{}, fmt.Errorf("export dashboards: %w", err)

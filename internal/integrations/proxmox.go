@@ -363,6 +363,7 @@ func (p *ProxmoxProvider) populateNodeHardware(ctx context.Context, client *http
 					IntegrationID:    cfg.ID,
 					DeviceExternalID: dev.ExternalID,
 					PortIdx:          idx + 1,
+					NameIsID:         true,
 					Name:             nif.Iface,
 					Connector:        conn,
 					State:            state,

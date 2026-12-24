@@ -2702,6 +2702,59 @@ func (s *Store) DeleteDeviceDrive(ctx context.Context, rackID, deviceID, driveID
 	return nil
 }
 
+// renumberPortsByName moves saved ports to the index their name now has in live, so a new
+// or missing interface can't hand a port's cables to its neighbour. Ports that live doesn't
+// know make room at the end. When no name matches, this is the first sync or every
+// interface was renamed, and the caller's matching by position is the better guess.
+func renumberPortsByName(ctx context.Context, tx *sql.Tx, saved []DevicePort, live []LivePort) (moved bool, err error) {
+	idxByName := make(map[string]int, len(live))
+	liveIdx := make(map[int]bool, len(live))
+	free := 0
+	for _, lp := range live {
+		idxByName[strings.TrimSpace(lp.Name)] = lp.PortIdx
+		liveIdx[lp.PortIdx] = true
+		free = max(free, lp.PortIdx)
+	}
+	target := make(map[int64]int, len(saved))
+	for _, p := range saved {
+		free = max(free, p.PortIdx)
+		if idx, ok := idxByName[p.Name]; ok && p.Kind != "power" {
+			target[p.ID] = idx
+			delete(idxByName, p.Name)
+		}
+	}
+	if len(target) == 0 {
+		return false, nil
+	}
+	for i := range saved {
+		p := &saved[i]
+		idx, known := target[p.ID]
+		if !known {
+			if !liveIdx[p.PortIdx] {
+				continue
+			}
+			free++
+			idx = free
+		}
+		if idx == p.PortIdx {
+			delete(target, p.ID)
+			continue
+		}
+		target[p.ID] = idx
+		p.PortIdx = idx
+		// Indexes are unique per device, so step aside first and settle below.
+		if _, err := tx.ExecContext(ctx, `UPDATE device_ports SET port_idx = ? WHERE id = ?`, -p.ID, p.ID); err != nil {
+			return false, fmt.Errorf("move port %d: %w", p.ID, err)
+		}
+	}
+	for id, idx := range target {
+		if _, err := tx.ExecContext(ctx, `UPDATE device_ports SET port_idx = ? WHERE id = ?`, idx, id); err != nil {
+			return false, fmt.Errorf("renumber port %d: %w", id, err)
+		}
+	}
+	return len(target) > 0, nil
+}
+
 // SyncDeviceHardwareFromLive reconciles a mounted device's stored ports (when syncPorts && len(livePorts) > 0)
 // and stored auto-discovered drives (when len(liveDrives) > 0) against live integration telemetry.
 // Existing port IDs, cables, port sides (front/rear/both), power outlets, and manually added drives are preserved.
@@ -2780,6 +2833,14 @@ func (s *Store) SyncDeviceHardwareFromLive(ctx context.Context, deviceID int64, 
 				return false, err
 			}
 			_ = rows.Close()
+
+			if cleanLive[0].NameIsID {
+				moved, err := renumberPortsByName(ctx, tx, existing, cleanLive)
+				if err != nil {
+					return false, err
+				}
+				changed = changed || moved
+			}
 
 			// Inherit prevailing face for newly inserted ports (e.g. if server ports were moved to Rear).
 			frontCnt, rearCnt, bothCnt := 0, 0, 0

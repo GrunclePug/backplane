@@ -586,6 +586,7 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 			IntegrationID:    cfg.ID,
 			DeviceExternalID: extID,
 			PortIdx:          i + 1,
+			NameIsID:         true,
 			Name:             name,
 			State:            state,
 			SpeedMbps:        speedMbps,

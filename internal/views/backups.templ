@@ -17,6 +17,17 @@ type BackupsViewData struct {
 	Snapshots      []store.SnapshotInfo
 }
 
+// databaseDownloadConfirm makes a download form ask for a 2FA code when the policy needs one.
+func databaseDownloadConfirm(meta PageMeta) templ.Attributes {
+	if !meta.Effective2FAOnSensitive() {
+		return nil
+	}
+	return templ.Attributes{
+		"data-confirm":      "Download the full database? It contains your API keys and 2FA secret.",
+		"data-confirm-totp": "true",
+	}
+}
+
 templ BackupsPage(meta PageMeta, data BackupsViewData) {
 	@AppShell(meta) {
 		<div class="border-b border-line pb-5 mb-6 flex flex-wrap items-end justify-between gap-4">
@@ -29,10 +40,12 @@ templ BackupsPage(meta PageMeta, data BackupsViewData) {
 					href="/backups/config.json"
 					class="rounded border border-line-strong bg-raised px-3.5 py-1.5 text-xs font-medium text-ink hover:border-accent transition-colors"
 				>Download JSON config</a>
-				<a
-					href="/backups/sqlite"
-					class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover transition-colors"
-				>Download SQLite (.db)</a>
+				<form method="POST" action="/backups/sqlite" { databaseDownloadConfirm(meta)... }>
+					<button
+						type="submit"
+						class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover transition-colors cursor-pointer"
+					>Download SQLite (.db)</button>
+				</form>
 			</div>
 		</div>
 		<!-- Current Configuration Inventory Summary -->
@@ -187,10 +200,13 @@ templ BackupsPage(meta PageMeta, data BackupsViewData) {
 											<td class="py-2 px-2.5 text-faint whitespace-nowrap">{ snap.ModTime.UTC().Format("2006-01-02 15:04") }</td>
 											<td class="py-2 px-3 text-right whitespace-nowrap">
 												<div class="inline-flex items-center gap-2 font-sans">
-													<a
-														href={ templ.SafeURL("/backups/snapshots/" + snap.Name) }
-														class="text-accent hover:underline"
-													>Download</a>
+													<form
+														method="POST"
+														action={ templ.SafeURL("/backups/snapshots/" + snap.Name + "/download") }
+														{ databaseDownloadConfirm(meta)... }
+													>
+														<button type="submit" class="text-accent hover:underline cursor-pointer">Download</button>
+													</form>
 													<form
 														method="POST"
 														action={ templ.SafeURL("/backups/snapshots/" + snap.Name + "/delete") }

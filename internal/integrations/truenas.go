@@ -382,6 +382,7 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 				IntegrationID:    cfg.ID,
 				DeviceExternalID: hostID,
 				PortIdx:          idx + 1,
+				NameIsID:         true,
 				Name:             nif.Name,
 				Connector:        conn,
 				State:            pState,

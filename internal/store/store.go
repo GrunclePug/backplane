@@ -57,7 +57,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	_ = os.Chmod(path, 0o600)
 
 	s := &Store{write: write}
-	if err := s.migrate(ctx); err != nil {
+	if err := s.migrate(ctx, path); err != nil {
 		_ = write.Close()
 		return nil, fmt.Errorf("migrate db: %w", err)
 	}
@@ -105,13 +105,17 @@ func readDSN(path string) string {
 	return fileURI(path) + "?mode=ro&_pragma=busy_timeout(5000)"
 }
 
+// preUpgradeSuffix names the copy of the database made before its schema changes. An older
+// Backplane can still open it.
+const preUpgradeSuffix = ".before-upgrade"
+
 type migration struct {
 	version int
 	name    string
 	sql     string
 }
 
-func (s *Store) migrate(ctx context.Context) error {
+func (s *Store) migrate(ctx context.Context, path string) error {
 	var current int
 	if err := s.write.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
 		return fmt.Errorf("read user_version: %w", err)
@@ -141,12 +145,15 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 		migs = append(migs, migration{version: ver, name: entry.Name(), sql: string(raw)})
 	}
+	migs = slices.DeleteFunc(migs, func(m migration) bool { return m.version <= current })
 	slices.SortFunc(migs, func(a, b migration) int { return a.version - b.version })
 
-	for _, m := range migs {
-		if m.version <= current {
-			continue
+	if current > 0 && len(migs) > 0 {
+		if err := vacuumInto(ctx, s.write, path+preUpgradeSuffix); err != nil {
+			return fmt.Errorf("copy database before upgrade: %w", err)
 		}
+	}
+	for _, m := range migs {
 		tx, err := s.write.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin migration %s: %w", m.name, err)

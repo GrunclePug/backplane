@@ -141,7 +141,17 @@ func (s *Server) handleImportConfigJSON(w http.ResponseWriter, r *http.Request) 
 	redirectWithMsg(w, r, "/backups", "ok", msg)
 }
 
+// allowDatabaseDownload asks for a 2FA code when sensitive actions need one. The database
+// holds API keys and the 2FA secret itself.
+func (s *Server) allowDatabaseDownload(w http.ResponseWriter, r *http.Request) bool {
+	sess := currentSession(r)
+	return !sess.Effective2FAOnSensitive() || s.verify2FACode(w, r, sess, "/backups", "backup")
+}
+
 func (s *Server) handleDownloadSQLiteBackup(w http.ResponseWriter, r *http.Request) {
+	if !s.allowDatabaseDownload(w, r) {
+		return
+	}
 	tmpDir, err := os.MkdirTemp("", "backplane-hot-*")
 	if err != nil {
 		http.Error(w, "create private temp dir", http.StatusInternalServerError)
@@ -203,6 +213,9 @@ func (s *Server) handleDownloadSnapshot(w http.ResponseWriter, r *http.Request) 
 	full, err := store.ResolveSnapshotPath(backupDir, name)
 	if errors.Is(err, store.ErrNotFound) {
 		http.NotFound(w, r)
+		return
+	}
+	if err == nil && !s.allowDatabaseDownload(w, r) {
 		return
 	}
 	if err != nil {

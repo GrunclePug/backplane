@@ -165,6 +165,12 @@ templ FleetPage(meta PageMeta, data FleetPageData) {
 										<span class="text-[11px] text-mute">Plan-only until HTTPS Secure cookies are enabled.</span>
 									}
 								</div>
+								if data.Require2FAOnFleet {
+									<label class="block text-ink sm:col-span-2">
+										2FA code <span class="text-mute">(only to allow more remote changes)</span>
+										<input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" class="mt-1 w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink focus:border-accent focus:outline-none"/>
+									</label>
+								}
 								<div class="sm:col-span-2 flex justify-end pt-1 border-t border-line">
 									<button type="submit" class="rounded bg-accent px-4 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Save host</button>
 								</div>
@@ -1364,6 +1370,12 @@ templ FleetHostInspector(data FleetHostViewData) {
 						</label>
 					</div>
 				</div>
+				if data.Require2FAOnFleet {
+					<label class="block text-ink">
+						2FA code <span class="text-mute">(only to allow more remote changes)</span>
+						<input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" class="mt-1 w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink focus:border-accent focus:outline-none"/>
+					</label>
+				}
 				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">Save host settings</button>
 			</form>
 			<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/delete", data.Host.ID)) } class="border-t border-line pt-3" data-confirm={ fmt.Sprintf("Delete managed host %s and its job history?", data.Host.Name) }>

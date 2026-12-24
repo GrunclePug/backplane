@@ -385,7 +385,7 @@ func TestBackupEndpointsAndJSONImportFlow(t *testing.T) {
 	}
 
 	// Unauthenticated access to all backup endpoints must redirect to /login.
-	for _, ep := range []string{"/backups", "/backups/config.json", "/backups/sqlite"} {
+	for _, ep := range []string{"/backups", "/backups/config.json"} {
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
 		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
@@ -445,9 +445,9 @@ func TestBackupEndpointsAndJSONImportFlow(t *testing.T) {
 		path     string
 		wantCode int
 	}{
-		{http.MethodGet, "/backups/sqlite", http.StatusSeeOther},
+		{http.MethodPost, "/backups/sqlite", http.StatusLocked},
 		{http.MethodPost, "/backups/snapshots", http.StatusLocked},
-		{http.MethodGet, "/backups/snapshots/backplane-snapshot-1.db", http.StatusSeeOther},
+		{http.MethodPost, "/backups/snapshots/backplane-snapshot-1.db/download", http.StatusLocked},
 		{http.MethodPost, "/backups/snapshots/backplane-snapshot-1.db/delete", http.StatusLocked},
 		{http.MethodPost, "/backups/config/import", http.StatusLocked},
 	} {
@@ -471,13 +471,13 @@ func TestBackupEndpointsAndJSONImportFlow(t *testing.T) {
 		t.Fatalf("unlock failed: %d loc=%q", unlockRec.Code, unlockRec.Header().Get("Location"))
 	}
 
-	// 3. GET /backups/sqlite streams a valid SQLite 3 database header.
+	// 3. POST /backups/sqlite streams a valid SQLite 3 database header.
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/backups/sqlite", nil)
+	req = httptest.NewRequest(http.MethodPost, "/backups/sqlite", nil)
 	req.AddCookie(sessionCookie)
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !bytes.HasPrefix(rec.Body.Bytes(), []byte("SQLite format 3\x00")) {
-		t.Fatalf("GET /backups/sqlite failed: status=%d len=%d", rec.Code, rec.Body.Len())
+		t.Fatalf("POST /backups/sqlite failed: status=%d len=%d", rec.Code, rec.Body.Len())
 	}
 
 	// 4. POST /backups/snapshots creates a local snapshot, download works, traversal 404s, delete cleans up.
@@ -494,15 +494,15 @@ func TestBackupEndpointsAndJSONImportFlow(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/backups/snapshots/"+snaps[0].Name, nil)
+	req = httptest.NewRequest(http.MethodPost, "/backups/snapshots/"+snaps[0].Name+"/download", nil)
 	req.AddCookie(sessionCookie)
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !bytes.HasPrefix(rec.Body.Bytes(), []byte("SQLite format 3\x00")) {
-		t.Fatalf("GET snapshot failed: status=%d len=%d", rec.Code, rec.Body.Len())
+		t.Fatalf("download snapshot failed: status=%d len=%d", rec.Code, rec.Body.Len())
 	}
 
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/backups/snapshots/..%2Fsrv.db", nil)
+	req = httptest.NewRequest(http.MethodPost, "/backups/snapshots/..%2Fsrv.db/download", nil)
 	req.AddCookie(sessionCookie)
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {

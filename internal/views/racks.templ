@@ -1202,6 +1202,20 @@ templ poolCountPill(pools []store.LivePool) {
 	}
 }
 
+// missingLiveBinding returns the device's live source when it isn't among those currently
+// reporting, so the settings form can keep it instead of silently unlinking the device.
+func missingLiveBinding(data DeviceInspectorData) string {
+	if data.Device.IntegrationID == nil || data.Device.ExternalID == "" {
+		return ""
+	}
+	for _, ld := range data.LiveDevices {
+		if ld.IntegrationID == *data.Device.IntegrationID && ld.ExternalID == data.Device.ExternalID {
+			return ""
+		}
+	}
+	return fmt.Sprintf("%d|%s", *data.Device.IntegrationID, data.Device.ExternalID)
+}
+
 func countBadPools(pools []store.LivePool) int {
 	n := 0
 	for _, pl := range pools {
@@ -3183,6 +3197,9 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 						<label class="block text-[11px] text-mute mb-1">Live telemetry source</label>
 						<select name="live_binding" class="w-full rounded-md border border-line bg-well px-2.5 py-1.5 text-xs font-mono text-ink">
 							<option value="">None (unlinked)</option>
+							if missing := missingLiveBinding(data); missing != "" {
+								<option value={ missing } selected>{ data.Device.ExternalID } (no data right now)</option>
+							}
 							for _, ld := range data.LiveDevices {
 								{{ val := fmt.Sprintf("%d|%s", ld.IntegrationID, ld.ExternalID) }}
 								{{ selected := data.Device.IntegrationID != nil && *data.Device.IntegrationID == ld.IntegrationID && data.Device.ExternalID == ld.ExternalID }}

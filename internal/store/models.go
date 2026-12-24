@@ -426,6 +426,7 @@ type LivePort struct {
 	DeviceExternalID    string
 	PortIdx             int
 	Name                string
+	NameIsID            bool // PortIdx is only the port's place in a sorted list, so Name identifies it
 	Connector           string
 	State               string // UP, DOWN
 	AdminDisabled       bool
