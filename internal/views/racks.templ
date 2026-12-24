@@ -1785,6 +1785,10 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 							<dt>Address</dt>
 							<dd>{ data.Device.MgmtIP }</dd>
 						}
+						if len(data.DNSNames) > 0 {
+							<dt>In DNS</dt>
+							<dd>{ strings.Join(data.DNSNames, ", ") }</dd>
+						}
 					</dl>
 					<div class="flex items-center gap-1.5 shrink-0">
 						<button
@@ -1852,6 +1856,10 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 					if data.Device.MgmtIP != "" {
 						<dt>Address</dt>
 						<dd>{ data.Device.MgmtIP }</dd>
+					}
+					if len(data.DNSNames) > 0 {
+						<dt>In DNS</dt>
+						<dd>{ strings.Join(data.DNSNames, ", ") }</dd>
 					}
 					if data.Device.WattageW > 0 {
 						<dt>Rated power</dt>

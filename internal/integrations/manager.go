@@ -70,6 +70,7 @@ func NewManager(st *store.Store, live *LiveStore, broker *events.Broker, logger 
 			"truenas":    &TrueNASProvider{},
 			"prometheus": newPrometheusProvider(),
 			"snmp":       newSNMPProvider(),
+			"pihole":     &PiholeProvider{},
 			"demo":       NewDemoProvider(),
 		},
 		workers:    make(map[int64]*integrationWorker),
@@ -239,7 +240,7 @@ func (m *Manager) startWorkerLockedCheck(it store.Integration) {
 
 func (m *Manager) runWorker(ctx context.Context, w *integrationWorker) {
 	defer m.wg.Done()
-	defer closeClientIdle(w.client)
+	defer m.release(ctx, w.cfg.Kind, w.client)
 
 	interval := time.Duration(w.cfg.PollIntervalSec) * time.Second
 	if interval < 5*time.Second {
@@ -384,7 +385,10 @@ func (m *Manager) SyncOne(ctx context.Context, it store.Integration) error {
 		return err
 	}
 
-	client := m.clientFor(it)
+	client, own := m.clientFor(it)
+	if own {
+		defer m.release(ctx, it.Kind, client)
+	}
 	pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
@@ -539,7 +543,7 @@ func (m *Manager) TestConnection(ctx context.Context, cfg store.Integration) (st
 		prov = &UniFiProvider{}
 	}
 	client := newHTTPClient(cfg.InsecureTLS, 12*time.Second)
-	defer closeClientIdle(client)
+	defer m.release(ctx, cfg.Kind, client)
 
 	testCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -558,6 +562,8 @@ func safeReason(it store.Integration, err error) error {
 		switch it.Kind {
 		case "prometheus": // adds it on its own
 			raw = "http://" + raw
+		case "pihole": // so does this one
+			raw = "https://" + raw
 		case "unifi", "proxmox", "truenas":
 			return errors.New("the address has to start with https://")
 		default: // SNMP takes a bare host and refuses anything else
@@ -567,15 +573,24 @@ func safeReason(it store.Integration, err error) error {
 	return store.SafeReason(raw, err)
 }
 
-func (m *Manager) clientFor(it store.Integration) *http.Client {
+// clientFor returns the client of the integration's worker. Without a worker, or if the client
+// has a session that ends with the worker, it returns a new one that the caller has to release.
+func (m *Manager) clientFor(it store.Integration) (client *http.Client, own bool) {
 	m.mu.Lock()
-	if w, ok := m.workers[it.ID]; ok && w.client != nil {
-		c := w.client
-		m.mu.Unlock()
-		return c
+	defer m.mu.Unlock()
+	_, keepsSession := m.providers[it.Kind].(SessionKeeper)
+	if w, ok := m.workers[it.ID]; ok && w.client != nil && !keepsSession {
+		return w.client, false
 	}
-	m.mu.Unlock()
-	return newHTTPClient(it.InsecureTLS, 15*time.Second)
+	return newHTTPClient(it.InsecureTLS, 15*time.Second), true
+}
+
+// release ends the session that a client may have and closes its idle connections.
+func (m *Manager) release(ctx context.Context, kind string, client *http.Client) {
+	if keeper, ok := m.providers[kind].(SessionKeeper); ok {
+		keeper.Logout(ctx, client)
+	}
+	closeClientIdle(client)
 }
 
 // ExecuteAction records durable audit intent BEFORE dispatching any infrastructure action,
@@ -613,7 +628,10 @@ func (m *Manager) ExecuteAction(ctx context.Context, actor string, integrationID
 	actCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	client := m.clientFor(it)
+	client, own := m.clientFor(it)
+	if own {
+		defer m.release(ctx, it.Kind, client)
+	}
 	res, err := prov.ExecuteAction(actCtx, client, it, req)
 	err = safeReason(it, err)
 	if err != nil {

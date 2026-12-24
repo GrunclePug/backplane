@@ -446,6 +446,11 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		}
 	}
 
+	var dnsNames []string
+	if !rk.IsBlueprint() {
+		dnsNames = s.dnsNamesOf(rk.SiteID, dev.MgmtIP)
+	}
+
 	return views.DeviceInspectorData{
 		Rack:              rk,
 		Device:            dev,
@@ -468,6 +473,7 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		Containers:        liveState.Containers[dev.ID],
 		Pools:             liveState.Pools[dev.ID],
 		Probes:            liveState.ProbesByDev[dev.ID],
+		DNSNames:          dnsNames,
 		Integrations:      ints,
 		LiveDevices:       liveDevs,
 		Integration:       intPtr,

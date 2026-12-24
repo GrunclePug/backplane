@@ -1,5 +1,6 @@
 // Package integrations implements live telemetry polling and control actions
-// for UniFi Network, Proxmox VE, TrueNAS, Wake-on-LAN, and the built-in simulator.
+// for UniFi Network, Proxmox VE, TrueNAS, Prometheus, SNMP, Pi-hole, Wake-on-LAN, and the
+// built-in simulator.
 package integrations
 
 import (
@@ -45,6 +46,12 @@ type Provider interface {
 // promptly when ctx is canceled; calling notify triggers a debounced poll refresh.
 type EventSubscriber interface {
 	WatchEvents(ctx context.Context, client *http.Client, cfg store.Integration, notify func())
+}
+
+// SessionKeeper is an optional interface for providers that stay logged in between polls. Each
+// HTTP client has its own session and serves one caller at a time, who ends it with Logout.
+type SessionKeeper interface {
+	Logout(ctx context.Context, client *http.Client)
 }
 
 func newHTTPClient(insecureTLS bool, timeout time.Duration) *http.Client {

@@ -533,6 +533,8 @@ type IntegrationStatusView struct {
 	PartialErrors []string
 	Capabilities  []string
 	DeviceCount   int
+	DNSRecords    int
+	Leases        int
 }
 
 // SlotPickerData backs the quick-mount inspector opened when clicking an empty U slot.
@@ -566,6 +568,7 @@ type DeviceInspectorData struct {
 	Containers        []store.LiveContainer
 	Pools             []store.LivePool
 	Probes            []store.Probe
+	DNSNames          []string // that lead to the device's address
 	Integrations      []store.Integration
 	LiveDevices       []store.LiveDevice
 	Integration       *store.Integration

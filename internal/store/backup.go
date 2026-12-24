@@ -1094,7 +1094,7 @@ func ValidateConfigBundle(b ConfigBundle) error {
 			return fmt.Errorf("integrations[%d]: name is required", i)
 		}
 		switch it.Kind {
-		case "unifi", "proxmox", "truenas", "prometheus", "snmp", "demo":
+		case "unifi", "proxmox", "truenas", "prometheus", "snmp", "pihole", "demo":
 		default:
 			return fmt.Errorf("integrations[%d] (%s): unsupported kind %q", i, it.Name, it.Kind)
 		}

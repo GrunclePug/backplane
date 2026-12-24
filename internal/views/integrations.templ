@@ -179,7 +179,7 @@ templ connectForm(sites []store.Site) {
 			<span class="field-label">Name</span>
 			<input type="text" name="name" required placeholder="Home network" class="field"/>
 		</label>
-		<label class="fold-wide" data-for="unifi proxmox truenas prometheus snmp">
+		<label class="fold-wide" data-for="unifi proxmox truenas prometheus snmp pihole">
 			<span class="field-label">
 				for _, k := range integrationKinds {
 					<span data-for={ k.Kind }>Address, for example { k.Example }</span>
@@ -195,7 +195,7 @@ templ connectForm(sites []store.Site) {
 			</span>
 			<input type="text" name="username" autocomplete="off" class="field"/>
 		</label>
-		<label data-for="unifi proxmox truenas prometheus snmp">
+		<label data-for="unifi proxmox truenas prometheus snmp pihole">
 			<span class="field-label">
 				for _, k := range integrationKinds {
 					<span data-for={ k.Kind }>{ secretLabel(k.Kind) }</span>
@@ -415,6 +415,7 @@ var integrationKinds = []struct{ Kind, Label, Option, Example string }{
 	{"truenas", "TrueNAS", "TrueNAS (25.10 or newer)", "https://nas.example.local"},
 	{"prometheus", "Prometheus", "Prometheus or node_exporter", "server.example.local:9100"},
 	{"snmp", "SNMP", "SNMP device", "switch.example.local:161"},
+	{"pihole", "Pi-hole", "Pi-hole (6 or newer)", "https://pihole.example.local"},
 	{"demo", "Simulator", "Simulator, to try things out", "sim://local"},
 }
 
@@ -431,7 +432,7 @@ func usernameLabel(kind string) string {
 	switch kind {
 	case "proxmox":
 		return "Token ID, for example root@pam!backplane"
-	case "unifi", "demo":
+	case "unifi", "pihole", "demo":
 		return "User name, not needed here"
 	case "snmp":
 		return "User name (v3)"
@@ -447,6 +448,8 @@ func secretLabel(kind string) string {
 		return "Password or token, if it needs one"
 	case "snmp":
 		return "Community, or passphrase for signing (v3)"
+	case "pihole":
+		return "App password"
 	}
 	return "API key"
 }
@@ -476,6 +479,8 @@ func integrationState(it store.Integration, st IntegrationStatusView, known bool
 		return "wait", "The last sync failed.", it.LastError
 	case known && len(st.PartialErrors) > 0:
 		return "wait", "Connected, but a part can't be read.", st.PartialErrors[0]
+	case known && st.WarmedUp && it.Kind == "pihole":
+		return "ok", fmt.Sprintf("Connected, with %s and %s.", Plural(st.DNSRecords, "DNS record"), Plural(st.Leases, "DHCP lease")), ""
 	case known && st.WarmedUp:
 		return "ok", fmt.Sprintf("Connected, with %d device%s.", st.DeviceCount, pluralS(st.DeviceCount)), ""
 	}
@@ -489,6 +494,7 @@ func capabilitySentence(caps []string) string {
 		"lldp_links": "see which devices are connected", "outlets": "switch power outlets", "port_overrides": "change ports",
 		"ipam_networks": "read your networks", "realtime_ws": "hear about changes at once", "interfaces": "read network interfaces",
 		"drives": "read drives", "cluster_resources": "see virtual machines", "containers": "see containers", "upid_tasks": "follow tasks",
+		"dns_records": "read local DNS records and DHCP leases",
 	}
 	var can []string
 	for _, c := range caps {

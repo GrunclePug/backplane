@@ -985,10 +985,11 @@ func TestPollErrorsHideTheAddress(t *testing.T) {
 		"user:s3cret@" + host,
 		"s3cret:x@" + host,
 		"http://s3cret.invalid/x@" + host,
+		"s3cret.invalid/x@" + host,
 	} {
 		for kind, p := range map[string]Provider{
 			"unifi": &UniFiProvider{}, "proxmox": &ProxmoxProvider{}, "snmp": newSNMPProvider(),
-			"truenas": &TrueNASProvider{}, "prometheus": newPrometheusProvider(),
+			"truenas": &TrueNASProvider{}, "prometheus": newPrometheusProvider(), "pihole": &PiholeProvider{},
 		} {
 			m := &Manager{providers: map[string]Provider{kind: p}}
 			cfg := store.Integration{Name: "nas", Kind: kind, BaseURL: base, APIKey: "k", LocalUsername: "u", LocalPassword: "p"}
@@ -1021,6 +1022,7 @@ func TestSafeReasonSaysWhatHelps(t *testing.T) {
 		{"prometheus", "user:pw@192.0.2.1:9100", "connection refused"},
 		{"prometheus", "192.0.2.1:9100", "connection refused"},
 		{"unifi", "https://user:pw@192.0.2.1", "connection refused"},
+		{"pihole", "user:pw@192.0.2.1", "connection refused"},
 		{"proxmox", "192.0.2.1:8006", "the address has to start with https://"},
 		{"truenas", "s3cret:x@192.0.2.1", "the address has to start with https://"},
 		{"snmp", "192.0.2.1:161", "connection refused"},

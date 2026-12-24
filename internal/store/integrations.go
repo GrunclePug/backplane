@@ -77,14 +77,14 @@ func scanIntegration(sc scanner) (Integration, error) {
 	return it, nil
 }
 
-// CreateIntegration adds a new UniFi, Proxmox, TrueNAS, or Demo integration.
+// CreateIntegration adds an integration of one of the supported kinds.
 func (s *Store) CreateIntegration(ctx context.Context, it Integration) (Integration, error) {
 	it.Name = strings.TrimSpace(it.Name)
 	if it.Name == "" {
 		return Integration{}, errors.New("integration name is required")
 	}
 	switch it.Kind {
-	case "unifi", "proxmox", "truenas", "prometheus", "snmp", "demo":
+	case "unifi", "proxmox", "truenas", "prometheus", "snmp", "pihole", "demo":
 	default:
 		return Integration{}, fmt.Errorf("unsupported integration kind %q", it.Kind)
 	}
@@ -206,6 +206,8 @@ type SnapshotPayload struct {
 	Clients       []LiveClient
 	Guests        []LiveGuest
 	Containers    []LiveContainer
+	DNSRecords    []LiveDNSRecord
+	Leases        []LiveLease
 	Alerts        []LiveAlert
 	Pools         []LivePool
 	PartialErrors []string

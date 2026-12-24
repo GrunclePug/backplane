@@ -33,14 +33,19 @@ func (s *Server) handleIPAMPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var allocs []store.IPAllocation
+	var notes views.AddressNotes
 	if selected != nil {
 		allocs, _ = s.store.ListIPAllocations(r.Context(), selected.ID)
+		if notes, err = s.addressNotes(r.Context(), *selected, networks, devices); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 	liveNets := s.ints.Live().ListNetworks()
 
 	s.render(w, r, http.StatusOK, views.IPAMPage(
 		s.pageMeta(r, "Networks", "ipam"),
-		sites, networks, selected, allocs, devices, len(liveNets),
+		sites, networks, selected, allocs, notes, devices, len(liveNets),
 	))
 }
 
@@ -93,6 +98,8 @@ func (s *Server) handleNextFreeIP(w http.ResponseWriter, r *http.Request) {
 		s.ints.Live().ListDevices(0),
 		s.ints.Live().ListClients(),
 		s.ints.Live().ListGuests(0, ""),
+		s.ints.Live().ListLeases(0),
+		s.ints.Live().ListDNSRecords(),
 	)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)

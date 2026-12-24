@@ -355,7 +355,7 @@ type Integration struct {
 	SiteID          int64
 	SiteName        string
 	Name            string
-	Kind            string // unifi, proxmox, truenas, demo
+	Kind            string // unifi, proxmox, truenas, prometheus, snmp, pihole, demo
 	BaseURL         string
 	SiteRef         string
 	APIKey          string
@@ -579,6 +579,31 @@ type LiveClient struct {
 	CanReconnect   bool
 	CanBlock       bool
 	UpdatedAt      time.Time
+}
+
+// LiveDNSRecord is a name that a local DNS server answers by itself.
+type LiveDNSRecord struct {
+	IntegrationID int64
+	SiteID        int64
+	Name          string // in lower case, as the server has it: "nas" or "nas.home.arpa"
+	Type          string // A, AAAA, CNAME
+	Value         string // an address, or the name a CNAME leads to
+	Domain        string // the server's own domain, which its short names belong to
+}
+
+// LiveLease is an address that a DHCP server has given out.
+type LiveLease struct {
+	IntegrationID int64
+	SiteID        int64
+	IP            string
+	MAC           string // empty when the server doesn't know it, as with DHCPv6
+	Hostname      string
+	Expires       time.Time // zero for a lease without an end
+}
+
+// Over reports whether the lease has run out.
+func (l LiveLease) Over() bool {
+	return !l.Expires.IsZero() && l.Expires.Before(time.Now())
 }
 
 // LiveGuest is a Proxmox VM or LXC container running on a host node.

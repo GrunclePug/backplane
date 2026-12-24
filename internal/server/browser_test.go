@@ -849,6 +849,7 @@ func TestBrowser(t *testing.T) {
 			"unifi":   "kind name base_url api_key local_username local_password",
 			"proxmox": "kind name base_url username api_key",
 			"snmp":    "kind name base_url username api_key " + snmp,
+			"pihole":  "kind name base_url api_key",
 			"demo":    "kind name",
 		} {
 			if got := eval[string](t, env, fmt.Sprintf(`(() => {
@@ -859,6 +860,22 @@ func TestBrowser(t *testing.T) {
 			})()`, kind)); got != want {
 				t.Errorf("%s asks for %q, want %q", kind, got, want)
 			}
+		}
+	})
+
+	t.Run("a connected Pi-hole says what contradicts the list of addresses", func(t *testing.T) {
+		pihole := newPihole(t)
+		env.open(t, "/integrations")
+		env.exec(t, fmt.Sprintf(`(() => {
+			const form = document.querySelector("form.connect");
+			const fill = { kind: "pihole", name: "Pi-hole", base_url: %q, api_key: "PIHOLE_APP_PASSWORD" };
+			for (const [name, value] of Object.entries(fill)) form.elements[name].value = value;
+			form.requestSubmit();
+		})()`, pihole.URL))
+		env.waitJS(t, `document.body.innerText.includes("Connected, with 4 DNS records and 1 DHCP lease.")`, "the connected Pi-hole")
+		env.open(t, "/ipam")
+		if got := eval[string](t, env, `[...document.querySelectorAll("[data-note]")].map((n) => n.dataset.note).join(" ")`); got != "lease moved unlisted" {
+			t.Errorf("notes about the addresses = %q", got)
 		}
 	})
 

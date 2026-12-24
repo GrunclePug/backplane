@@ -3484,6 +3484,7 @@ button.rack-slot-empty:focus-visible > span {
   .connect:has(option[value="truenas"]:checked) [data-for]:not([data-for~="truenas"]),
   .connect:has(option[value="prometheus"]:checked) [data-for]:not([data-for~="prometheus"]),
   .connect:has(option[value="snmp"]:checked) [data-for]:not([data-for~="snmp"]),
+  .connect:has(option[value="pihole"]:checked) [data-for]:not([data-for~="pihole"]),
   .connect:has(option[value="demo"]:checked) [data-for]:not([data-for~="demo"]) {
     display: none;
   }
