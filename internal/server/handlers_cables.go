@@ -13,6 +13,11 @@ import (
 	"github.com/grunclepug/backplane/internal/views"
 )
 
+// isCage reports whether a port takes a transceiver or DAC instead of a plug.
+func isCage(kind string) bool {
+	return strings.HasPrefix(kind, "sfp") || kind == "qsfp"
+}
+
 func (s *Server) computeSuggestedRackCables(devs []store.Device, portsByDev map[int64][]store.DevicePort, existing []store.Cable) []views.SuggestedCable {
 	type bindKey struct {
 		intID int64
@@ -60,9 +65,10 @@ func (s *Server) computeSuggestedRackCables(devs []store.Device, portsByDev map[
 		}
 		seenPair[pairKey] = true
 
+		// Only two cages take a DAC. An RJ45 or keystone end means copper, with a transceiver in the other end if needed.
 		cType := "cat6a"
 		color := "#3b82f6"
-		if strings.HasPrefix(portA.Kind, "sfp") || strings.HasPrefix(portB.Kind, "sfp") || portA.Kind == "qsfp" || portB.Kind == "qsfp" || lk.SpeedMbps >= 10000 {
+		if isCage(portA.Kind) && isCage(portB.Kind) {
 			cType = "dac"
 			color = "#a855f7"
 		}
