@@ -2254,7 +2254,6 @@
 
   // --- Auth Password Reveal, Segmented PIN Input & Server-Enforced Idle Lock ---
   let sseController = null;
-  let idleLockTimer = null;
   let lastUserActivityAt = Date.now();
   let lastServerPingAt = Date.now();
   let hasUnreportedActivity = false;
@@ -2574,12 +2573,9 @@
       }
     };
 
-    idleLockTimer = setInterval(checkIdle, 15000);
+    setInterval(checkIdle, 15000);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) checkIdle();
-    });
-    window.addEventListener("beforeunload", () => {
-      if (idleLockTimer) clearInterval(idleLockTimer);
     });
   }
 
@@ -2711,7 +2707,13 @@
 
     // Release the HTTP/1.1 SSE socket immediately on navigation so rapid multi-page browsing
     // never exhausts the browser's 6-connection-per-origin limit.
-    window.addEventListener("beforeunload", closeSSE);
+    window.addEventListener("beforeunload", () => {
+      closeSSE();
+      // A download gets here too, and then the page stays.
+      setTimeout(() => {
+        if (!activeES) sseController.resume();
+      }, 1000);
+    });
     window.addEventListener("pagehide", closeSSE);
     window.addEventListener("pageshow", (e) => {
       if (e.persisted && closedForNav && !isLockOverlayOpen()) {
