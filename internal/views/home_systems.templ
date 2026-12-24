@@ -1,0 +1,58 @@
+package views
+
+import "fmt"
+
+// HomeSystem is the line of a system that installs its own updates, and what it opens to.
+type HomeSystem struct {
+	ID            string
+	IntegrationID int64
+	Product       string
+	Name          string
+	Page          string // where its updates are installed
+	Icon          string // ok | wait | off
+	Status        string
+	Log           []HomeLogLine
+}
+
+templ homeSystems(systems []HomeSystem) {
+	if len(systems) > 0 {
+		<h2 class="mt-9 mb-1 font-semibold text-ink">Other systems</h2>
+		<ul id="home-systems">
+			for _, s := range systems {
+				<li class="border-t border-line">
+					@homeSystem(s)
+				</li>
+			}
+		</ul>
+	}
+}
+
+templ homeSystem(s HomeSystem) {
+	<details id={ s.ID } class="group" data-system={ s.Name }>
+		<summary class="list-none cursor-pointer flex items-center gap-3 py-2.5">
+			@stateIcon(s.Icon)
+			<span class="w-28 sm:w-36 shrink-0 truncate font-medium text-ink">{ s.Name }</span>
+			<span class="min-w-0 flex-1 text-mute break-words" data-system-status>{ s.Status }</span>
+			@chevron("text-faint transition-transform group-open:rotate-90")
+		</summary>
+		<div class="pl-7 pb-4 space-y-3">
+			@homeLog(s.Log)
+			<div class="flex flex-wrap items-center gap-2">
+				<form method="POST" action={ templ.SafeURL(checkSystemURL(s)) } hx-post={ checkSystemURL(s) } hx-swap="none" hx-disable="find button">
+					<input type="hidden" name="name" value={ s.Name }/>
+					// A refresh of the page mustn't enable it again while the check runs.
+					<button type="submit" class={ btn(false) } hx-morph-skip>Check again</button>
+				</form>
+				@openSystem(s)
+			</div>
+		</div>
+	</details>
+}
+
+templ openSystem(s HomeSystem) {
+	if s.Page != "" {
+		<a href={ templ.SafeURL(s.Page) } target="_blank" rel="noopener noreferrer" class={ btn(false) }>Open { s.Product }</a>
+	}
+}
+
+func checkSystemURL(s HomeSystem) string { return fmt.Sprintf("/systems/%d/check", s.IntegrationID) }

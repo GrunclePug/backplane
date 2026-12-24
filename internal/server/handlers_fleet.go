@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/grunclepug/backplane/internal/fleet"
 	"github.com/grunclepug/backplane/internal/store"
@@ -512,7 +514,7 @@ func fleetActionReply(w http.ResponseWriter, r *http.Request, dest, level, msg s
 			"bpFleetDirty": true,
 		}
 		if b, err := json.Marshal(payload); err == nil {
-			w.Header().Set("HX-Trigger", string(b))
+			w.Header().Set("HX-Trigger", asciiJSON(b))
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -522,6 +524,19 @@ func fleetActionReply(w http.ResponseWriter, r *http.Request, dest, level, msg s
 		return
 	}
 	redirectWithMsg(w, r, dest, level, msg)
+}
+
+// asciiJSON escapes every other character, because browsers read a header one byte at a time.
+func asciiJSON(b []byte) string {
+	var out strings.Builder
+	for _, c := range utf16.Encode([]rune(string(b))) {
+		if c < utf8.RuneSelf {
+			out.WriteByte(byte(c))
+		} else {
+			fmt.Fprintf(&out, `\u%04x`, c)
+		}
+	}
+	return out.String()
 }
 
 func fleetReturnDest(r *http.Request, hostID int64) string {

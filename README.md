@@ -144,10 +144,21 @@ The home page lists what needs you, most urgent first. A decision is one of thes
 | An AUR change | **See the change** shows the diff, with **Approve** below it |
 | A service that runs an old version | **Restart** |
 | Updates that are ready | **Update now** updates all of these machines |
+| A new version of TrueNAS or Proxmox VE | **Open TrueNAS** or **Open Proxmox** leads to the page that installs it |
 
 Below that, each machine has one line. Open it for its last check and update, its own **Update now**, and the nightly switch. **Details** leads to the machine's page, with its packages, dotfiles, planned setup changes, modules, Doctor findings, jobs and settings.
 
 Every machine is checked once an hour (`BACKPLANE_FLEET_POLL_INTERVAL`). One that is off is tried every minute and checked as soon as it answers. With the interval at `0`, only you and nightly updates start checks.
+
+### TrueNAS and Proxmox VE
+
+These install their updates themselves, so Backplane only says when one is out. Every connected TrueNAS and Proxmox VE node has a line under **Other systems**, with a link to its update page and **Check again**. Backplane asks them every 30 minutes.
+
+* **TrueNAS**: needs version 25.10 or newer, and follows the update profile you chose there.
+* **Proxmox VE**: a new release, such as 9.2 to 9.3, is a decision. So is a newer kernel on a node that has been up for 30 days. Other packages are only mentioned on the line. The list Proxmox gives leaves out Debian's own packages, so Backplane never calls a node up to date.
+* A new major version of Proxmox VE, such as 9 to 10, isn't announced, because it needs other package sources first.
+
+[Integrations](#integrations) names the role each key needs.
 
 ### Updating
 
@@ -229,8 +240,8 @@ Keep the file owned by the user Backplane runs as, then start Backplane again. S
 Configure, edit, and test integrations under **Settings**, **Integrations**:
 
 * **UniFi Network (v1 API)**: enter your console or self-hosted controller base URL (for example `https://gateway.example.local`) and an API key created under UniFi Network Settings > Integrations. Leave Site Ref blank (or enter `default`) to auto-resolve the site UUID. Because official v1 omits per-port PoE wattage and switch-port client mappings, you may optionally configure local controller credentials to enrich ports with live PoE watts, custom port names, VLANs, and connected clients.
-* **Proxmox VE**: enter your Proxmox base URL (for example `https://pve.example.local:8006`), token ID in Username (`user@pam!tokenname`), and token secret in API Key. Uses `/cluster/resources` for cluster-aware node/VM/LXC discovery (filtering templates) and polls task UPIDs to confirm guest start, graceful shutdown, force stop, and reboot.
-* **TrueNAS (25.04+ / 25.10+)**: enter an `https://` or `wss://` URL (for example `https://nas.example.local`), optional Username (`auth.login_ex`), and an API key. Plain `http://`/`ws://` is refused because TrueNAS 25.04+ revokes plaintext API keys. Read-only host info, ZFS pool health/capacity, and active alerts of level Warning or higher via WebSocket JSON-RPC 2.0 (`/api/current`).
+* **Proxmox VE**: enter your Proxmox base URL (for example `https://pve.example.local:8006`), token ID in Username (`user@pam!tokenname`), and token secret in API Key. To see updates, the token needs the role `PVEAuditor` on `/`. Uses `/cluster/resources` for cluster-aware node/VM/LXC discovery (filtering templates) and polls task UPIDs to confirm guest start, graceful shutdown, force stop, and reboot.
+* **TrueNAS (25.04+ / 25.10+)**: enter an `https://` or `wss://` URL (for example `https://nas.example.local`), optional Username (`auth.login_ex`), and an API key of a user with the role Readonly Admin, which includes updates. Plain `http://`/`ws://` is refused because TrueNAS 25.04+ revokes plaintext API keys. Read-only host info, ZFS pool health/capacity, and active alerts of level Warning or higher via WebSocket JSON-RPC 2.0 (`/api/current`).
 * **Prometheus / `node_exporter` (`/metrics`)**: enter an exporter base URL (for example `http://host.example.local:9100`, auto-appends `/metrics` if omitted), with optional HTTP Basic Auth (`Username` + `API key`) or Bearer token (`API key` only). Works with `node_exporter` and Telegraf's `outputs.prometheus_client`.
 * **SNMP (`v2c` / `v3`)**: enter a host or `host:161`. Choose `SNMPv2c` (community string in `API key`, defaults to `public`) or `SNMPv3` (USM username, auth protocol/passphrase, and privacy protocol/passphrase) under **SNMP v2c / v3 options**. Polls system identity, CPU/RAM, temperatures, physical interfaces (`ifXTable` 64-bit counters), PoE (`POWER-ETHERNET-MIB`), LLDP neighbors (`LLDP-MIB`), fixed disks, and UPS telemetry (`UPS-MIB`).
 

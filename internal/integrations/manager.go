@@ -27,6 +27,7 @@ type integrationWorker struct {
 	client     *http.Client
 	cancel     context.CancelFunc
 	trigger    chan struct{}
+	updates    *updateWatch // nil unless the provider reports updates
 }
 
 // Manager supervises one polling worker goroutine per enabled integration, keeps live
@@ -192,12 +193,16 @@ func (m *Manager) ReconcileAll(ctx context.Context) {
 
 func (m *Manager) stopWorker(id int64) {
 	m.mu.Lock()
-	if w, ok := m.workers[id]; ok {
+	w, ok := m.workers[id]
+	if ok {
 		w.cancel()
 		closeClientIdle(w.client)
 		delete(m.workers, id)
 	}
 	m.mu.Unlock()
+	if ok && w.updates != nil && m.broker != nil {
+		m.broker.Publish("fleet", fmt.Sprintf("integration:%d:updates", id)) // its systems left the home page
+	}
 }
 
 func (m *Manager) startWorkerLockedCheck(it store.Integration) {
@@ -221,10 +226,14 @@ func (m *Manager) startWorkerLockedCheck(it store.Integration) {
 		client:     newHTTPClient(it.InsecureTLS, 15*time.Second),
 		cancel:     cancel,
 		trigger:    make(chan struct{}, 1),
+		updates:    newUpdateWatch(wCtx, m.providers[it.Kind], it),
 	}
 	m.workers[it.ID] = w
 	m.wg.Add(1)
 	go m.runWorker(wCtx, w)
+	if w.updates != nil {
+		m.wg.Go(func() { m.watchUpdates(w) })
+	}
 }
 
 func (m *Manager) runWorker(ctx context.Context, w *integrationWorker) {
@@ -282,6 +291,7 @@ func (m *Manager) isCurrentWorker(id int64, gen uint64) bool {
 }
 
 func (m *Manager) syncWorkerOnce(ctx context.Context, w *integrationWorker) error {
+	defer m.announceUpdates(w) // a poll can show that an answer about updates no longer counts
 	prov, ok := m.providers[w.cfg.Kind]
 	if !ok {
 		err := fmt.Errorf("unknown provider %q", w.cfg.Kind)

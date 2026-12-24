@@ -425,13 +425,13 @@ func (d *DemoProvider) Poll(_ context.Context, _ *http.Client, cfg store.Integra
 		{
 			IntegrationID: cfg.ID, SiteID: cfg.SiteID, ExternalID: "demo-pve-01", Name: "pve-01", Model: "Proxmox VE 9",
 			Kind: "proxmox_node", ProductLine: "server", MAC: "02:00:5e:10:00:11", IP: "192.0.2.11", State: "online",
-			Firmware: "9.0.2", UptimeSec: baseUptime + 3600, CPUPct: 34.0 + wave*11.5, MemPct: 62.4, TempC: 51.0,
+			Firmware: "9.2.24", UptimeSec: baseUptime + 3600, CPUPct: 34.0 + wave*11.5, MemPct: 62.4, TempC: 51.0,
 			Capabilities: []string{"vm_control"},
 		},
 		{
 			IntegrationID: cfg.ID, SiteID: cfg.SiteID, ExternalID: "demo-nas-01", Name: "nas-01", Model: "TrueNAS SCALE",
 			Kind: "truenas_host", ProductLine: "nas", MAC: "02:00:5e:10:00:10", IP: "192.0.2.10", State: "online",
-			Firmware: "25.10", UptimeSec: baseUptime + 9000, CPUPct: 12.8 + wave2*4.0, MemPct: 74.0, TempC: 44.0,
+			Firmware: "25.10.7", UptimeSec: baseUptime + 9000, CPUPct: 12.8 + wave2*4.0, MemPct: 74.0, TempC: 44.0,
 		},
 	}
 
@@ -583,4 +583,12 @@ func (d *DemoProvider) ExecuteAction(_ context.Context, _ *http.Client, _ store.
 	default:
 		return ActionResult{Status: "error"}, fmt.Errorf("unsupported demo action %q", req.Action)
 	}
+}
+
+// Updates pretends that the TrueNAS has a new version and the Proxmox VE node routine packages.
+func (d *DemoProvider) Updates(context.Context, store.Integration) ([]System, error) {
+	return []System{
+		{Product: ProductTrueNAS, Name: "nas-01", Page: updatePage(ProductTrueNAS, "https://nas-01.example", ""), Installed: "25.10.7", Version: "25.10.9"},
+		{Product: ProductProxmox, Name: "pve-01", Page: updatePage(ProductProxmox, "https://pve-01.example:8006", "pve-01"), Installed: "9.2.24", Packages: true},
+	}, nil
 }

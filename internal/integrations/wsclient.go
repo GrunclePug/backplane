@@ -98,6 +98,8 @@ func dialWSWithHeaders(ctx context.Context, rawURL string, insecureTLS, requireT
 		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	}
 
+	defer closeOnCancel(ctx, conn)()
+
 	var keyRaw [16]byte
 	if _, err := io.ReadFull(rand.Reader, keyRaw[:]); err != nil {
 		_ = conn.Close()
@@ -153,6 +155,16 @@ func dialWSWithHeaders(ctx context.Context, rawURL string, insecureTLS, requireT
 
 	_ = conn.SetDeadline(time.Time{})
 	return &wsConn{conn: conn, br: br}, nil
+}
+
+// closeOnCancel ends whatever waits for the connection when ctx is cancelled, until the returned
+// function is called. Reads and writes keep to a deadline by themselves.
+func closeOnCancel(ctx context.Context, conn net.Conn) (stop func() bool) {
+	return context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			_ = conn.Close()
+		}
+	})
 }
 
 func (w *wsConn) WriteText(ctx context.Context, payload []byte) error {

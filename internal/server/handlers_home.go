@@ -15,7 +15,7 @@ import (
 
 func (s *Server) homeData(ctx context.Context, sess store.Session) (views.HomeData, error) {
 	now := time.Now()
-	in := homeInput{now: now, live: s.fleet.LiveStages(), next: s.fleet.NextUpdate(now)}
+	in := homeInput{now: now, live: s.fleet.LiveStages(), next: s.fleet.NextUpdate(now), systems: s.ints.Systems()}
 	var err error
 	if in.hosts, err = s.store.ListManagedHostsWithStatus(ctx); err != nil {
 		return views.HomeData{}, err

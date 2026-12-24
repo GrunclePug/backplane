@@ -42,6 +42,7 @@ type browserEnv struct {
 	st     *store.Store
 	broker *events.Broker
 	dialer *browserDialer
+	ints   *integrations.Manager
 
 	ctx context.Context
 
@@ -235,7 +236,7 @@ func newBrowserEnv(t *testing.T) *browserEnv {
 	bctx, cancelBrowser := chromedp.NewContext(allocCtx)
 	t.Cleanup(cancelBrowser)
 
-	env := &browserEnv{ts: ts, st: st, broker: broker, dialer: dialer, ctx: bctx}
+	env := &browserEnv{ts: ts, st: st, broker: broker, dialer: dialer, ints: intMgr, ctx: bctx}
 	err = chromedp.Listen(bctx, func(ev any) {
 		switch ev := ev.(type) {
 		case *runtime.EventExceptionThrown:
@@ -684,6 +685,44 @@ func TestBrowser(t *testing.T) {
 		if !got.Same || !got.Fresh || !got.Tab {
 			t.Errorf("machine page refresh did not morph in place: %+v", got)
 		}
+	})
+
+	t.Run("a system with an update leads to its own page", func(t *testing.T) {
+		runCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); env.ints.Start(runCtx) }()
+		defer func() { stop(); <-done }()
+		env.open(t, "/")
+		env.waitJS(t, `document.querySelector('[data-ask="system"]')?.textContent.includes("TrueNAS 25.10.9 is out for nas-01")`, "decision about the update")
+		env.exec(t, `(() => { const a = document.querySelector('[data-ask="system"] a'); a.focus(); a.click(); })()`)
+		opened := ""
+		for deadline := time.Now().Add(10 * time.Second); opened == "" && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			targets, err := chromedp.Targets(env.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range targets {
+				if strings.Contains(target.URL, "nas-01.example") {
+					opened = target.URL
+				}
+			}
+		}
+		if opened != "https://nas-01.example/ui/system/update" {
+			t.Errorf("the link opened %q", opened)
+		}
+		if got := eval[string](t, env, `location.pathname`); got != "/" {
+			t.Errorf("the home page went to %s", got)
+		}
+
+		env.exec(t, `document.querySelector('[data-system="nas-01"] summary').click()`)
+		env.exec(t, `(() => {
+			const b = document.querySelector('[data-system="nas-01"] form button');
+			new MutationObserver(() => { window.wasDisabled ||= b.disabled; }).observe(b, { attributes: true });
+			b.click();
+		})()`)
+		env.waitJS(t, `document.getElementById("bp-toast")?.textContent.includes("nas-01: 25.10.7, 25.10.9 is out. Checked today at")`, "answer to the check")
+		env.waitJS(t, `window.wasDisabled && !document.querySelector('[data-system="nas-01"] form button').disabled`, "button disabled during the check only")
+		env.waitJS(t, `document.querySelector('[data-system="nas-01"]').open`, "line still open")
 	})
 
 	t.Run("pages load without console or CSP errors", func(t *testing.T) {

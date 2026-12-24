@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/grunclepug/backplane/internal/fleet"
+	"github.com/grunclepug/backplane/internal/integrations"
 	"github.com/grunclepug/backplane/internal/store"
 	"github.com/grunclepug/backplane/internal/views"
 )
@@ -25,6 +26,7 @@ type homeInput struct {
 	incidents []store.AlertEvent
 	live      map[int64]fleet.LiveStageProgress
 	next      fleet.Window
+	systems   []integrations.System
 }
 
 // homeMachine is a machine that takes part, with what is known about it.
@@ -156,7 +158,14 @@ func buildHome(in homeInput) views.HomeData {
 	if ask, ok := askUpdate(machines, offered); ok {
 		data.Asks = append(data.Asks, ask)
 	}
-	headline(&data, in.now, machines, underWay, handled)
+	for _, s := range in.systems {
+		line := systemLine(s, in.now)
+		data.Systems = append(data.Systems, line)
+		if ask, ok := askSystem(s, line); ok {
+			data.Asks = append(data.Asks, ask)
+		}
+	}
+	headline(&data, in.now, machines, in.systems, underWay, handled)
 	return data
 }
 
@@ -397,7 +406,7 @@ func askUpdate(machines []homeMachine, offered map[int64]bool) (views.HomeAsk, b
 	return ask, true
 }
 
-func headline(data *views.HomeData, now time.Time, machines []homeMachine, underWay, handled []string) {
+func headline(data *views.HomeData, now time.Time, machines []homeMachine, systems []integrations.System, underWay, handled []string) {
 	var updating, off, restart []string
 	calm := len(handled) == 0
 	oldest := time.Time{}
@@ -418,9 +427,15 @@ func headline(data *views.HomeData, now time.Time, machines []homeMachine, under
 	for _, line := range data.Machines {
 		calm = calm && (!line.Managed || line.Icon == "ok" && !line.Pending)
 	}
+	for _, s := range systems {
+		calm = calm && upToDate(s)
+		if oldest.IsZero() || s.Answered.Before(oldest) {
+			oldest = s.Answered
+		}
+	}
 	n := len(data.Asks)
 	switch {
-	case len(data.Machines) == 0 && n == 0:
+	case len(data.Machines) == 0 && len(systems) == 0 && n == 0:
 		data.Headline = "Add your first machine."
 	case n == 1:
 		data.Headline = "One thing needs you."
