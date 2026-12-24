@@ -1,0 +1,91 @@
+package views
+
+import (
+	"time"
+
+	"github.com/grunclepug/backplane/internal/store"
+)
+
+// freshToken shows a token that was just made, for the only time.
+templ freshToken(name, token string) {
+	<section class="notice py-5">
+		<h2>Copy the token { name } now</h2>
+		<p class="part-about">You won't see it again. Whoever has it can use it, so store it like a password.</p>
+		<div class="mt-4 flex flex-col sm:flex-row sm:items-start gap-2">
+			<code class="code min-w-0 flex-1 select-all break-all" data-api-token>{ token }</code>
+			<button type="button" data-copy-text={ token } class={ btn(true) }>Copy</button>
+		</div>
+	</section>
+}
+
+templ accountTokens(data AccountViewData) {
+	<section id="api-tokens">
+		<h2>API tokens</h2>
+		<p class="part-about">With a token, a script or another program can read what Backplane knows. It can't change your machines or your settings.</p>
+		<ul class="asks">
+			for _, t := range data.APITokens {
+				<li>
+					<div class="ask">
+						<div class="ask-text">
+							<strong>{ t.Name }</strong>
+							<p class="tabular">{ tokenAbout(t, time.Now()) }</p>
+						</div>
+						<div class="ask-actions max-sm:ml-0">
+							<form method="POST" action="/account/tokens/revoke" data-confirm={ "Revoke the token " + t.Name + "? Whatever uses it is locked out at once." }>
+								<input type="hidden" name="id" value={ t.ID }/>
+								<button type="submit" class="btn">Revoke</button>
+							</form>
+						</div>
+					</div>
+				</li>
+			}
+			@accountAction("New token", "One for each program, so that you can revoke them one by one.", "Make a token") {
+				<form method="POST" action="/account/tokens" class="part-form">
+					<label>
+						<span class="field-label">Name, such as the program that uses it</span>
+						<input type="text" name="name" required maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" title="Letters, digits, dots, dashes and underscores" autocomplete="off" class="field"/>
+					</label>
+					<label>
+						<span class="field-label">What it may do</span>
+						<select name="scope" class="field">
+							<option value={ store.ScopeRead }>{ tokenScope(store.ScopeRead) }</option>
+							<option value={ store.ScopePreview }>{ tokenScope(store.ScopePreview) }</option>
+						</select>
+					</label>
+					<label>
+						<span class="field-label">Works for</span>
+						<select name="days" class="field">
+							<option value="30">30 days</option>
+							<option value="90" selected>90 days</option>
+							<option value="365">1 year</option>
+						</select>
+					</label>
+					@credentialField(data)
+					<div>
+						<button type="submit" class="btn btn-primary">Make token</button>
+					</div>
+				</form>
+			}
+		</ul>
+	</section>
+}
+
+func tokenScope(scope string) string {
+	if scope == store.ScopePreview {
+		return "Read, check machines and preview changes to them"
+	}
+	return "Read"
+}
+
+func tokenAbout(t store.APIToken, now time.Time) string {
+	about := tokenScope(t.Scope) + ". "
+	if now.Before(t.ExpiresAt) {
+		about += "Works until " + t.ExpiresAt.In(now.Location()).Format("2 January 2006") + ". "
+	} else {
+		about += "Expired. "
+	}
+	if t.LastUsedAt == nil {
+		return about + "Never used."
+	}
+	return about + "Last used " + Clock(*t.LastUsedAt, now) + "."
+}

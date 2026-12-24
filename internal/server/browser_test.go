@@ -862,6 +862,35 @@ func TestBrowser(t *testing.T) {
 		}
 	})
 
+	t.Run("an API token is shown once, can be copied and revoked", func(t *testing.T) {
+		env.open(t, "/account")
+		env.exec(t, `(() => {
+			const form = document.querySelector('form[action="/account/tokens"]');
+			form.closest("details").open = true;
+			form.querySelector('[name="name"]').value = "status-page";
+			form.querySelector('[name="credential"]').value = "browserpass123";
+			form.requestSubmit();
+		})()`)
+		env.waitJS(t, `document.querySelector("[data-api-token]") && document.documentElement.dataset.bpReady === "1"`, "the new token")
+		token := eval[string](t, env, `document.querySelector("[data-api-token]").textContent`)
+		env.exec(t, `(() => {
+			Object.defineProperty(navigator, "clipboard", { value: { writeText: (text) => { window.__copied = text; return Promise.resolve(); } } });
+			document.querySelector("[data-copy-text]").click();
+		})()`)
+		if got := eval[string](t, env, `window.__copied`); got != token || !strings.HasPrefix(token, "bp_") {
+			t.Errorf("copied %q, the page shows %q", got, token)
+		}
+
+		env.open(t, "/account")
+		if eval[bool](t, env, `document.documentElement.outerHTML.includes("bp_")`) {
+			t.Error("the token is shown a second time")
+		}
+		env.exec(t, `document.querySelector('form[action="/account/tokens/revoke"] button').click()`)
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden`, "question before the token is revoked")
+		env.exec(t, `document.getElementById("bp-confirm-ok").click()`)
+		env.waitJS(t, `location.search.includes("ok=") && document.readyState === "complete" && !document.querySelector('form[action="/account/tokens/revoke"]')`, "token gone")
+	})
+
 	t.Run("pages load without console or CSP errors and fit the window", func(t *testing.T) {
 		for _, p := range []string{"/racks", "/racks/1?face=rear", "/racks/1?face=split", "/dashboards", "/dashboards/1", "/probes", "/ipam", "/clients", "/integrations", "/templates", "/backups", "/audit", "/account", "/settings", fmt.Sprintf("/machines/%d", studio.ID), "/"} {
 			env.open(t, p)

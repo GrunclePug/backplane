@@ -160,6 +160,8 @@ func (s *Server) routes() {
 	auth("POST /account/2fa/remove", s.handleTOTPRemove)
 	auth("POST /account/2fa/disable", s.handleTOTPRemove)
 	auth("POST /account/2fa/recovery", s.handleRecoveryRegenerate)
+	auth("POST /account/tokens", s.handleCreateAPIToken)
+	auth("POST /account/tokens/revoke", s.handleRevokeAPIToken)
 	auth("POST /account/sessions/revoke", s.handleRevokeSession)
 	auth("POST /account/sessions/revoke-others", s.handleRevokeOtherSessions)
 
