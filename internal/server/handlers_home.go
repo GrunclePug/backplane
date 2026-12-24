@@ -14,23 +14,30 @@ import (
 	"github.com/grunclepug/backplane/internal/views"
 )
 
-func (s *Server) homeData(ctx context.Context, sess store.Session) (views.HomeData, error) {
-	now := time.Now()
-	in := homeInput{now: now, live: s.fleet.LiveStages(), next: s.fleet.NextUpdate(now), systems: s.ints.Systems()}
-	var err error
+// homeAsks loads what buildHome needs for the decisions, and nothing that only the page shows.
+func (s *Server) homeAsks(ctx context.Context) (in homeInput, err error) {
+	in.now, in.systems = time.Now(), s.ints.Systems()
 	if in.hosts, err = s.store.ListManagedHostsWithStatus(ctx); err != nil {
-		return views.HomeData{}, err
-	}
-	if in.runs, err = s.store.ListHostRuns(ctx); err != nil {
-		return views.HomeData{}, err
+		return in, err
 	}
 	if in.actions, err = s.store.ListLatestActions(ctx); err != nil {
-		return views.HomeData{}, err
+		return in, err
 	}
 	if in.approved, err = s.store.ListApprovedAURCommits(ctx); err != nil {
+		return in, err
+	}
+	in.incidents, err = s.store.ListOpenIncidents(ctx)
+	return in, err
+}
+
+func (s *Server) homeData(ctx context.Context, sess store.Session) (views.HomeData, error) {
+	live := s.fleet.LiveStages()
+	in, err := s.homeAsks(ctx)
+	if err != nil {
 		return views.HomeData{}, err
 	}
-	if in.incidents, err = s.store.ListOpenIncidents(ctx); err != nil {
+	in.live, in.next = live, s.fleet.NextUpdate(in.now)
+	if in.runs, err = s.store.ListHostRuns(ctx); err != nil {
 		return views.HomeData{}, err
 	}
 	room := homeRoom{hosts: in.hosts, systems: in.systems}

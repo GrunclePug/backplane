@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -418,6 +419,12 @@ func TestHomeDecisions(t *testing.T) {
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("decisions:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+			// The number in the navigation is worked out without what only the page shows.
+			in := tt.in
+			in.runs, in.live, in.next = nil, nil, fleet.Window{}
+			if asks := buildHome(in).Asks; !reflect.DeepEqual(asks, data.Asks) {
+				t.Errorf("without runs, progress and the next update: %+v", asks)
 			}
 		})
 	}

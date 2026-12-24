@@ -252,22 +252,22 @@ func (c *Coordinator) updating(ctx context.Context) (own, other string, err erro
 // planRun works out again what a queued update can do, now that nothing else runs on its host.
 // A check may have come in since it was queued.
 func (c *Coordinator) planRun(ctx context.Context, job store.FleetJob) error {
-	hosts, err := c.store.ListManagedHostsWithStatus(ctx)
+	host, err := c.store.GetManagedHost(ctx, job.HostID)
 	if err != nil {
 		return err
 	}
-	for _, h := range hosts {
-		if h.Host.ID != job.HostID {
-			continue
-		}
-		h.ActiveJob = nil // the update itself
-		v := EvaluateHost(h, nil, nil)
-		if v.UpdateMode == "" {
-			return fmt.Errorf("%w: %s", store.ErrConflict, v.UpdateBlocked)
-		}
-		return c.store.SetQueuedRunPlan(ctx, job.ID, v.UpdateMode, v.PinnedDotRev)
+	h := store.ManagedHostWithStatus{Host: host} // without its active job, which is this update
+	snap, err := c.store.GetManagedHostSnapshot(ctx, host.ID)
+	if err == nil {
+		h.Snapshot = &snap
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
 	}
-	return store.ErrNotFound
+	v := EvaluateHost(h, nil, nil)
+	if v.UpdateMode == "" {
+		return fmt.Errorf("%w: %s", store.ErrConflict, v.UpdateBlocked)
+	}
+	return c.store.SetQueuedRunPlan(ctx, job.ID, v.UpdateMode, v.PinnedDotRev)
 }
 
 // runBatch queues an update for each target under an authorization that already exists.
