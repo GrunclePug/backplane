@@ -553,11 +553,11 @@ func (s *Store) SeedDemoData(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = mount("USP PDU Pro", "pdu-01", 4, "192.0.2.4", "02:00:5e:10:00:04", "demo-pdu-01", "Rack switched power distribution")
+	pdu, err := mount("USP PDU Pro", "pdu-01", 4, "192.0.2.4", "02:00:5e:10:00:04", "demo-pdu-01", "Rack switched power distribution")
 	if err != nil {
 		return err
 	}
-	_, err = mount("Smart-UPS 1500VA (2U)", "ups-01", 1, "192.0.2.5", "02:00:5e:10:00:05", "", "Battery backup")
+	ups, err := mount("Smart-UPS 1500VA (2U)", "ups-01", 1, "192.0.2.5", "02:00:5e:10:00:05", "", "Battery backup")
 	if err != nil {
 		return err
 	}
@@ -584,6 +584,21 @@ func (s *Store) SeedDemoData(ctx context.Context) error {
 	for _, c := range demoCables {
 		if c.PortAID > 0 && c.PortBID > 0 {
 			_, _ = s.CreateCable(ctx, c)
+		}
+	}
+	// pve-01 has both power supplies on the same PDU, so the demo shows the warning.
+	for _, p := range []struct{ dev, outlet int64 }{
+		{udm.ID, portID(pdu.ID, 5)},
+		{sw24.ID, portID(pdu.ID, 6)},
+		{agg.ID, portID(pdu.ID, 7)},
+		{pve.ID, portID(pdu.ID, 8)},
+		{pve.ID, portID(pdu.ID, 9)},
+		{nas.ID, portID(pdu.ID, 10)},
+		{nas.ID, portID(ups.ID, 1)},
+		{appSrv.ID, portID(pdu.ID, 11)},
+	} {
+		if err := s.PlugIn(ctx, rack.ID, p.dev, 0, p.outlet); err != nil {
+			return fmt.Errorf("plug in demo device: %w", err)
 		}
 	}
 

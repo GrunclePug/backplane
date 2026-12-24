@@ -638,7 +638,7 @@ templ portsTile(w WidgetRenderData) {
 templ tilePort(w WidgetRenderData, p store.DevicePort, style string) {
 	{{
 		var live *store.LivePort
-		if lp, ok := w.LivePorts[p.PortIdx]; ok {
+		if lp, ok := p.Live(w.LivePorts); ok {
 			live = &lp
 		}
 	}}
@@ -775,7 +775,7 @@ func portsConnected(ports []store.DevicePort, live map[int]store.LivePort) (conn
 	}
 	power := false
 	for _, p := range ports {
-		lp, ok := live[p.PortIdx]
+		lp, ok := p.Live(live)
 		if !ok {
 			continue
 		}

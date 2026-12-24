@@ -1,0 +1,273 @@
+package views
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/grunclepug/backplane/internal/store"
+)
+
+// powerRisks warns about devices whose power supplies don't back each other up.
+templ powerRisks(power store.PowerMap) {
+	for _, r := range power.Risks() {
+		<p class="text-warn">{ PowerRiskText(r) }</p>
+	}
+}
+
+// powerSection shows where a device gets its power, and what is plugged into a PDU or UPS that has no live outlets.
+templ powerSection(data DeviceInspectorData, face string, liveOutlets bool) {
+	{{ supplies := data.Power.Supplies(data.Device.ID) }}
+	if data.Device.GivesPower() {
+		{{ supplies = slices.DeleteFunc(supplies, func(s store.PowerSupply) bool { return s.CableID == 0 }) }}
+		if len(supplies) > 0 && !liveOutlets {
+			<section>
+				<h3 class="insp-heading">Plugged in</h3>
+				@powerRows(data, supplies, face)
+			</section>
+		}
+	} else if takesPower(data.Device) {
+		{{ outlets := data.Power.FreeOutlets() }}
+		if len(supplies) > 0 || len(outlets) > 0 {
+			<section class="space-y-3">
+				<h3 class="insp-heading">Power</h3>
+				if risk, ok := data.Power.Risk(data.Device); ok {
+					<p class="text-warn">{ PowerRiskText(risk) }</p>
+				} else if feeds := feedNames(supplies); len(feeds) > 1 {
+					<p class="flex items-center gap-2.5">
+						@lamp("ok")
+						{ "Fed by " + List(feeds) }
+					</p>
+				}
+				if len(supplies) > 0 {
+					@powerRows(data, supplies, face)
+				}
+				if len(outlets) > 0 {
+					@plugInForm(data, supplies, outlets, face)
+				}
+			</section>
+		}
+	}
+}
+
+templ powerRows(data DeviceInspectorData, supplies []store.PowerSupply, face string) {
+	<div class="rows">
+		for _, s := range supplies {
+			<div class="row">
+				<div class="min-w-0">
+					<div class="truncate font-medium">{ s.Port.Name }</div>
+					if s.CableID == 0 {
+						<div class="text-xs text-mute">Not plugged in</div>
+					} else {
+						<div class="truncate text-xs text-mute tabular">
+							{ s.Outlet.Device.Name }, { s.Outlet.Port.Name }
+							if s.Off() {
+								<span class="ml-1.5 text-warn">switched off</span>
+							} else if s.Silent {
+								<span class="ml-1.5 text-warn">doesn't answer</span>
+							} else if s.Live != nil && s.Live.HasMetering {
+								<span class="ml-1.5">{ fmt.Sprintf("%.1f W", s.Live.PowerW) }</span>
+							}
+						</div>
+					}
+				</div>
+				if s.CableID != 0 {
+					<button
+						type="button"
+						data-open-cable-id={ strconv.FormatInt(s.CableID, 10) }
+						hx-get={ fmt.Sprintf("/racks/%d/cables/%d/inspector?face=%s", data.Rack.ID, s.CableID, face) }
+						hx-target="#inspector-panel"
+						hx-swap="innerHTML"
+						class="btn btn-small shrink-0"
+					>Cable</button>
+				}
+			</div>
+		}
+	</div>
+}
+
+templ plugInForm(data DeviceInspectorData, supplies []store.PowerSupply, outlets []store.PowerPlug, face string) {
+	<details>
+		<summary class="cursor-pointer font-medium hover:text-accent">Plug into an outlet</summary>
+		<form
+			method="POST"
+			action={ templ.SafeURL(fmt.Sprintf("/racks/%d/devices/%d/power", data.Rack.ID, data.Device.ID)) }
+			hx-post={ fmt.Sprintf("/racks/%d/devices/%d/power", data.Rack.ID, data.Device.ID) }
+			hx-target="#inspector-panel"
+			hx-swap="innerHTML"
+			class="mt-3 space-y-2.5"
+		>
+			<input type="hidden" name="view_face" value={ face }/>
+			<div>
+				<label class="field-label" for="plug-in-port">Power supply</label>
+				<select id="plug-in-port" name="port_id" class="field">
+					for _, s := range supplies {
+						if s.CableID == 0 {
+							<option value={ strconv.FormatInt(s.Port.ID, 10) }>{ s.Port.Name }</option>
+						}
+					}
+					<option value="0">A new one</option>
+				</select>
+			</div>
+			<div>
+				<label class="field-label" for="plug-in-outlet">Outlet</label>
+				<select id="plug-in-outlet" name="outlet_id" required class="field">
+					<option value="">Choose one</option>
+					for i, o := range outlets {
+						if i == 0 || outlets[i-1].Device.ID != o.Device.ID {
+							<optgroup label={ o.Device.Name }>
+								for _, same := range outlets[i:] {
+									if same.Device.ID == o.Device.ID {
+										<option value={ strconv.FormatInt(same.Port.ID, 10) }>{ same.Port.Name }</option>
+									}
+								}
+							</optgroup>
+						}
+					}
+				</select>
+			</div>
+			<button type="submit" class="btn btn-primary w-full">Plug in</button>
+		</form>
+	</details>
+}
+
+// outletRows lists the live outlets of a PDU with what is plugged in. Its confirmations name what loses power, so an
+// open list has to follow the rack.
+templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.PowerMap) {
+	<div class="rows">
+		for _, o := range outlets {
+			<div class="row">
+				<div class="min-w-0">
+					<div class="flex items-center gap-2.5">
+						if o.RelayState {
+							<span class="h-2 w-2 rounded-full bg-good shrink-0" title="On"></span>
+						} else {
+							<span class="h-2 w-2 rounded-full bg-line-strong shrink-0" title="Off"></span>
+						}
+						<span class="truncate font-medium">{ o.Name }</span>
+						<span class="text-xs text-mute tabular">{ strconv.Itoa(o.Index) }</span>
+					</div>
+					if o.HasMetering {
+						<div class="mt-0.5 pl-[18px] text-xs text-mute tabular">
+							{ fmt.Sprintf("%.1f W", o.PowerW) }
+							if o.CurrentA > 0 {
+								<span class="ml-1.5">{ fmt.Sprintf("%.2f A", o.CurrentA) }</span>
+							}
+							if o.VoltageV > 0 {
+								<span class="ml-1.5">{ fmt.Sprintf("%.0f V", o.VoltageV) }</span>
+							}
+						</div>
+					}
+					if plug, _, ok := power.PluggedInto(dev.ID, o.Index); ok {
+						<div class="mt-0.5 truncate pl-[18px] text-xs">Feeds { plug.Device.Name }, { plug.Port.Name }</div>
+					}
+				</div>
+				<div class="flex items-center gap-1 shrink-0">
+					if o.CanCycle {
+						<form
+							hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/power-cycle", dev.ID, o.Index) }
+							hx-target="#inspector-panel"
+							hx-swap="innerHTML"
+							hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s off and on again? %s", o.Index, o.Name, dev.Name, outletLoss(power, dev, o.Index, " for a moment")) }
+						>
+							<button type="submit" class="btn btn-small">Cycle</button>
+						</form>
+					}
+					if o.CanToggle {
+						if o.RelayState {
+							<form
+								hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/toggle", dev.ID, o.Index) }
+								hx-target="#inspector-panel"
+								hx-swap="innerHTML"
+								hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s off? %s", o.Index, o.Name, dev.Name, outletLoss(power, dev, o.Index, "")) }
+							>
+								<input type="hidden" name="state" value="off"/>
+								<button type="submit" class="btn btn-small btn-danger">Off</button>
+							</form>
+						} else {
+							<form
+								hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/toggle", dev.ID, o.Index) }
+								hx-target="#inspector-panel"
+								hx-swap="innerHTML"
+								hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s on?", o.Index, o.Name, dev.Name) }
+							>
+								<input type="hidden" name="state" value="on"/>
+								<button type="submit" class="btn btn-small">On</button>
+							</form>
+						}
+					}
+				</div>
+			</div>
+		}
+	</div>
+}
+
+func outletsID(deviceID int64) string {
+	return fmt.Sprintf("rack-outlets-%d", deviceID)
+}
+
+// PowerRiskText says why the power supplies of a device don't back each other up.
+func PowerRiskText(r store.PowerRisk) string {
+	if r.Source != nil {
+		all := "Both"
+		if r.Supplies > 2 {
+			all = "All " + NumberWord(r.Supplies)
+		}
+		return fmt.Sprintf("%s power supplies of %s are on %s. If it fails, %s goes down.", all, r.Device.Name, r.Source.Name, r.Device.Name)
+	}
+	var texts []string
+	if n := len(r.Unplugged); n > 0 {
+		texts = append(texts, fmt.Sprintf("%s of %s %s plugged in.", List(r.Unplugged), r.Device.Name, Verb(n, "isn't", "aren't")))
+	}
+	if n := len(r.Off); n > 0 {
+		texts = append(texts, fmt.Sprintf("%s of %s %s switched off.", List(r.Off), r.Device.Name, Verb(n, "is on an outlet that is", "are on outlets that are")))
+	}
+	for _, s := range r.Silent {
+		texts = append(texts, fmt.Sprintf("%s of %s is on %s, which doesn't answer.", s.Port.Name, r.Device.Name, s.Outlet.Device.Name))
+	}
+	return strings.Join(texts, " ")
+}
+
+// takesPower reports whether d can have power supplies. Panels and shelves have nothing to plug in.
+func takesPower(d store.Device) bool {
+	switch d.Category {
+	case "blank", "patch_panel", "shelf":
+		return false
+	}
+	return !d.GivesPower()
+}
+
+// feedNames lists what the power supplies get power from, each once.
+func feedNames(supplies []store.PowerSupply) []string {
+	var names []string
+	for _, s := range supplies {
+		if s.CableID != 0 && !s.Off() && !s.Silent && !slices.Contains(names, s.Outlet.Device.Name) {
+			names = append(names, s.Outlet.Device.Name)
+		}
+	}
+	return names
+}
+
+// outletLoss says what goes down with outlet idx of a device. while is how long, such as " for a moment".
+func outletLoss(power store.PowerMap, dev store.Device, idx int, while string) string {
+	plug, others, ok := power.PluggedInto(dev.ID, idx)
+	if !ok {
+		return "What is plugged in loses power" + while + "."
+	}
+	var working, silent []string
+	for _, s := range others {
+		if s.Silent {
+			silent = append(silent, fmt.Sprintf("%s is on %s", s.Port.Name, s.Outlet.Device.Name))
+		} else {
+			working = append(working, fmt.Sprintf("%s (%s, %s)", s.Port.Name, s.Outlet.Device.Name, s.Outlet.Port.Name))
+		}
+	}
+	switch {
+	case len(working) > 0:
+		return fmt.Sprintf("%s should keep running on %s.", plug.Device.Name, List(working))
+	case len(silent) > 0:
+		return fmt.Sprintf("%s may lose power%s: %s, which %s answer.", plug.Device.Name, while, List(silent), Verb(len(silent), "doesn't", "don't"))
+	}
+	return plug.Device.Name + " loses power" + while + "."
+}

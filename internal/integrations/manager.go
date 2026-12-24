@@ -430,6 +430,9 @@ func (m *Manager) SyncBoundDeviceHardware(ctx context.Context, dev store.Device,
 		return 0, 0, false, nil
 	}
 	intID := *dev.IntegrationID
+	if err := m.store.AddLiveOutlets(ctx, dev.ID, m.live.ListOutletsForDevice(intID, dev.ExternalID)); err != nil {
+		return 0, 0, false, err
+	}
 	var ports []store.LivePort
 	if includePorts {
 		if pm := m.live.ListPortsForDevice(intID, dev.ExternalID); len(pm) > 0 {
@@ -467,6 +470,9 @@ func (m *Manager) reconcileIntegrationHardware(ctx context.Context, integrationI
 		return
 	}
 	for _, dev := range bound {
+		if err := m.store.AddLiveOutlets(ctx, dev.ID, snap.OutletsByDev[dev.ExternalID]); err != nil && m.logger != nil {
+			m.logger.Warn("adding live outlets failed", "device", dev.Name, "err", err)
+		}
 		ld, hasLD := snap.DevicesByExt[dev.ExternalID]
 		syncPorts := dev.Category == "server" || dev.Category == "nas" || (hasLD && (ld.ProductLine == "server" || ld.ProductLine == "nas"))
 		var ports []store.LivePort
@@ -630,6 +636,9 @@ func (m *Manager) ExecuteAction(ctx context.Context, actor string, integrationID
 		status = "ok"
 	}
 	_ = m.store.UpdateAudit(ctx, auditID, status, res.Message)
+	if req.Action == "toggle_outlet" && status == "ok" {
+		m.live.SetOutlet(it.ID, req.ExternalID, req.OutletIdx, req.Enable)
+	}
 
 	// Refresh live state asynchronously if worker is running, or synchronously if not (e.g. unit tests).
 	m.mu.Lock()

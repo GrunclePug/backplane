@@ -55,8 +55,12 @@ func buildTemplatePortsFromForm(r *http.Request) []store.TemplatePort {
 		ports = append(ports, store.TemplatePort{Idx: idx, Name: fmt.Sprintf("K%02d", i), Kind: "keystone", Face: "both"})
 		idx++
 	}
+	power := "PSU"
+	if (store.Device{Category: r.FormValue("category")}).GivesPower() {
+		power = "Outlet"
+	}
 	for i := 1; i <= min(48, max(0, powerCount)); i++ {
-		ports = append(ports, store.TemplatePort{Idx: idx, Name: fmt.Sprintf("Outlet %d", i), Kind: "power"})
+		ports = append(ports, store.TemplatePort{Idx: idx, Name: fmt.Sprintf("%s %d", power, i), Kind: "power"})
 		idx++
 	}
 	if ipmi {

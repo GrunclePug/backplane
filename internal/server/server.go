@@ -204,6 +204,7 @@ func (s *Server) routes() {
 	auth("POST /racks/{id}/devices/{devId}/delete", s.handleDeleteDevice)
 	auth("GET /racks/{id}/devices/{devId}/inspector", s.handleDeviceInspector)
 	auth("GET /racks/{id}/devices/{devId}/ports/{portId}/inspector", s.handlePortInspector)
+	auth("POST /racks/{id}/devices/{devId}/power", s.handlePlugIn)
 	auth("POST /racks/{id}/devices/{devId}/ports", s.handleAddDevicePorts)
 	auth("POST /racks/{id}/devices/{devId}/ports/group", s.handleUpdateDevicePortsGroup)
 	auth("POST /racks/{id}/devices/{devId}/ports/group/delete", s.handleDeleteDevicePortsGroup)

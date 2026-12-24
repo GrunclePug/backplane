@@ -500,6 +500,7 @@ type RackViewData struct {
 	SuggestedCables  []SuggestedCable
 	Live             store.RackLiveState
 	Summary          store.RackSummary
+	Power            store.PowerMap
 	TotalPorts       int
 	FreePorts        int
 	FreePortsBySpeed []PortSpeedCount
@@ -561,6 +562,7 @@ type DeviceInspectorData struct {
 	LiveDevice        *store.LiveDevice
 	LivePorts         map[int]store.LivePort
 	Outlets           []store.LiveOutlet
+	Power             store.PowerMap
 	Radios            []store.LiveRadio
 	Guests            []store.LiveGuest
 	Containers        []store.LiveContainer

@@ -351,6 +351,26 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 				PoE:       lp.PoEEnabled || lp.PoEActive,
 			})
 		}
+		// Integrations list no power ports, so those come from the template. The index of an outlet is its number,
+		// but a power supply can take any that is free.
+		free := indices[len(indices)-1]
+		for _, p := range tmplPorts {
+			free = max(free, p.Idx)
+		}
+		givesPower := store.Device{Category: category}.GivesPower()
+		for _, p := range tmplPorts {
+			if p.Kind != "power" {
+				continue
+			}
+			if _, taken := livePorts[p.Idx]; taken {
+				if givesPower {
+					continue
+				}
+				free++
+				p.Idx = free
+			}
+			ports = append(ports, p)
+		}
 	} else if len(tmplPorts) > 0 {
 		ports = tmplPorts
 	}

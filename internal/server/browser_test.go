@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -643,6 +644,56 @@ func TestBrowser(t *testing.T) {
 	attic := env.addMachine(t, "attic", 0, "")
 	const status = `document.querySelector('[data-machine="%s"] [data-machine-status]').textContent`
 	const focusOn = `(() => { const el = document.querySelector(%q); el.focus(); return el === document.activeElement; })()`
+
+	t.Run("a power supply moves to another source", func(t *testing.T) {
+		env.open(t, "/racks/1")
+		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
+		const risks = `document.getElementById("rack-power-risks").textContent`
+		env.waitJS(t, risks+`.includes("Both power supplies of pve-01 are on pdu-01")`, "warning about pve-01")
+
+		// Someone pulls the plug on another screen.
+		devs, err := env.st.ListRackDevices(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ports, err := env.st.ListRackPorts(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cables, err := env.st.ListRackCables(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pve := devs[slices.IndexFunc(devs, func(d store.Device) bool { return d.Name == "pve-01" })]
+		if err := env.st.DeleteCableInRack(ctx, 1, store.NewPowerMap(devs, ports, cables, store.RackLiveState{}).Supplies(pve.ID)[1].CableID); err != nil {
+			t.Fatal(err)
+		}
+		env.broker.Publish("live", "rack:1")
+		env.waitJS(t, risks+`.includes("PSU 2 of pve-01 isn't plugged in")`, "warning about the loose plug")
+
+		env.exec(t, fmt.Sprintf(`document.querySelector('#rack-elevations-live [hx-get^="/racks/1/devices/%d/inspector"]').click()`, pve.ID))
+		env.waitJS(t, `document.querySelector("#inspector-panel #plug-in-outlet")`, "the form to plug it in")
+		env.exec(t, `(() => {
+			const outlet = document.getElementById("plug-in-outlet");
+			outlet.value = outlet.querySelector('optgroup[label="ups-01"] option').value;
+			outlet.form.requestSubmit();
+		})()`)
+		env.waitJS(t, `document.getElementById("inspector-panel").textContent.includes("Fed by pdu-01 and ups-01")`, "two sources")
+		env.exec(t, `document.querySelector('#inspector-panel [hx-get*="/overview/inspector"]').click()`)
+		env.waitJS(t, `document.getElementById("rack-power-risks")?.textContent === ""`, "no warning left")
+
+		// An open list of outlets asks the right question after a cable is gone.
+		pdu := devs[slices.IndexFunc(devs, func(d store.Device) bool { return d.Name == "pdu-01" })]
+		env.exec(t, fmt.Sprintf(`document.querySelector('#rack-elevations-live [hx-get^="/racks/1/devices/%d/inspector"]').click()`, pdu.ID))
+		question := fmt.Sprintf(`document.querySelector('#inspector-panel form[hx-post="/actions/devices/%d/outlets/10/toggle"]').getAttribute("hx-confirm")`, pdu.ID)
+		env.waitJS(t, `document.querySelector("#inspector-panel [data-inspector-panel=outlets]") && `+question+`.includes("nas-01 should keep running on PSU 2")`, "question about nas-01")
+		nas := devs[slices.IndexFunc(devs, func(d store.Device) bool { return d.Name == "nas-01" })]
+		if err := env.st.DeleteCableInRack(ctx, 1, store.NewPowerMap(devs, ports, cables, store.RackLiveState{}).Supplies(nas.ID)[1].CableID); err != nil {
+			t.Fatal(err)
+		}
+		env.broker.Publish("live", "rack:1")
+		env.waitJS(t, question+`.includes("nas-01 loses power")`, "question after the cable is gone")
+	})
 
 	t.Run("a rack can be saved as a picture", func(t *testing.T) {
 		env.open(t, "/racks/1?face=split")

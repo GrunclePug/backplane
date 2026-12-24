@@ -330,14 +330,15 @@ func (d *DemoProvider) Poll(_ context.Context, _ *http.Client, cfg store.Integra
 		name  string
 		watts float64
 	}{
-		{1, "gw-core-01", 34.2 + wave*1.2},
-		{2, "sw-core-24", 104.6 + wave2*3.5},
-		{3, "sw-agg-10g", 26.8},
-		{4, "pve-01", 142.0 + wave*14.0},
-		{5, "nas-01", 118.5 + wave2*5.0},
-		{6, "compute-01", 64.0},
-		{7, "ISP ONT Modem", 11.2},
-		{8, "Spare Outlet", 0},
+		{5, "gw-core-01", 34.2 + wave*1.2},
+		{6, "sw-core-24", 104.6 + wave2*3.5},
+		{7, "sw-agg-10g", 26.8},
+		{8, "pve-01 PSU 1", 71.0 + wave*7.0},
+		{9, "pve-01 PSU 2", 71.0 + wave*7.0},
+		{10, "nas-01", 59.3 + wave2*2.5},
+		{11, "compute-01", 64.0},
+		{12, "ISP ONT Modem", 11.2},
+		{13, "Spare Outlet", 0},
 	}
 	for _, o := range pduOutlets {
 		on := !d.outletOff[fmt.Sprintf("demo-pdu-01:%d", o.idx)]

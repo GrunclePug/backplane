@@ -75,7 +75,7 @@ func (s *Server) buildPortInspector(ctx context.Context, devID, portID int64) (v
 	canToggleAdmin := false
 	if !rk.IsBlueprint() && dev.IntegrationID != nil && dev.ExternalID != "" {
 		if lpMap := s.ints.Live().ListPortsForDevice(*dev.IntegrationID, dev.ExternalID); lpMap != nil {
-			if lp, ok := lpMap[target.PortIdx]; ok {
+			if lp, ok := target.Live(lpMap); ok {
 				lpPtr = &lp
 				if lp.PoEEnabled || lp.PoEActive {
 					canCycle = true

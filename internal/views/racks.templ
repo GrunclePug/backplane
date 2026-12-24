@@ -580,6 +580,16 @@ templ RackStudioFragment(data RackViewData) {
 		@RackCableManifest(data)
 	</div>
 	<span id="rack-cables-tab-count" hx-swap-oob="innerMorph">{ strconv.Itoa(len(data.Cables)) }</span>
+	<div id="rack-power-risks" hx-swap-oob="innerMorph">
+		@powerRisks(data.Power)
+	</div>
+	for _, d := range data.Devices {
+		if outlets := data.Live.Outlets[d.ID]; len(outlets) > 0 {
+			<div id={ outletsID(d.ID) } hx-swap-oob="innerMorph">
+				@outletRows(d, outlets, data.Power)
+			</div>
+		}
+	}
 }
 
 templ RackElevationsLiveFragment(data RackViewData) {
@@ -1369,7 +1379,7 @@ templ RackPortButton(data RackViewData, dev store.Device, p store.DevicePort, li
 }
 
 templ RackPortButtonStyled(data RackViewData, dev store.Device, p store.DevicePort, livePorts map[int]store.LivePort, face string, extraClass string, displayText string) {
-	{{ lp, ok := livePorts[p.PortIdx] }}
+	{{ lp, ok := p.Live(livePorts) }}
 	{{ var lpPtr *store.LivePort }}
 	if ok {
 		{{ lpPtr = &lp }}
@@ -1424,6 +1434,9 @@ templ RackOverviewInspector(data RackViewData) {
 		<!-- Tab: Overview -->
 		<div id="bp-panel-overview" role="tabpanel" data-inspector-panel="overview" hidden?={ ovTab != "overview" } class="space-y-4">
 			<p class="text-mute">Select a device, a port or a free unit to change it.</p>
+			<div id="rack-power-risks" class="space-y-2 empty:hidden">
+				@powerRisks(data.Power)
+			</div>
 			<dl class="facts">
 				<dt>Free</dt>
 				<dd>
@@ -1863,6 +1876,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 					}
 				</dl>
 			}
+			@powerSection(data, curFace, showOutletsTab)
 			if !data.Rack.IsBlueprint() {
 				if data.LiveDevice != nil {
 					<section class="space-y-3">
@@ -2658,68 +2672,8 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 		}
 		if showOutletsTab {
 			<div id="bp-dev-panel-outlets" role="tabpanel" data-inspector-panel="outlets" hidden?={ activeTab != "outlets" } class="space-y-2.5">
-				<div class="rows">
-					for _, o := range data.Outlets {
-						<div class="row">
-							<div class="min-w-0">
-								<div class="flex items-center gap-2.5">
-									if o.RelayState {
-										<span class="h-2 w-2 rounded-full bg-good shrink-0" title="On"></span>
-									} else {
-										<span class="h-2 w-2 rounded-full bg-line-strong shrink-0" title="Off"></span>
-									}
-									<span class="truncate font-medium">{ o.Name }</span>
-									<span class="text-xs text-mute tabular">{ strconv.Itoa(o.Index) }</span>
-								</div>
-								if o.HasMetering {
-									<div class="mt-0.5 pl-[18px] text-xs text-mute tabular">
-										{ fmt.Sprintf("%.1f W", o.PowerW) }
-										if o.CurrentA > 0 {
-											<span class="ml-1.5">{ fmt.Sprintf("%.2f A", o.CurrentA) }</span>
-										}
-										if o.VoltageV > 0 {
-											<span class="ml-1.5">{ fmt.Sprintf("%.0f V", o.VoltageV) }</span>
-										}
-									</div>
-								}
-							</div>
-							<div class="flex items-center gap-1 shrink-0">
-								if o.CanCycle {
-									<form
-										hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/power-cycle", data.Device.ID, o.Index) }
-										hx-target="#inspector-panel"
-										hx-swap="innerHTML"
-										hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s off and on again? What is plugged in loses power for a moment.", o.Index, o.Name, data.Device.Name) }
-									>
-										<button type="submit" class="btn btn-small">Cycle</button>
-									</form>
-								}
-								if o.CanToggle {
-									if o.RelayState {
-										<form
-											hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/toggle", data.Device.ID, o.Index) }
-											hx-target="#inspector-panel"
-											hx-swap="innerHTML"
-											hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s off?", o.Index, o.Name, data.Device.Name) }
-										>
-											<input type="hidden" name="state" value="off"/>
-											<button type="submit" class="btn btn-small btn-danger">Off</button>
-										</form>
-									} else {
-										<form
-											hx-post={ fmt.Sprintf("/actions/devices/%d/outlets/%d/toggle", data.Device.ID, o.Index) }
-											hx-target="#inspector-panel"
-											hx-swap="innerHTML"
-											hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s on?", o.Index, o.Name, data.Device.Name) }
-										>
-											<input type="hidden" name="state" value="on"/>
-											<button type="submit" class="btn btn-small">On</button>
-										</form>
-									}
-								}
-							</div>
-						</div>
-					}
+				<div id={ outletsID(data.Device.ID) }>
+					@outletRows(data.Device, data.Outlets, data.Power)
 				</div>
 			</div>
 		}
@@ -2991,7 +2945,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 						</div>
 					}
 				</section>
-			} else if data.Device.Category != "patch_panel" {
+			} else if data.Device.Category != "patch_panel" && data.Port.Kind != "power" {
 				<p class="text-mute">Its state is unknown.</p>
 			}
 		}

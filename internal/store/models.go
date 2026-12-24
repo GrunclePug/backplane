@@ -275,6 +275,16 @@ type DevicePort struct {
 	Notes      string
 }
 
+// Live finds what the device reports about p, by index. Integrations report network ports only, so a power port has
+// nothing there, even when a network port that isn't saved has its index.
+func (p DevicePort) Live(ports map[int]LivePort) (LivePort, bool) {
+	if p.Kind == "power" {
+		return LivePort{}, false
+	}
+	lp, ok := ports[p.PortIdx]
+	return lp, ok
+}
+
 // HasFace reports whether p is accessible from elevation face ("front" or "rear").
 func (p DevicePort) HasFace(face string) bool {
 	if face != "rear" {
