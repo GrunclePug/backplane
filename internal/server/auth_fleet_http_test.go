@@ -23,6 +23,7 @@ import (
 	"github.com/grunclepug/backplane/internal/monitor"
 	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/store/storetest"
 )
 
 type stubDialer struct {
@@ -48,6 +49,7 @@ func newConfiguredTestServer(t *testing.T, cfg config.Config, dialer bpssh.Diale
 	if cfg.FleetReadConcurrency == 0 {
 		cfg.FleetReadConcurrency = 2
 	}
+	storetest.Create(t, cfg.DBPath)
 	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)

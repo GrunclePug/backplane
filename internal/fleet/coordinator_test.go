@@ -19,6 +19,7 @@ import (
 	"github.com/grunclepug/backplane/internal/events"
 	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/store/storetest"
 )
 
 type fakeDialer struct {
@@ -32,7 +33,9 @@ func (f *fakeDialer) Run(ctx context.Context, target bpssh.Target, cmd string, o
 func openFleetTestEnv(t *testing.T, dialer bpssh.Dialer) (*store.Store, *Coordinator, store.Session, string) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	path := filepath.Join(t.TempDir(), "test.db")
+	storetest.Create(t, path)
+	st, err := store.Open(ctx, path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -457,6 +460,7 @@ func TestMergePlanFailsClosedWithoutBranchMetadata(t *testing.T) {
 func TestInterruptedStartCancelsRealJobID(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "shutdown-lock.db")
+	storetest.Create(t, dbPath)
 	st, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)

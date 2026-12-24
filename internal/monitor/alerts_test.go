@@ -15,11 +15,14 @@ import (
 	"github.com/grunclepug/backplane/internal/events"
 	"github.com/grunclepug/backplane/internal/integrations"
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/store/storetest"
 )
 
 func newAlertEnv(t *testing.T) (*store.Store, *Runner, store.Integration) {
 	t.Helper()
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "alerts.db"))
+	path := filepath.Join(t.TempDir(), "alerts.db")
+	storetest.Create(t, path)
+	st, err := store.Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

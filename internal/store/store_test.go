@@ -3,15 +3,44 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
+// emptyDatabase is a new database with every migration applied. Applying them takes over a second
+// under the race detector, so it happens once. Other packages have storetest for this, which can't be
+// imported here.
+var emptyDatabase = sync.OnceValues(func() (_ []byte, err error) {
+	dir, err := os.MkdirTemp("", "backplane-store-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	path := filepath.Join(dir, "empty.db")
+	st, err := Open(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	if err := st.Close(); err != nil { // moves everything from the WAL to the file
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
+	db, err := emptyDatabase()
+	if err != nil {
+		t.Fatalf("create test database: %v", err)
+	}
 	dbPath := filepath.Join(t.TempDir(), "test.db")
+	if err := os.WriteFile(dbPath, db, 0o600); err != nil {
+		t.Fatalf("create test database: %v", err)
+	}
 	st, err := Open(context.Background(), dbPath)
 	if err != nil {
 		t.Fatalf("open test store: %v", err)

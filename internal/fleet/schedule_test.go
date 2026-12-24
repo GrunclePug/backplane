@@ -118,6 +118,7 @@ func (l *lab) add(name string, set func(*machine)) *machine {
 	if err != nil {
 		l.t.Fatal(err)
 	}
+	time.Sleep(m.checkTakes) // it can't end sooner, and every look at the job is a query
 	waitJobTerminal(l.t, l.st, j.ID)
 	return m
 }
@@ -343,6 +344,7 @@ func night(t *testing.T, name string, fn func(l *lab)) {
 func nightAt(t *testing.T, name string, at time.Duration, fn func(l *lab)) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
+		t.Parallel()
 		synctest.Test(t, func(t *testing.T) { fn(newLab(t, at)) })
 	})
 }
