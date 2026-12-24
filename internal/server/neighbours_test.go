@@ -233,9 +233,6 @@ func TestSuggestedCablesFindNeighboursByName(t *testing.T) {
 		return store.LivePort{DeviceExternalID: dev, PortIdx: idx, Name: name, State: "UP", SpeedMbps: 1000,
 			LLDPNeighborName: neighbour, LLDPNeighborMAC: mac, LLDPNeighborPort: neighbourPort}
 	}
-	link := func(dev string, idx int, neighbour string, neighbourIdx int) store.DiscoveredLink {
-		return store.DiscoveredLink{DeviceAExtID: dev, PortAIdx: idx, DeviceBExtID: neighbour, PortBIdx: neighbourIdx, SpeedMbps: 1000, Source: "lldp"}
-	}
 	live := e.srv.ints.Live()
 	live.ReplaceSuccess(core, e.site, store.SnapshotPayload{
 		Devices: []store.LiveDevice{{ExternalID: "core.example.net", Name: "core.example.net", State: "online"}},
@@ -247,13 +244,6 @@ func TestSuggestedCablesFindNeighboursByName(t *testing.T) {
 			port("core.example.net", 5, "Gi0/5", "twin", "", "eth0"),
 			port("core.example.net", 6, "Gi0/6", "attic", "02:00:5e:00:00:30", "Port 1"), // the one in the other rack
 		},
-		Links: []store.DiscoveredLink{
-			link("core.example.net", 1, "access", 2),
-			link("core.example.net", 2, "access", 1),
-			link("core.example.net", 3, "02:00:5e:00:00:10", 0),
-			link("core.example.net", 4, "printer", 1),
-			link("core.example.net", 5, "twin", 1),
-		},
 	})
 	live.ReplaceSuccess(access, e.site, store.SnapshotPayload{
 		Devices: []store.LiveDevice{{ExternalID: "access", Name: "access", State: "online"}},
@@ -261,7 +251,6 @@ func TestSuggestedCablesFindNeighboursByName(t *testing.T) {
 			port("access", 1, "mgmt", "", "", ""),
 			port("access", 2, "Gi0/1 (uplink)", "core.example.net", "", "Gi0/2"),
 		},
-		Links: []store.DiscoveredLink{link("access", 2, "core.example.net", 2)},
 	})
 	live.ReplaceSuccess(unifi, e.site, store.SnapshotPayload{
 		Devices: []store.LiveDevice{{ExternalID: "u1", Name: "office", State: "online"}, {ExternalID: "u2", Name: "desk", State: "online"}},
@@ -270,7 +259,7 @@ func TestSuggestedCablesFindNeighboursByName(t *testing.T) {
 			port("u1", 2, "Port 2", "desk", "", "Port 1"), // the controller knows better, below
 			port("u2", 2, "Port 2", "office", "", "Port 2"),
 		},
-		Links: []store.DiscoveredLink{link("u1", 2, "u2", 2)},
+		Links: []store.DiscoveredLink{{DeviceAExtID: "u1", PortAIdx: 2, DeviceBExtID: "u2", PortBIdx: 2, Source: "lldp"}},
 	})
 
 	data, err := e.srv.loadRackViewData(context.Background(), rack.ID, "front", false, false)

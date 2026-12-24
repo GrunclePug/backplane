@@ -687,11 +687,11 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 	extID := hostName
 
 	var (
-		ports      []store.LivePort
-		links      []store.DiscoveredLink
-		primaryMAC string
-		totalRxBps int64
-		totalTxBps int64
+		ports         []store.LivePort
+		hasNeighbours bool
+		primaryMAC    string
+		totalRxBps    int64
+		totalTxBps    int64
 	)
 
 	for seqIdx, r := range physical {
@@ -743,17 +743,7 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 		if at := lldpPortsOf[r.idx]; len(at) == 1 { // two ports can't be one interface
 			neighbour = theNeighbour(neighboursAt[at[0]])
 		}
-		if remoteID := cmp.Or(neighbour.name, neighbour.mac); remoteID != "" {
-			links = append(links, store.DiscoveredLink{
-				IntegrationID: cfg.ID,
-				DeviceAExtID:  extID,
-				PortAIdx:      portNum,
-				DeviceBExtID:  remoteID,
-				PortBIdx:      parseTrailingPortNum(neighbour.port),
-				SpeedMbps:     speedMbps,
-				Source:        "lldp",
-			})
-		}
+		hasNeighbours = hasNeighbours || neighbour.name != "" || neighbour.mac != ""
 
 		ports = append(ports, store.LivePort{
 			IntegrationID:    cfg.ID,
@@ -789,7 +779,7 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 	if len(ports) > 0 {
 		caps = append(caps, "interfaces")
 	}
-	if len(links) > 0 {
+	if hasNeighbours {
 		caps = append(caps, "lldp_links")
 	}
 	if poeKnown {
@@ -831,7 +821,6 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 		},
 		Ports: ports,
 		Pools: pools,
-		Links: links,
 	}, nil
 }
 
@@ -990,24 +979,4 @@ func extractFirmwareFromSysDescr(descr string) string {
 		}
 	}
 	return ""
-}
-
-func parseTrailingPortNum(raw string) int {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return 0
-	}
-	end := len(s)
-	start := end
-	for start > 0 && s[start-1] >= '0' && s[start-1] <= '9' {
-		start--
-	}
-	if start == end {
-		return 0
-	}
-	n, err := strconv.Atoi(s[start:end])
-	if err != nil || n < 0 {
-		return 0
-	}
-	return n
 }

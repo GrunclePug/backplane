@@ -369,8 +369,8 @@ func TestSNMPv2cAndSNMPv3AuthPrivPoll(t *testing.T) {
 		if len(snap.Ports) != 1 || snap.Ports[0].Connector != "SFP+" || snap.Ports[0].SpeedMbps != 10000 || !snap.Ports[0].PoEActive || snap.Ports[0].LLDPNeighborName != "gw-core-01" {
 			t.Fatalf("%s: unexpected ports: %+v", label, snap.Ports)
 		}
-		if len(snap.Links) != 1 || snap.Links[0].DeviceBExtID != "gw-core-01" || snap.Links[0].PortBIdx != 10 {
-			t.Fatalf("%s: unexpected LLDP links: %+v", label, snap.Links)
+		if port := snap.Ports[0]; port.LLDPNeighborPort != "Port 10" || port.LLDPNeighborMAC != "02:00:5e:00:00:01" {
+			t.Fatalf("%s: unexpected LLDP neighbour: %+v", label, port)
 		}
 		if len(snap.Pools) != 1 || snap.Pools[0].PoolName != "/" {
 			t.Fatalf("%s: unexpected disk pools: %+v", label, snap.Pools)
