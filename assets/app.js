@@ -282,14 +282,16 @@
     const nextIPBtn = e.target.closest("[data-next-free-ip]");
     if (nextIPBtn) {
       const url = nextIPBtn.dataset.nextFreeIp;
+      const sentAt = unlocks;
       fetch(url, { headers: { Accept: "application/json" } })
         .then(async (res) => {
+          if (handleLockedAnswer(res, sentAt)) return null;
           if (!res.ok) throw new Error(await res.text());
           return res.json();
         })
         .then((data) => {
           const input = document.getElementById("ipam-new-ip");
-          if (input && data.ip) {
+          if (input && data?.ip) {
             input.value = data.ip;
             input.focus();
             showToast(`Next available IP: ${data.ip}`, false);
@@ -1445,6 +1447,7 @@
 
         const existingOnPort = findCableOnPort(canvas, pid, pSide);
         const status = document.getElementById("patch-mode-status");
+        const sentAt = unlocks;
 
         // --- Branch 1: Idle in Patch Mode (nothing grabbed yet) ---
         if (!patchState.portA && !patchState.movingCable) {
@@ -1530,6 +1533,7 @@
             body,
           })
             .then(async (res) => {
+              if (handleLockedAnswer(res, sentAt)) return;
               if (!res.ok) throw new Error((await res.text()) || "Could not move cable end");
               showToast(`Moved cable end to ${label}`, false);
               const movedId = String(cable.id);
@@ -1582,6 +1586,7 @@
           body,
         })
           .then(async (res) => {
+            if (handleLockedAnswer(res, sentAt)) return;
             if (!res.ok) throw new Error((await res.text()) || "Could not patch cable");
             showToast(`Patched ${startLabel} to ${label}`, false);
             setPatchMode(true);
@@ -1993,6 +1998,7 @@
         ? payload.deviceFace
         : hit.face;
     if (!rackId || (!targetU && hit.kind !== "swap")) return;
+    const sentAt = unlocks;
 
     if (payload.kind === "device" && hit.kind === "swap") {
       const body = new URLSearchParams({
@@ -2006,6 +2012,7 @@
         body,
       })
         .then(async (res) => {
+          if (handleLockedAnswer(res, sentAt)) return;
           if (!res.ok) throw new Error(await res.text());
           showToast(`Swapped ${payload.deviceName} with ${hit.targetName}`, false);
           refreshRackElevations();
@@ -2028,6 +2035,7 @@
         body,
       })
         .then(async (res) => {
+          if (handleLockedAnswer(res, sentAt)) return;
           if (!res.ok) throw new Error(await res.text());
           showToast(`Moved to U${targetU}`, false);
           refreshRackElevations();
@@ -2045,6 +2053,7 @@
         body,
       })
         .then(async (res) => {
+          if (handleLockedAnswer(res, sentAt)) return;
           if (!res.ok) throw new Error(await res.text());
           showToast(`Mounted ${payload.model} at U${targetU}`, false);
           refreshRackElevations();
@@ -2263,10 +2272,39 @@
   let lastServerPingAt = Date.now();
   let hasUnreportedActivity = false;
   let unlocks = 0; // tells the requests sent before the last unlock from newer ones
+  let lockKnown = false; // the server has confirmed the lock that the lock screen shows
+  let lockAnswered = null; // settles with the answer to the last request to lock, or after 5 seconds
+  let unlockTries = 0;
+  let sessionChecks = 0;
+  let sessionNews = null; // tells the other tabs "locked" or "open", see initLockAndAuthControls
 
   function isLockOverlayOpen() {
     const ov = document.getElementById("bp-lock-overlay");
     return Boolean(ov && !ov.hidden);
+  }
+
+  // Asks for something small, only to see whether the session is locked. It doesn't count as activity.
+  // With the browser's cache, it would wait for an earlier question that is still open.
+  function askIfLocked() {
+    return fetch("/home/badge", {
+      headers: { "HX-Request": "true" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(30000),
+    });
+  }
+
+  // Shows or hides the lock screen as the server says. Without an answer the page stays as it is:
+  // that is a restart or a lost connection.
+  function checkSession() {
+    if (!document.getElementById("bp-lock-overlay")) return; // a kiosk never locks
+    const sentAt = unlocks;
+    const wasKnown = lockKnown;
+    const check = ++sessionChecks;
+    askIfLocked().then((res) => {
+      if (handleLockedAnswer(res, sentAt) || !res.ok) return;
+      // Only the newest answer can end a lock, and only one that the server knew about when it was asked.
+      if (wasKnown && sentAt === unlocks && check === sessionChecks) hideLockOverlay();
+    }, () => {});
   }
 
   // Shows the lock screen if the server refused a request because the session is locked.
@@ -2276,13 +2314,14 @@
     if (isLockOverlayOpen()) return true; // keep what is typed there
     if (sentAt < unlocks) {
       // The session was unlocked in the meantime, so this answer no longer tells whether it's locked.
-      // Ask again, with a request that doesn't count as activity. Only a success means unlocked.
+      // Ask again. Only a success means unlocked.
       const askedAt = unlocks;
-      fetch("/home/badge", { headers: { "HX-Request": "true" }, signal: AbortSignal.timeout(30000) })
+      askIfLocked()
         .then((again) => again.ok, () => false)
         .then((open) => open || handleLockedAnswer({ status: 423 }, askedAt));
     } else {
-      showLockOverlay("idle");
+      showLockOverlay();
+      lockKnown = true;
     }
     return true;
   }
@@ -2367,6 +2406,7 @@
     }
     hidePortCard();
     if (sseController) sseController.pause();
+    lockKnown = false;
     document.body.classList.add("bp-locked");
     ov.hidden = false;
     switchLockCardMethod(card, card?.dataset.lockDefaultMethod || "password");
@@ -2376,6 +2416,7 @@
     const ov = document.getElementById("bp-lock-overlay");
     if (!ov) return;
     unlocks++;
+    lockKnown = false;
     const card = ov.querySelector("[data-lock-card]");
     setLockCardError(card, "");
     clearLockCardInputs(card);
@@ -2388,20 +2429,25 @@
     scheduleFleetLiveRefresh();
   }
 
-  async function lockSessionNow(reason = "manual") {
+  function lockSessionNow(reason = "manual") {
     showLockOverlay(reason);
-    try {
-      await fetch("/account/lock", {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: new URLSearchParams({ reason }),
-      });
-    } catch {
-      // Overlay stays locked even if network momentarily blips.
-    }
+    const sentAt = unlocks;
+    const answer = fetch("/account/lock", {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({ reason }),
+    })
+      .then((res) => {
+        if (!res.ok || res.redirected) return; // to the login page: there is no session to lock
+        sessionNews.postMessage("locked");
+        if (sentAt === unlocks) lockKnown = true;
+        else checkSession(); // it may have locked the session again after the unlock
+      })
+      .catch(() => {}); // Overlay stays locked even if network momentarily blips.
+    lockAnswered = Promise.race([answer, new Promise((done) => setTimeout(done, 5000))]);
   }
 
   function syncPINGroup(form) {
@@ -2530,6 +2576,11 @@
       e.preventDefault();
       setLockCardError(card, "");
       const body = new URLSearchParams(new FormData(form));
+      // A request to lock that is still on its way must not arrive after this one, so wait for its answer.
+      // Of what is entered in the meantime, only the last counts.
+      const attempt = ++unlockTries;
+      await lockAnswered;
+      if (attempt !== unlockTries) return;
       try {
         const res = await fetch("/account/unlock", {
           method: "POST",
@@ -2542,6 +2593,7 @@
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.unlocked) {
           hideLockOverlay();
+          sessionNews.postMessage("open");
           return;
         }
         setLockCardError(card, data.error || "Unlock failed.");
@@ -2567,6 +2619,13 @@
 
     // Idle auto-lock tracker (active ONLY on authenticated AppShell pages, never on /d/<slug> kiosks)
     if (!document.body.hasAttribute("data-idle-lock-mins")) return;
+    // The tabs of a browser share the session, so they tell each other when it's locked, unlocked or in use.
+    sessionNews = new BroadcastChannel("bp-session");
+    sessionNews.onmessage = (e) => {
+      if (e.data === "open") lastUserActivityAt = Date.now(); // the server counts all tabs together as well
+      if (e.data === "locked" || isLockOverlayOpen()) checkSession();
+    };
+    sessionNews.postMessage("open");
     const idleMins = parseInt(document.body.dataset.idleLockMins || "0", 10);
     if (!idleMins || idleMins <= 0) return;
 
@@ -2592,7 +2651,9 @@
         lastServerPingAt = now;
         const sentAt = unlocks;
         fetch("/account/activity", { method: "POST" })
-          .then((res) => handleLockedAnswer(res, sentAt))
+          .then((res) => {
+            if (!handleLockedAnswer(res, sentAt) && res.ok) sessionNews.postMessage("open");
+          })
           .catch(() => {});
       }
     };
@@ -2629,7 +2690,14 @@
 
   function connectSSE() {
     const sseEl = document.querySelector("[data-sse-url]");
-    if (!sseEl) return;
+    if (!sseEl) {
+      // Without a stream that ends with the session, ask whenever the page comes into view, also out of a cache.
+      window.addEventListener("pageshow", checkSession);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) checkSession();
+      });
+      return;
+    }
     const url = sseEl.dataset.sseUrl;
     if (!url) return;
 
@@ -2718,6 +2786,7 @@
         activeES = null;
         reconnectTimer = setTimeout(open, backoff);
         backoff = Math.min(backoff * 1.6, 15000);
+        checkSession(); // the server also ends the stream when the session is locked
       });
     }
 
