@@ -1647,7 +1647,10 @@ templ RackSettingsFragment(data RackSettingsData) {
 					<option value="split" selected?={ data.Face == "split" }>Front and rear</option>
 				</select>
 				@listCheckbox("cables", "With cables", true)
-				<button type="submit" class="btn w-full">Download SVG</button>
+				<div class="flex gap-0.5">
+					<button type="submit" class="btn flex-1">Download SVG</button>
+					<button type="button" class="btn flex-1" data-picture-png>Download PNG</button>
+				</div>
 			</form>
 		</section>
 		<section class="pt-4">

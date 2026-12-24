@@ -651,6 +651,29 @@ func TestBrowser(t *testing.T) {
 			t.Errorf("picture = %q, want %q", got, want)
 		}
 
+		// The PNG is drawn in the browser, so catch the file on its way to the download.
+		env.exec(t, `(() => {
+			const create = URL.createObjectURL, click = HTMLAnchorElement.prototype.click;
+			let file;
+			URL.createObjectURL = (blob) => create.call(URL, file = blob);
+			HTMLAnchorElement.prototype.click = async function () {
+				click.call(this);
+				const bitmap = await createImageBitmap(file);
+				const canvas = document.createElement("canvas");
+				canvas.width = bitmap.width;
+				canvas.height = bitmap.height;
+				const ctx = canvas.getContext("2d");
+				ctx.drawImage(bitmap, 0, 0);
+				const pixels = new Uint32Array(ctx.getImageData(0, 0, bitmap.width, bitmap.height).data.buffer);
+				window.__png = [this.download, file.type, bitmap.width + "x" + bitmap.height, new Set(pixels).size > 20 ? "drawn" : "empty"].join(" ");
+			};
+			document.querySelector("#inspector-panel [data-picture-png]").click();
+		})()`)
+		env.waitJS(t, `window.__png && !document.querySelector("#inspector-panel [data-picture-png]").disabled`, "the PNG")
+		if got, want := eval[string](t, env, `window.__png`), "core-rack-01-split.png image/png 2960x2328 drawn"; got != want {
+			t.Errorf("PNG = %q, want %q", got, want)
+		}
+
 		// A download looks like leaving the page to the browser, but the page stays and must stay live.
 		env.exec(t, `(() => {
 			window.__left = 0;
