@@ -1285,6 +1285,10 @@ func TestBrowser(t *testing.T) {
 			}
 			other.unlockPage(t)
 			env.waitJS(t, `!(`+locked+`) && `+pageLive, "first tab open again after the lock page")
+			env.lock(t)
+			other.open(t, "/racks/1")
+			env.unlock(t)
+			other.waitJS(t, `location.pathname === "/racks/1"`, "page behind the lock page after unlocking in the first tab")
 		})
 
 		t.Run("on a page without an event stream", func(t *testing.T) {
@@ -1482,6 +1486,14 @@ func TestBrowser(t *testing.T) {
 			}
 		})
 
+		// idle has the page look at the clock 20 minutes later.
+		const idle = `(() => {
+			const now = Date.now;
+			Date.now = () => now() + 20 * 60000;
+			Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+			document.dispatchEvent(new Event("visibilitychange"));
+			Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+		})()`
 		t.Run("a lock that arrives after the question", func(t *testing.T) {
 			open(t, planPath)
 			other.run(t, chromedp.Navigate("about:blank"))
@@ -1502,6 +1514,41 @@ func TestBrowser(t *testing.T) {
 				t.Error("the page opened in a locked session")
 			}
 			env.unlock(t)
+		})
+
+		t.Run("an idle lock that arrives after the question", func(t *testing.T) {
+			open(t, planPath)
+			other.run(t, chromedp.Navigate("about:blank"))
+			lock := env.holdBack("/account/lock", true)
+			env.exec(t, idle)
+			env.waitJS(t, locked, "lock screen after 20 minutes")
+			h := env.hold("/home/badge")
+			env.exec(t, `(() => {
+				window.__news = [];
+				const news = new BroadcastChannel("bp-session");
+				news.onmessage = (e) => window.__news.push(e.data);
+				news.postMessage("open");
+			})()`)
+			h.decided(t, http.StatusOK)
+			close(lock.release)
+			env.waitJS(t, `window.__news.includes("locked")`, "answer to the lock")
+			close(h.release)
+			env.waitJS(t, `window.__bp.told === 1`, "late answer")
+			if !eval[bool](t, env, locked) {
+				t.Error("the page opened in a locked session")
+			}
+			env.unlock(t)
+		})
+
+		t.Run("an idle lock while the server is gone", func(t *testing.T) {
+			other.openLive(t, "/racks/1")
+			open(t, planPath)
+			env.setDown(true)
+			env.exec(t, idle)
+			env.waitJS(t, locked, "lock screen after 20 minutes")
+			env.setDown(false)
+			other.openLive(t, "/racks/1") // the only news is that the session is open
+			env.waitJS(t, `!(`+locked+`)`, "first tab open again")
 		})
 
 		t.Run("a lock that arrives after unlocking", func(t *testing.T) {
@@ -1559,6 +1606,17 @@ func TestBrowser(t *testing.T) {
 			other.openLive(t, "/racks/1")
 			other.lock(t)
 			env.waitJS(t, `!document.getElementById("bp-lock-overlay").hidden`, "lock screen in the first tab")
+			other.exec(t, `document.querySelector('#bp-lock-overlay form[action="/logout"]').requestSubmit()`)
+			env.waitJS(t, signIn, "sign-in page")
+			env.signIn(t)
+		})
+		t.Run("signed out in another tab, lock page", func(t *testing.T) {
+			other.openLive(t, "/racks/1")
+			other.lock(t)
+			env.open(t, "/racks/1")
+			if path := eval[string](t, env, `location.pathname`); path != "/lock" {
+				t.Fatalf("a locked session opened %s", path)
+			}
 			other.exec(t, `document.querySelector('#bp-lock-overlay form[action="/logout"]').requestSubmit()`)
 			env.waitJS(t, signIn, "sign-in page")
 			env.signIn(t)

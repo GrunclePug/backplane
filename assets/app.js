@@ -2450,6 +2450,7 @@
 
   function lockSessionNow(reason = "manual") {
     showLockOverlay(reason);
+    if (reason === "idle") lockKnown = true; // the server counts the time as well
     const sentAt = unlocks;
     const answer = fetch("/account/lock", {
       method: "POST",
@@ -2462,8 +2463,12 @@
       .then((res) => {
         if (isTurnedAway(res) || !res.ok) return;
         sessionNews.postMessage("locked");
-        if (sentAt === unlocks) lockKnown = true;
-        else checkSession(); // it may have locked the session again after the unlock
+        if (sentAt === unlocks) {
+          lockKnown = true;
+          sessionChecks++; // an answer to a question from before the lock doesn't end it
+        } else {
+          checkSession(); // it may have locked the session again after the unlock
+        }
       })
       .catch(() => {}); // Overlay stays locked even if network momentarily blips.
     lockAnswered = Promise.race([answer, new Promise((done) => setTimeout(done, 5000))]);
@@ -2639,10 +2644,12 @@
 
     // The tabs of a browser share the session, so they tell each other when it's locked, unlocked, in use or gone.
     sessionNews = new BroadcastChannel("bp-session");
-    if (window.location.pathname === "/login") {
-      sessionNews.postMessage("ended");
+    const path = window.location.pathname;
+    if (path === "/login") sessionNews.postMessage("ended");
+    if (path === "/login" || path === "/lock") {
+      // The server leads on from here once the session is open, and from the lock page also when it has ended.
       sessionNews.onmessage = (e) => {
-        if (e.data === "open") window.location.replace(window.location.href); // the server leads on from here
+        if (e.data === "open" || (e.data === "ended" && path === "/lock")) window.location.replace(window.location.href);
       };
     }
     // Idle auto-lock tracker (active ONLY on authenticated AppShell pages, never on /d/<slug> kiosks)
