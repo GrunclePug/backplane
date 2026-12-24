@@ -182,9 +182,8 @@ func TestCheckSystemAgain(t *testing.T) {
 			t.Errorf("the home page lacks %q", want)
 		}
 	}
-	_, add, _ := strings.Cut(home, `<details id="add-machine"`)
-	if tag, _, ok := strings.Cut(add, ">"); !ok || strings.Contains(tag, " open") || strings.Contains(home, "Add your first machine") {
-		t.Errorf("a page with systems still asks for a first machine: %q", tag)
+	if strings.Contains(home, "Add your first machine") {
+		t.Error("a page with systems still asks for a first machine")
 	}
 
 	check := func(name string) string {

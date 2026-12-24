@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	bpssh "github.com/grunclepug/backplane/internal/ssh"
 )
 
 const (
@@ -73,6 +75,7 @@ type BackupManagedHost struct {
 	Address   string `json:"address"`
 	SSHPort   int    `json:"ssh_port"`
 	SSHUser   string `json:"ssh_user"`
+	HostKey   string `json:"host_key,omitempty"`
 	Enabled   bool   `json:"enabled"`
 	Tags      string `json:"tags,omitempty"`
 	Notes     string `json:"notes,omitempty"`
@@ -1016,7 +1019,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 
 	// 8. Managed Hosts (allow_remote_apply, snapshots, and fleet_jobs are never exported)
 	mhRows, err := tx.QueryContext(ctx,
-		`SELECT name, address, ssh_port, ssh_user, enabled, tags, notes, device_id
+		`SELECT name, address, ssh_port, ssh_user, host_key, enabled, tags, notes, device_id
 		 FROM managed_hosts ORDER BY id`,
 	)
 	if err != nil {
@@ -1026,7 +1029,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 		var mh BackupManagedHost
 		var enabled int
 		var devID sql.NullInt64
-		if err := mhRows.Scan(&mh.Name, &mh.Address, &mh.SSHPort, &mh.SSHUser, &enabled, &mh.Tags, &mh.Notes, &devID); err != nil {
+		if err := mhRows.Scan(&mh.Name, &mh.Address, &mh.SSHPort, &mh.SSHUser, &mh.HostKey, &enabled, &mh.Tags, &mh.Notes, &devID); err != nil {
 			_ = mhRows.Close()
 			return ConfigBundle{}, err
 		}
@@ -1263,6 +1266,11 @@ func ValidateConfigBundle(b ConfigBundle) error {
 		}
 		if err := ValidateManagedHostFields(name, addr, user, port); err != nil {
 			return fmt.Errorf("managed_hosts[%d] (%s): %w", hi, name, err)
+		}
+		if mh.HostKey != "" {
+			if _, err := bpssh.NormalizeHostKey(mh.HostKey); err != nil {
+				return fmt.Errorf("managed_hosts[%d] (%s): %w", hi, name, err)
+			}
 		}
 		if seenHostName[name] {
 			return fmt.Errorf("managed_hosts[%d]: duplicate host name %q", hi, name)
@@ -1960,10 +1968,11 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 				}
 			}
 		}
+		hostKey, _ := bpssh.NormalizeHostKey(mh.HostKey) // validated above
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, enabled, allow_remote_apply, allow_auto_approve_clean_aur, tags, notes, device_id)
-			 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
-			name, addr, port, user, boolToInt(mh.Enabled), normalizeTags(mh.Tags), mh.Notes, devID,
+			`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, host_key, enabled, allow_remote_apply, allow_auto_approve_clean_aur, tags, notes, device_id)
+			 VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
+			name, addr, port, user, hostKey, boolToInt(mh.Enabled), normalizeTags(mh.Tags), mh.Notes, devID,
 		); err != nil {
 			return ImportSummary{}, fmt.Errorf("insert managed host %q: %w", name, err)
 		}

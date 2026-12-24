@@ -788,6 +788,7 @@ type ManagedHost struct {
 	Address                  string
 	SSHPort                  int
 	SSHUser                  string
+	HostKey                  string // the only one accepted; empty until known_hosts has vouched for one
 	Enabled                  bool
 	AllowRemoteApply         bool
 	AllowAutoApproveCleanAUR bool

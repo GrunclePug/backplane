@@ -318,7 +318,7 @@ func (s *Store) CreateTendRunJob(
 			return FleetJob{}, fmt.Errorf("%w: host %s is Proxmox VE; run pveupgrade manually", ErrConflict, host.Name)
 		}
 		if !snap.TendSudoReady {
-			return FleetJob{}, fmt.Errorf("%w: host %s tend sudo check has not passed; configure /etc/sudoers.d/tend and check again", ErrConflict, host.Name)
+			return FleetJob{}, fmt.Errorf("%w: tend's sudo rule on %s is missing; connect the machine again", ErrConflict, host.Name)
 		}
 	}
 

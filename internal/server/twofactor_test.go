@@ -92,13 +92,8 @@ func TestSensitiveActionsNeed2FACode(t *testing.T) {
 		}
 		return hs
 	}
-	post("/fleet/hosts", host(url.Values{"allow_remote_apply": {"1"}}))
-	if n := len(hosts()); n != 0 {
-		t.Fatalf("a host with remote apply was added without a code (%d hosts)", n)
-	}
-	post("/fleet/hosts", host(nil)) // read-only needs no code
-	if hs := hosts(); len(hs) != 1 || hs[0].AllowRemoteApply {
-		t.Fatalf("read-only host: %+v", hs)
+	if _, err := st.CreateManagedHost(ctx, store.ManagedHost{Name: "node", Address: "node.example.invalid", SSHPort: 22, SSHUser: "ops", Enabled: true}); err != nil {
+		t.Fatal(err)
 	}
 	update := fmt.Sprintf("/fleet/hosts/%d/update", hosts()[0].ID)
 	grant := url.Values{"allow_remote_apply": {"1"}, "allow_auto_approve_clean_aur": {"1"}}

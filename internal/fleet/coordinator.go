@@ -26,8 +26,8 @@ const (
 )
 
 var (
-	// ErrFleetNotConfigured is returned when SSH key / known_hosts are not configured.
-	ErrFleetNotConfigured = errors.New("fleet SSH is not configured (set BACKPLANE_SSH_KEY_PATH and BACKPLANE_SSH_KNOWN_HOSTS)")
+	// ErrFleetNotConfigured is returned when Backplane has no SSH key.
+	ErrFleetNotConfigured = errors.New("fleet SSH is not configured (set BACKPLANE_SSH_KEY_PATH)")
 	// ErrQueueFull is returned synchronously when the bounded in-memory queue is full.
 	ErrQueueFull = errors.New("fleet job queue is full")
 	// ErrShuttingDown is returned when the server is draining and no longer admitting jobs.
@@ -745,8 +745,23 @@ func (c *Coordinator) runJob(job store.FleetJob) {
 	c.publishFleet(fmt.Sprintf("host:%d:job:%d:done", job.HostID, job.ID))
 }
 
+// SignIn tries whether Backplane can sign in to a machine with the values in host.
+func (c *Coordinator) SignIn(ctx context.Context, host store.ManagedHost) error {
+	if !c.Configured() {
+		return ErrFleetNotConfigured
+	}
+	res, err := c.dialer.Run(ctx, sshTarget(host), "true", c.readOpts())
+	if errors.Is(err, bpssh.ErrHostKeyChanged) {
+		return errors.New("another machine answers there")
+	}
+	if err != nil {
+		return errors.New(formatSSHError(err, res))
+	}
+	return nil
+}
+
 func sshTarget(h store.ManagedHost) bpssh.Target {
-	return bpssh.Target{Address: h.Address, Port: h.SSHPort, User: h.SSHUser}
+	return bpssh.Target{Address: h.Address, Port: h.SSHPort, User: h.SSHUser, HostKey: h.HostKey}
 }
 
 func (c *Coordinator) readOpts() bpssh.ExecOptions {
@@ -767,51 +782,22 @@ func (c *Coordinator) mutOpts(h *runningHandle) bpssh.ExecOptions {
 }
 
 func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, job store.FleetJob) {
-	probeSudo := job.TargetRef == "probe-sudo" && host.AllowRemoteApply
-	started := time.Now()
-	res, err := c.dialer.Run(ctx, sshTarget(host), BuildStatusCmd(probeSudo), c.readOpts())
-	if err != nil || res.StdoutTruncated {
-		errText := formatSSHError(err, res)
-		if res.StdoutTruncated {
-			errText = "arcus status stdout exceeded 4 MiB limit"
-		}
-		status := "failed"
-		if ctx.Err() != nil {
-			status = "cancelled"
-			errText = "cancelled"
-		} else {
-			c.markUnreachable(host, errText, !errors.Is(err, bpssh.ErrNoAnswer))
-		}
-		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
-			Status:    status,
-			StdoutLog: CapJobLog(res.Stdout),
-			StderrLog: CapJobLog(res.Stderr),
-			ErrorText: errText,
-		})
-		return
-	}
-
-	st, parseErr := ParseArcusStatus(res.Stdout)
-	if parseErr != nil {
-		c.markUnreachable(host, parseErr.Error(), true)
-		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
-			Status:    "failed",
-			StdoutLog: CapJobLog(res.Stdout),
-			StderrLog: CapJobLog(res.Stderr),
-			ErrorText: parseErr.Error(),
-		})
-		return
-	}
-
-	c.finishCheck(ctx, host, st, res.Stdout, started, probeSudo)
-
-	_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
+	st, res, err := c.check(ctx, host, job.TargetRef == "probe-sudo" && host.AllowRemoteApply)
+	comp := store.FleetJobCompletion{
 		Status:         "succeeded",
 		ResultPlanHash: st.Plan.PlanHash,
 		DotCommitAfter: st.Dot.Commit,
 		StdoutLog:      CapJobLog(res.Stdout),
 		StderrLog:      CapJobLog(res.Stderr),
-	})
+	}
+	switch {
+	case err != nil && ctx.Err() != nil:
+		comp.Status, comp.ErrorText = "cancelled", "cancelled"
+	case err != nil:
+		comp.Status, comp.ErrorText = "failed", formatSSHError(err, res)
+		c.markUnreachable(host, comp.ErrorText, !errors.Is(err, bpssh.ErrNoAnswer))
+	}
+	_ = c.store.CompleteFleetJob(context.Background(), job.ID, comp)
 }
 
 // markUnreachable records a failed check. answered tells a host that can't be checked from
@@ -825,22 +811,60 @@ func (c *Coordinator) markUnreachable(host store.ManagedHost, reason string, ans
 	}, host.ConfigVersion)
 }
 
-// finishCheck stores a host's status and, unless another run holds it, adds the state of its
-// dotfiles upstream and of tend while the host slot is still held. A failed part is recorded
+// check stores what arcus says about a host and, unless another run holds it, adds the state of
+// its dotfiles upstream and of tend while the host slot is still held. A failed part is recorded
 // on the snapshot without failing the check. The check counts as complete once tend has
 // answered: without the dotfiles, packages can still be updated.
-func (c *Coordinator) finishCheck(ctx context.Context, host store.ManagedHost, st ArcusStatus, raw string, started time.Time, probeSudo bool) {
-	_ = c.store.UpsertManagedHostSnapshot(context.Background(), snapshotFromStatus(host.ID, st, raw), host.ConfigVersion)
+//
+// A host without arcus is checked with tend alone. There, a tend that doesn't answer fails the
+// check, because nothing else shows that the host works. An error stores nothing.
+func (c *Coordinator) check(ctx context.Context, host store.ManagedHost, probeSudo bool) (ArcusStatus, bpssh.ExecResult, error) {
+	started := time.Now()
+	res, err := c.dialer.Run(ctx, sshTarget(host), BuildStatusCmd(probeSudo), c.readOpts())
+	if host.HostKey == "" && res.HostKey != "" {
+		// known_hosts vouched for it. From now on, only this key counts.
+		if err := c.store.SaveHostKey(context.Background(), host.ID, host.ConfigVersion, res.HostKey); err != nil {
+			c.logger.Warn("save host key", "host", host.Name, "err", err)
+		}
+		host.HostKey = res.HostKey
+	}
+	if isNotInstalledErr(res, err) {
+		tend, err := c.askTend(ctx, host, probeSudo)
+		if err != nil {
+			return ArcusStatus{}, tend.res, err
+		}
+		_ = c.store.UpsertManagedHostSnapshot(context.Background(), snapshotFromStatus(host.ID, ArcusStatus{}, ""), host.ConfigVersion)
+		if c.storeTend(host, tend) && tend.bin != "" {
+			c.markComplete(host, started)
+		}
+		return ArcusStatus{}, tend.res, nil
+	}
+	if err == nil && res.StdoutTruncated {
+		err = errors.New("arcus status stdout exceeded 4 MiB limit")
+	}
+	if err != nil {
+		return ArcusStatus{}, res, err
+	}
+	st, err := ParseArcusStatus(res.Stdout)
+	if err != nil {
+		return ArcusStatus{}, res, err
+	}
+	_ = c.store.UpsertManagedHostSnapshot(context.Background(), snapshotFromStatus(host.ID, st, res.Stdout), host.ConfigVersion)
 	if st.Busy {
-		return
+		return st, res, nil
 	}
 	if st.Dot.Tracked && strings.TrimSpace(st.Dot.RepoRoot) != "" && ctx.Err() == nil {
 		c.runInlineDotFetch(ctx, host, st.Dot.RepoRoot)
 	}
 	if ctx.Err() == nil && c.runInlineTendCheck(ctx, host, probeSudo) && ctx.Err() == nil {
-		if err := c.store.MarkHostCheckComplete(context.Background(), host.ID, host.ConfigVersion, started); err != nil {
-			c.logger.Warn("record complete check", "host", host.Name, "err", err)
-		}
+		c.markComplete(host, started)
+	}
+	return st, res, nil
+}
+
+func (c *Coordinator) markComplete(host store.ManagedHost, started time.Time) {
+	if err := c.store.MarkHostCheckComplete(context.Background(), host.ID, host.ConfigVersion, started); err != nil {
+		c.logger.Warn("record complete check", "host", host.Name, "err", err)
 	}
 }
 
@@ -1234,16 +1258,7 @@ func (c *Coordinator) refreshSnapshotQuietly(ctx context.Context, host store.Man
 	// never gets cut off mid-flight and leaves tend_lock_held=1.
 	rCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	started := time.Now()
-	res, err := c.dialer.Run(rCtx, sshTarget(host), BuildStatusCmd(false), c.readOpts())
-	if err != nil || res.StdoutTruncated {
-		return
-	}
-	st, err := ParseArcusStatus(res.Stdout)
-	if err != nil {
-		return
-	}
-	c.finishCheck(rCtx, host, st, res.Stdout, started, false)
+	_, _, _ = c.check(rCtx, host, false)
 }
 
 func formatSSHError(err error, res bpssh.ExecResult) string {

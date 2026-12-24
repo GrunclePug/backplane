@@ -107,19 +107,14 @@ func TestFleetSSHConfigValidation(t *testing.T) {
 		t.Fatalf("unexpected defaults: concurrency=%d poll=%v update at=%v", cfg.FleetReadConcurrency, cfg.FleetPollInterval, cfg.FleetUpdateAt)
 	}
 
-	// Setting key path without known_hosts must fail closed.
+	// The key is enough: each machine's host key is in the database.
 	t.Setenv("BACKPLANE_SSH_KEY_PATH", "/ssh/id_ed25519")
-	if _, err := Load(filepath.Join(t.TempDir(), "nonexistent.env")); err == nil {
-		t.Fatal("expected error when BACKPLANE_SSH_KEY_PATH is set without BACKPLANE_SSH_KNOWN_HOSTS")
-	}
-
-	t.Setenv("BACKPLANE_SSH_KNOWN_HOSTS", "/ssh/known_hosts")
-	cfg, err = Load(filepath.Join(t.TempDir(), "nonexistent.env"))
-	if err != nil {
-		t.Fatalf("expected valid SSH config, got: %v", err)
-	}
-	if !cfg.FleetConfigured() {
-		t.Fatal("expected FleetConfigured=true when both key and known_hosts are set")
+	for _, knownHosts := range []string{"", "/ssh/known_hosts"} {
+		t.Setenv("BACKPLANE_SSH_KNOWN_HOSTS", knownHosts)
+		cfg, err = Load(filepath.Join(t.TempDir(), "nonexistent.env"))
+		if err != nil || !cfg.FleetConfigured() || cfg.SSHKnownHosts != knownHosts {
+			t.Fatalf("known_hosts %q: configured %v, %v", knownHosts, cfg.FleetConfigured(), err)
+		}
 	}
 
 	t.Setenv("BACKPLANE_FLEET_POLL_INTERVAL", "30s")

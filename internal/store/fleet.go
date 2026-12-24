@@ -78,7 +78,7 @@ func hasSpaceOrControl(s string) bool {
 }
 
 const selectManagedHostCols = `
-	h.id, h.name, h.address, h.ssh_port, h.ssh_user, h.enabled, h.allow_remote_apply, h.allow_auto_approve_clean_aur,
+	h.id, h.name, h.address, h.ssh_port, h.ssh_user, h.host_key, h.enabled, h.allow_remote_apply, h.allow_auto_approve_clean_aur,
 	h.auto_update_since, h.tags, h.notes, h.device_id, COALESCE(d.name, ''), d.rack_id, COALESCE(r.name, ''), COALESCE(r.mode, ''),
 	h.config_version, h.mutation_seq, h.needs_reconcile, h.created_at, h.updated_at`
 
@@ -93,7 +93,7 @@ func scanManagedHost(scanner interface{ Scan(...any) error }) (ManagedHost, erro
 	var devID, rackID sql.NullInt64
 	var autoSince sql.NullTime
 	if err := scanner.Scan(
-		&h.ID, &h.Name, &h.Address, &h.SSHPort, &h.SSHUser, &enabled, &allowApply, &allowAutoAUR,
+		&h.ID, &h.Name, &h.Address, &h.SSHPort, &h.SSHUser, &h.HostKey, &enabled, &allowApply, &allowAutoAUR,
 		&autoSince, &h.Tags, &h.Notes, &devID, &h.DeviceName, &rackID, &h.RackName, &h.RackMode,
 		&h.ConfigVersion, &h.MutationSeq, &needsRec, &h.CreatedAt, &h.UpdatedAt,
 	); err != nil {
@@ -230,9 +230,9 @@ func (s *Store) CreateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 		h.AllowAutoApproveCleanAUR = false
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, enabled, allow_remote_apply, allow_auto_approve_clean_aur, tags, notes, device_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		h.Name, h.Address, h.SSHPort, h.SSHUser, boolToInt(h.Enabled), boolToInt(h.AllowRemoteApply), boolToInt(h.AllowAutoApproveCleanAUR), h.Tags, h.Notes, devID,
+		`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, host_key, enabled, allow_remote_apply, allow_auto_approve_clean_aur, tags, notes, device_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		h.Name, h.Address, h.SSHPort, h.SSHUser, h.HostKey, boolToInt(h.Enabled), boolToInt(h.AllowRemoteApply), boolToInt(h.AllowAutoApproveCleanAUR), h.Tags, h.Notes, devID,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -289,14 +289,8 @@ func (s *Store) UpdateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 
 	targetChanged := prevAddr != h.Address || prevPort != h.SSHPort || prevUser != h.SSHUser
 	if targetChanged {
-		var running int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM fleet_jobs WHERE host_id = ? AND status = 'running'`, h.ID,
-		).Scan(&running); err != nil {
-			return ManagedHost{}, fmt.Errorf("check running jobs: %w", err)
-		}
-		if running > 0 {
-			return ManagedHost{}, fmt.Errorf("%w: cannot change SSH target while a fleet job is running", ErrConflict)
+		if err := refuseWhileRunningTx(ctx, tx, h.ID); err != nil {
+			return ManagedHost{}, err
 		}
 		// Never carry remote-apply or clean-AUR opt-in or stale snapshot/repo metadata onto a retargeted host.
 		h.AllowRemoteApply = false
@@ -329,6 +323,67 @@ func (s *Store) UpdateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 		return ManagedHost{}, fmt.Errorf("commit update host: %w", err)
 	}
 	return s.GetManagedHost(ctx, h.ID)
+}
+
+// SaveHostKey records the key a host was recognised by, unless it has one by now.
+func (s *Store) SaveHostKey(ctx context.Context, hostID, expectedConfigVersion int64, key string) error {
+	_, err := s.write.ExecContext(ctx,
+		`UPDATE managed_hosts SET host_key = ? WHERE id = ? AND config_version = ? AND host_key = ''`,
+		key, hostID, expectedConfigVersion)
+	if err != nil {
+		return fmt.Errorf("save key of host %d: %w", hostID, err)
+	}
+	return nil
+}
+
+// ReconnectManagedHost points a host at the address, port, user, host key and tags in h, after a
+// sign-in has worked with them. Unlike an edited address, this keeps its switches.
+func (s *Store) ReconnectManagedHost(ctx context.Context, h ManagedHost) (ManagedHost, error) {
+	if err := ValidateManagedHostFields(h.Name, h.Address, h.SSHUser, h.SSHPort); err != nil {
+		return ManagedHost{}, err
+	}
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return ManagedHost{}, fmt.Errorf("begin reconnect host tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := refuseWhileRunningTx(ctx, tx, h.ID); err != nil {
+		return ManagedHost{}, err
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE managed_hosts SET address = ?, ssh_port = ?, ssh_user = ?, host_key = ?, tags = ?, config_version = config_version + 1, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ?`,
+		h.Address, h.SSHPort, h.SSHUser, h.HostKey, normalizeTags(h.Tags), h.ID)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return ManagedHost{}, fmt.Errorf("%w: another machine has this SSH target", ErrConflict)
+		}
+		return ManagedHost{}, fmt.Errorf("reconnect host %d: %w", h.ID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ManagedHost{}, ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM managed_host_snapshots WHERE host_id = ?`, h.ID); err != nil {
+		return ManagedHost{}, fmt.Errorf("clear snapshot of host %d: %w", h.ID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return ManagedHost{}, fmt.Errorf("commit reconnect host: %w", err)
+	}
+	return s.GetManagedHost(ctx, h.ID)
+}
+
+func refuseWhileRunningTx(ctx context.Context, tx *sql.Tx, hostID int64) error {
+	var running int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM fleet_jobs WHERE host_id = ? AND status = 'running'`, hostID,
+	).Scan(&running); err != nil {
+		return fmt.Errorf("check running jobs: %w", err)
+	}
+	if running > 0 {
+		return fmt.Errorf("%w: cannot change SSH target while a fleet job is running", ErrConflict)
+	}
+	return nil
 }
 
 // SetHostAutoUpdate turns the nightly update of a host on or off. A run that is already
@@ -535,9 +590,9 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 			busy = excluded.busy,
 			sudo_probed = CASE WHEN excluded.sudo_probed != 0 THEN excluded.sudo_probed ELSE managed_host_snapshots.sudo_probed END,
 			sudo_ready = CASE WHEN excluded.sudo_probed != 0 THEN excluded.sudo_ready ELSE managed_host_snapshots.sudo_ready END,
-			arcus_version = CASE WHEN excluded.reachable != 0 AND excluded.arcus_version <> '' THEN excluded.arcus_version ELSE managed_host_snapshots.arcus_version END,
-			os_backend = CASE WHEN excluded.reachable != 0 AND excluded.os_backend <> '' THEN excluded.os_backend ELSE managed_host_snapshots.os_backend END,
-			state_dir = CASE WHEN excluded.reachable != 0 AND excluded.state_dir <> '' THEN excluded.state_dir ELSE managed_host_snapshots.state_dir END,
+			arcus_version = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.arcus_version ELSE managed_host_snapshots.arcus_version END,
+			os_backend = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.os_backend ELSE managed_host_snapshots.os_backend END,
+			state_dir = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.state_dir ELSE managed_host_snapshots.state_dir END,
 			dot_tracked = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_tracked ELSE managed_host_snapshots.dot_tracked END,
 			dot_repo_root = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_repo_root ELSE managed_host_snapshots.dot_repo_root END,
 			dot_branch = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.dot_branch ELSE managed_host_snapshots.dot_branch END,
@@ -587,7 +642,7 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 			doctor_repairable = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.doctor_repairable ELSE managed_host_snapshots.doctor_repairable END,
 			last_error = excluded.last_error,
 			answered = excluded.answered,
-			status_json = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 AND excluded.status_json <> '{}' THEN excluded.status_json ELSE managed_host_snapshots.status_json END,
+			status_json = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.status_json ELSE managed_host_snapshots.status_json END,
 			tend_lock_held = CASE WHEN managed_host_snapshots.tend_version <> '' THEN 2 ELSE managed_host_snapshots.tend_lock_held END,
 			complete_at = CASE WHEN excluded.reachable != 0 THEN managed_host_snapshots.complete_at ELSE NULL END,
 			tend_silent_since = CASE WHEN excluded.reachable != 0 THEN managed_host_snapshots.tend_silent_since ELSE NULL END,

@@ -9,6 +9,7 @@ import (
 
 	"github.com/grunclepug/backplane/internal/fleet"
 	"github.com/grunclepug/backplane/internal/integrations"
+	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
 	"github.com/grunclepug/backplane/internal/views"
 )
@@ -87,13 +88,17 @@ func buildHome(in homeInput) views.HomeData {
 		}
 	}
 	for _, m := range machines {
+		if m.hostKeyRefused() {
+			blocked = append(blocked, askHostKey(m))
+			explained[m.Host.ID] = true
+		}
 		if m.Host.NeedsReconcile {
 			lost = append(lost, askLost(m))
 			explained[m.Host.ID] = true
 			continue
 		}
 		if !m.reachable() {
-			if ask, ok := askUnchecked(m, in.now); ok {
+			if ask, ok := askUnchecked(m, in.now); ok && !m.hostKeyRefused() {
 				blocked = append(blocked, ask)
 			}
 			continue
@@ -106,7 +111,7 @@ func buildHome(in homeInput) views.HomeData {
 			blocked = append(blocked, views.HomeAsk{
 				ID: fmt.Sprintf("blocked-%d", m.Host.ID), Kind: "blocked", HostID: m.Host.ID,
 				Title:  "arcus can't change the setup of " + m.Host.Name + ": its sudo rule is missing or outdated",
-				Detail: "Packages still update. The README shows the line to add to /etc/sudoers.d/tend.",
+				Detail: "Packages still update. Connect the machine again to add the rule.", Reconnect: true,
 			})
 		}
 		if m.v.DotProblem != "" {
@@ -138,7 +143,7 @@ func buildHome(in homeInput) views.HomeData {
 		}
 		ask := views.HomeAsk{ID: fmt.Sprintf("alert-%d", a.ID), Kind: "incident", Title: a.Title, Detail: a.Message, AlertID: a.ID, Link: "/probes"}
 		if id != 0 {
-			if update && (explained[id] || m.ActiveJob.Changing()) {
+			if update && (explained[id] || m.ActiveJob.Changing()) || !update && m.hostKeyRefused() {
 				continue
 			}
 			ask.Link, ask.HostID, ask.CheckAgain = machineURL(id), id, !update
@@ -180,7 +185,7 @@ func latestActions(jobs []store.FleetJob) (aur, restarts map[string]store.FleetJ
 			restarts[restartKey(j.HostID, j.TargetRef)] = j
 		}
 		if j.IsActiveStatus() {
-			text := sentence(jobText(j, nil))
+			text := sentence(jobText(j, fleet.HostVerdict{}))
 			if j.Kind == "tend_restart_service" && j.HostName != "" {
 				text += " on " + j.HostName
 			}
@@ -223,9 +228,28 @@ func askLost(m homeMachine) views.HomeAsk {
 	return ask
 }
 
-// askUnchecked asks for a look at a machine that answers but can't be checked, for example because
-// its host key has changed. One that has worked before gets an hour, because it may be starting up. A machine that updates
-// itself has an incident for this.
+// hostKeyRefused reports whether Backplane stays away from a machine because of its host key. That
+// doesn't pass by itself, so it is asked about at once.
+func (m homeMachine) hostKeyRefused() bool {
+	s := m.Snapshot
+	return s != nil && !s.Reachable && (s.LastError == bpssh.ErrHostKeyChanged.Error() || s.LastError == bpssh.ErrHostKeyUnknown.Error())
+}
+
+func askHostKey(m homeMachine) views.HomeAsk {
+	ask := views.HomeAsk{
+		ID: fmt.Sprintf("key-%d", m.Host.ID), Kind: "blocked", HostID: m.Host.ID, Reconnect: true,
+		Title:  "Backplane can't check " + m.Host.Name + ": " + m.Snapshot.LastError,
+		Detail: "Connect the machine again to save it.",
+	}
+	if m.Snapshot.LastError == bpssh.ErrHostKeyChanged.Error() {
+		ask.Detail = "If you reinstalled the machine, connect it again. If not, find out what answers at " + m.Host.Address + "."
+	}
+	return ask
+}
+
+// askUnchecked asks for a look at a machine that answers but can't be checked. One that has worked
+// before gets an hour, because it may be starting up. A machine that updates itself has an incident
+// for this.
 func askUnchecked(m homeMachine, now time.Time) (views.HomeAsk, bool) {
 	s := m.Snapshot
 	workedBefore := s != nil && (s.ArcusVersion != "" || s.TendVersion != "")
@@ -258,17 +282,27 @@ func askBlocked(m homeMachine, now time.Time) (views.HomeAsk, bool) {
 		return ask, false // the check didn't get as far as tend
 	case !v.HasTend:
 		ask.Title = name + " can't be updated: tend isn't installed"
-		ask.Detail = "Install it on the machine, then check again."
+		ask.Detail = "Connect the machine again to install it."
+		if m.Snapshot.ArcusVersion != "" {
+			ask.Detail = "Install its package, then connect the machine again."
+		}
+		ask.Reconnect = true
 	case v.TendSchemaUnsupported:
 		ask.Title = "tend on " + name + " is too old"
 		ask.Detail = fmt.Sprintf("It has %s. Backplane needs 0.2 or newer.", m.Snapshot.TendVersion)
+		if ask.Reconnect = m.Snapshot.TendBin != fleet.TendBinaryPackage; ask.Reconnect {
+			ask.Detail += " Connect the machine again to update it."
+		} else {
+			ask.Detail += " Update its package."
+		}
 	case v.TendConfigError != "":
 		ask.Title = "tend's config on " + name + " has an error"
 		ask.Detail = fullStop(v.TendConfigError)
 	case v.Features.Packages && !v.TendProxmox && !m.Snapshot.TendSudoReady:
 		ask.Title = name + " can't be updated: tend's sudo rule is missing"
-		ask.Detail = "The README shows the lines to add to /etc/sudoers.d/tend."
+		ask.Detail, ask.Reconnect = "Connect the machine again to add the rule.", true
 		if !m.Snapshot.TendSudoProbed {
+			ask.Reconnect = false
 			ask.Title = "tend's sudo rule on " + name + " hasn't been tested"
 			ask.Detail = "Checking the machine tests it."
 		}
@@ -480,9 +514,9 @@ func machineLine(m homeMachine, now time.Time, next fleet.Window) views.HomeMach
 	case h.RackMode == "blueprint":
 		set("off", "part of a planned rack")
 	case m.ActiveJob.Changing():
-		set("busy", jobText(*m.ActiveJob, v.LiveStage))
+		set("busy", jobText(*m.ActiveJob, v))
 		if m.ActiveJob.Kind == "tend_run" && v.LiveStage != nil {
-			line.Step, line.Steps = stageProgress(v.LiveStage)
+			line.Step, line.Steps = stageProgress(v)
 		}
 	case h.NeedsReconcile:
 		set("bad", "lost contact during the last change")
@@ -651,17 +685,15 @@ func machineLog(m homeMachine, now time.Time) []views.HomeLogLine {
 }
 
 // jobText says what a job is doing to its machine.
-func jobText(j store.FleetJob, live *fleet.LiveStageProgress) string {
+func jobText(j store.FleetJob, v fleet.HostVerdict) string {
 	switch j.Kind {
 	case "tend_run":
 		if j.Status == "queued" {
 			return "waiting to update"
 		}
-		if live != nil {
-			for _, s := range live.StepperSlots() {
-				if s.State == "active" {
-					return "updating: " + stageNames[s.Key]
-				}
+		for _, s := range v.StepperSlots() {
+			if s.State == "active" {
+				return "updating: " + stageNames[s.Key]
 			}
 		}
 		return "updating"
@@ -680,8 +712,8 @@ var stageNames = map[string]string{
 	"dot-pull": "dotfiles", "packages": "packages", "arcus": "setup", "aur": "AUR packages", "steps": "tools", "post-checks": "last checks",
 }
 
-func stageProgress(p *fleet.LiveStageProgress) (step, steps int) {
-	slots := p.StepperSlots()
+func stageProgress(v fleet.HostVerdict) (step, steps int) {
+	slots := v.StepperSlots()
 	for i, s := range slots {
 		if s.State == "active" {
 			step = i + 1

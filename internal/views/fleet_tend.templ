@@ -28,7 +28,7 @@ templ FleetHostCleanChecklist(data FleetHostViewData) {
 		if v.State == "clean" && len(data.LatestRunResiduals) == 0 {
 			<div class="rounded border border-good/30 bg-good/10 px-3 py-2 text-[11px] text-good flex items-center gap-2" data-fleet-clean-checklist>
 				<span class="h-1.5 w-1.5 rounded-full bg-good shrink-0"></span>
-				<span>All clean — OS, AUR, dotfiles, and <code class="font-mono">arcus</code> are up to date.</span>
+				<span>Everything is up to date.</span>
 			</div>
 		} else {
 			<section class="rounded border border-line bg-well/40 px-3 py-2.5 space-y-1.5 text-[11px]" data-fleet-clean-checklist>
@@ -219,7 +219,7 @@ templ FleetHostTendSection(data FleetHostViewData) {
 						if data.Snapshot.TendSudoReady {
 							<span class="text-good">tend sudo ok</span>
 						} else {
-							<span class="text-red-300" title="Configure /etc/sudoers.d/tend and check again">tend sudo !</span>
+							<span class="text-red-300" title="Connect this machine again in its settings to add the rule">tend sudo !</span>
 						}
 					}
 				</div>

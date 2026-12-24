@@ -30,6 +30,8 @@ type machine struct {
 	noFetch   bool // its dotfiles can't be fetched
 	noTend    bool // tend check fails
 	noArcus   bool // answers, but can't be checked at all
+	bare      bool // arcus isn't installed
+	noTendBin bool // tend isn't installed
 	dirty     bool // unsaved dotfiles
 	packages  int
 	runState  string // the last run tend knows about, as JSON
@@ -206,7 +208,10 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 	case strings.HasPrefix(cmd, ArcusBinary+" status"):
 		time.Sleep(see.checkTakes)
 		if see.noArcus {
-			return fail("arcus: command not found")
+			return fail("arcus: bad config")
+		}
+		if see.bare {
+			return bpssh.ExecResult{ExitCode: 127, Stderr: "sh: 1: " + ArcusBinary + ": not found"}, errors.New("exit status 127")
 		}
 		return reply(ArcusStatus{SchemaVersion: 1, ArcusVersion: "0.22.0", Busy: see.arcusBusy,
 			Dot: DotStatus{Tracked: true, RepoRoot: "/opt/dot", Branch: "master", Commit: testSHA, Dirty: see.dirty}})
@@ -224,10 +229,16 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 		if see.noTend {
 			return fail("database is locked")
 		}
+		if see.noTendBin {
+			return bpssh.ExecResult{ExitCode: 127}, errors.New("exit status 127")
+		}
 		chk := TendCheckReport{
 			SchemaVersion: 2, TendVersion: "0.3.2", OSBackend: "pacman", PackagesCount: see.packages, LockHeld: see.locked,
 			Features: TendFeatures{Packages: true, Dotfiles: true, Arcus: true, AUR: "aurlock"},
 			Dot:      &TendDotStatus{Dirty: see.dirty},
+		}
+		if see.bare {
+			chk.OSBackend, chk.Features, chk.Dot = "apt", TendFeatures{Packages: true}, nil
 		}
 		if strings.Contains(cmd, "--probe-sudo") {
 			ready := true
@@ -622,6 +633,97 @@ func TestNightlyUpdate(t *testing.T) {
 		l.at(20 * time.Minute)
 		l.wantRuns(a, "")
 	})
+}
+
+// Only tend can be asked on a machine without arcus, so everything hangs on its answer.
+func TestMachineWithoutArcus(t *testing.T) {
+	check := func(l *lab, m *machine) (store.FleetJob, store.ManagedHostSnapshot) {
+		l.t.Helper()
+		j, err := l.c.EnqueueRefresh(l.t.Context(), m.id, "admin", "", true)
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		j = waitJobTerminal(l.t, l.st, j.ID)
+		s, err := l.st.GetManagedHostSnapshot(l.t.Context(), m.id)
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		return j, s
+	}
+
+	night(t, "updates itself at night", func(l *lab) {
+		m := l.add("server", func(m *machine) { m.bare = true })
+		if v := l.verdict(m); v.UpdateMode != "full" || v.PackagesCount != 3 {
+			l.t.Fatalf("before the update: %+v", v)
+		}
+		l.start()
+		l.at(30 * time.Minute)
+		l.wantRuns(m, "1m0s")
+		if v := l.verdict(m); v.State != "clean" || v.PackagesCount != 0 {
+			l.t.Errorf("after the update: %s, %s", v.State, v.ChangesSummary)
+		}
+		l.wantIncident("update", "")
+	})
+
+	night(t, "forgets an arcus that was removed", func(l *lab) {
+		m := l.add("server", nil)
+		if _, s := check(l, m); s.ArcusVersion == "" || !s.DotTracked {
+			l.t.Fatalf("with arcus: %+v", s)
+		}
+		l.change(m, func(m *machine) { m.bare = true })
+		if j, s := check(l, m); j.Status != "succeeded" || s.ArcusVersion != "" || s.DotTracked || s.StatusJSON != "{}" || s.CompleteAt == nil {
+			l.t.Errorf("without arcus: %s, %+v", j.Status, s)
+		}
+	})
+
+	night(t, "isn't checked unless tend answers", func(l *lab) {
+		m := l.add("server", func(m *machine) { m.bare, m.noTend = true, true })
+		j, s := check(l, m)
+		if j.Status != "failed" || s.Reachable || !s.Answered || s.CompleteAt != nil || !strings.Contains(s.LastError, "database is locked") {
+			l.t.Errorf("%s, %+v", j.Status, s)
+		}
+		if v := l.verdict(m); v.UpdateBlocked != "it can't be checked" {
+			l.t.Errorf("blocked because %s", v.UpdateBlocked)
+		}
+	})
+
+	night(t, "has neither arcus nor tend", func(l *lab) {
+		m := l.add("server", func(m *machine) { m.bare, m.noTendBin = true, true })
+		if j, s := check(l, m); j.Status != "succeeded" || !s.Reachable || s.CompleteAt != nil {
+			l.t.Errorf("%s, %+v", j.Status, s)
+		}
+		if v := l.verdict(m); v.UpdateBlocked != "tend isn't installed" || v.State == "clean" {
+			l.t.Errorf("%s, blocked because %s", v.State, v.UpdateBlocked)
+		}
+	})
+}
+
+// The key that known_hosts vouched for is the only one that counts from then on.
+func TestCheckSavesHostKey(t *testing.T) {
+	const key = "ssh-ed25519 AAAA"
+	var asked []string
+	st, c, _, _ := openFleetTestEnv(t, &fakeDialer{fn: func(_ context.Context, target bpssh.Target, cmd string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {
+		asked = append(asked, target.HostKey)
+		return bpssh.ExecResult{ExitCode: 127, HostKey: key}, errors.New("exit status 127")
+	}})
+	h, err := st.CreateManagedHost(t.Context(), store.ManagedHost{Name: "a", Address: "192.0.2.7", SSHUser: "ops", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"", key} {
+		asked = nil
+		j, err := c.EnqueueRefresh(t.Context(), h.ID, "admin", "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitJobTerminal(t, st, j.ID)
+		if len(asked) == 0 || asked[0] != want {
+			t.Errorf("connected with %q, want %q first", asked, want)
+		}
+	}
+	if h, err = st.GetManagedHost(t.Context(), h.ID); err != nil || h.HostKey != key || h.ConfigVersion != 1 {
+		t.Errorf("saved %q, version %d, %v", h.HostKey, h.ConfigVersion, err)
+	}
 }
 
 func TestNightlyUpdateAfterRestart(t *testing.T) {
@@ -1044,7 +1146,7 @@ func TestProblems(t *testing.T) {
 		l.wantIncident("contact", "")
 		l.at(130 * time.Minute)
 		l.wantIncident("contact", "a: It answers, but every check has failed since ")
-		if got := l.incidents("contact"); !strings.Contains(got, "arcus: command not found") {
+		if got := l.incidents("contact"); !strings.Contains(got, "arcus: bad config") {
 			l.t.Errorf("incident = %q", got)
 		}
 	})

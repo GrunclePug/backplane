@@ -37,9 +37,9 @@ func (s *Server) homeData(ctx context.Context, sess store.Session) (views.HomeDa
 	data.NeedCode = sess.Effective2FAOnFleet()
 	switch {
 	case !s.fleet.Configured():
-		data.Setup = "Backplane can't reach any machine yet: set BACKPLANE_SSH_KEY_PATH and BACKPLANE_SSH_KNOWN_HOSTS."
+		data.Setup = "Backplane can't reach any machine yet: set BACKPLANE_SSH_KEY_PATH."
 	case !s.cfg.FleetMutationTransportAllowed():
-		data.Setup = "Backplane only looks at your machines. To let it update them, serve it over HTTPS and set BACKPLANE_SECURE_COOKIES=true."
+		data.Setup = "Backplane only looks at your machines. To add or update machines, serve it over HTTPS and set BACKPLANE_SECURE_COOKIES=true."
 	case s.cfg.InsecureLocalFleet:
 		data.Setup = "BACKPLANE_INSECURE_LOCAL_FLEET is on, so machines can be changed without HTTPS. Only use it for development."
 	}
@@ -49,10 +49,6 @@ func (s *Server) homeData(ctx context.Context, sess store.Session) (views.HomeDa
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	data, err := s.homeData(r.Context(), currentSession(r))
 	if err != nil {
-		http.Error(w, "load home: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if data.LinkableDevices, err = s.store.ListLinkableDevices(r.Context(), 0); err != nil {
 		http.Error(w, "load home: "+err.Error(), http.StatusInternalServerError)
 		return
 	}

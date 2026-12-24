@@ -5,21 +5,19 @@ import (
 	"strconv"
 
 	"github.com/grunclepug/backplane/internal/fleet"
-	"github.com/grunclepug/backplane/internal/store"
 )
 
 // HomeData is everything on the home page.
 type HomeData struct {
-	Headline        string
-	Notes           []string // sentences below the headline
-	Asks            []HomeAsk
-	Machines        []HomeMachine
-	Systems         []HomeSystem
-	Nightly         string // when machines update themselves, if any does
-	Setup           string // what keeps Backplane from checking or changing machines at all
-	CanChange       bool
-	NeedCode        bool // changes need a 2FA code
-	LinkableDevices []store.LinkableDevice
+	Headline  string
+	Notes     []string // sentences below the headline
+	Asks      []HomeAsk
+	Machines  []HomeMachine
+	Systems   []HomeSystem
+	Nightly   string // when machines update themselves, if any does
+	Setup     string // what keeps Backplane from checking or changing machines at all
+	CanChange bool
+	NeedCode  bool // changes need a 2FA code
 }
 
 // HomeAsk is one thing that needs a decision, with what can be done about it.
@@ -36,6 +34,7 @@ type HomeAsk struct {
 	Service    string
 	Settle     bool // a check couldn't settle it, so the operator has to
 	CheckAgain bool
+	Reconnect  bool // running the script on the machine again puts it right
 	Files      []string
 	Command    string
 	AUR        fleet.PendingAURItem
@@ -71,7 +70,9 @@ templ HomePage(meta PageMeta, data HomeData) {
 			<div id="home-live" data-fleet-live hx-get="/home/fragment" hx-trigger="bp:fleet-refresh" hx-swap="innerMorph" hx-sync="this:replace">
 				@HomeLive(data)
 			</div>
-			@addMachine(data)
+			<div id="add-machine" class="mt-3 border-t border-line pt-4">
+				@joinForm("join-line", "/fleet/join", "Add a machine", data.CanChange, data.NeedCode)
+			</div>
 		</div>
 	}
 }
@@ -177,7 +178,11 @@ templ homeAsk(a HomeAsk, data HomeData) {
 						}
 						@checkAgain(a.HostID)
 					case "blocked":
-						@checkAgain(a.HostID)
+						if a.Reconnect {
+							<a href={ templ.SafeURL(fmt.Sprintf("/machines/%d?tab=settings", a.HostID)) } class={ btn(false) }>Connect again</a>
+						} else {
+							@checkAgain(a.HostID)
+						}
 					case "arcus":
 						// A fresh preview, shown on the machine's page as soon as it is there.
 						<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/preview", a.HostID)) }>
@@ -279,7 +284,7 @@ templ nightlySwitch(id int64, name string, on, remoteApply, canChange, needCode 
 	if !on && !remoteApply {
 		<p class="text-xs text-mute">Allow remote apply in this machine's <a class="underline underline-offset-2 hover:text-ink" href={ templ.SafeURL(fmt.Sprintf("/machines/%d?tab=settings", id)) }>settings</a> first.</p>
 	} else if !on {
-		<p class="text-xs text-mute">For machines that are always on. Includes the AUR updates it approves automatically.</p>
+		<p class="text-xs text-mute">For machines that are always on. On Arch, that includes the AUR updates it approves automatically.</p>
 	}
 }
 
@@ -330,60 +335,6 @@ templ stateIcon(state string) {
 		}
 	</span>
 }
-
-templ addMachine(data HomeData) {
-	<details id="add-machine" class="group mt-3 border-t border-line pt-4" open?={ len(data.Machines) == 0 && len(data.Systems) == 0 }>
-		<summary class={ "list-none " + btn(false) }>Add a machine</summary>
-		<form method="POST" action="/fleet/hosts" class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-			<p class="sm:col-span-2 text-mute">It needs SSH access with Backplane's key, and its host key in Backplane's known_hosts file.</p>
-			@field("Name", "name", "app-01", true)
-			@field("Address", "address", "app-01.lan", true)
-			@field("SSH user", "ssh_user", "arcus", true)
-			<label class="block text-mute">
-				SSH port
-				<input type="number" name="ssh_port" value="22" min="1" max="65535" class={ inputClass }/>
-			</label>
-			<label class="block text-mute">
-				Device in a rack
-				<select name="device_id" class={ inputClass }>
-					<option value="">None</option>
-					for _, dev := range data.LinkableDevices {
-						<option value={ strconv.FormatInt(dev.DeviceID, 10) }>{ dev.RackName }: { dev.DeviceName }</option>
-					}
-				</select>
-			</label>
-			@field("Tags, separated by commas", "tags", "server, arch", false)
-			<input type="hidden" name="enabled" value="1"/>
-			if data.CanChange {
-				<label class="sm:col-span-2 flex items-start gap-2.5 text-ink">
-					<input type="checkbox" name="allow_remote_apply" value="1" class="mt-1"/>
-					<span>
-						Allow remote apply
-						<span class="block text-mute">Backplane may install updates on it. That is as much as root access.</span>
-					</span>
-				</label>
-			}
-			if data.NeedCode {
-				<label class="block text-mute">
-					2FA code, only for remote apply
-					<input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" class={ inputClass }/>
-				</label>
-			}
-			<div class="sm:col-span-2">
-				<button type="submit" class={ btn(true) }>Add</button>
-			</div>
-		</form>
-	</details>
-}
-
-templ field(label, name, placeholder string, required bool) {
-	<label class="block text-mute">
-		{ label }
-		<input type="text" name={ name } placeholder={ placeholder } required?={ required } autocomplete="off" class={ inputClass }/>
-	</label>
-}
-
-const inputClass = "mt-1 w-full rounded-md border border-line bg-well px-2.5 py-2 text-ink placeholder:text-faint focus:border-accent focus:outline-none"
 
 func btn(primary bool) string {
 	base := "inline-flex min-h-9 items-center justify-center rounded-md border px-3 py-1.5 font-medium whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 "

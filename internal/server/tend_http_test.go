@@ -482,8 +482,8 @@ func TestFleetOverviewResidualsClearedAfterFreshRefresh(t *testing.T) {
 	if strings.Contains(afterRefresh, "Last run follow-up") {
 		t.Fatalf("expected stale Overview residuals to clear after fresh Refresh:\n%s", afterRefresh)
 	}
-	if !strings.Contains(afterRefresh, "All clean") || !strings.Contains(afterRefresh, "Follow-up items:") {
-		t.Fatalf("expected All clean on Overview and historical Follow-up items in Jobs tab:\n%s", afterRefresh)
+	if !strings.Contains(afterRefresh, "Everything is up to date.") || !strings.Contains(afterRefresh, "Follow-up items:") {
+		t.Fatalf("expected a clean Overview and historical Follow-up items in Jobs tab:\n%s", afterRefresh)
 	}
 }
 

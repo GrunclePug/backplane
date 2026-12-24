@@ -107,6 +107,7 @@ func TestUpgradeKeepsCopyOfDatabase(t *testing.T) {
 	}
 	// Step back to the previous schema.
 	for _, q := range []string{
+		`ALTER TABLE managed_hosts DROP COLUMN host_key`,
 		`ALTER TABLE managed_hosts DROP COLUMN auto_update_since`,
 		`ALTER TABLE fleet_batches DROP COLUMN scheduled`,
 		`ALTER TABLE managed_host_snapshots DROP COLUMN complete_at`,

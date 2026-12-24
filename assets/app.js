@@ -270,7 +270,7 @@
       const text = raw.startsWith("/") ? window.location.origin + raw : raw;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(
-          () => showToast("Copied link to clipboard", false),
+          () => showToast("Copied", false),
           () => showToast("Copy failed", true)
         );
       } else {

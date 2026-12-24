@@ -6,6 +6,7 @@ package ssh
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -38,6 +39,10 @@ var (
 	ErrNotConnected = errors.New("not connected")
 	// ErrNoAnswer marks a Run whose target didn't even accept the connection.
 	ErrNoAnswer = fmt.Errorf("%w: no answer", ErrNotConnected)
+	// ErrHostKeyChanged marks a target that shows another host key than the one on record.
+	ErrHostKeyChanged = errors.New("its host key has changed")
+	// ErrHostKeyUnknown marks a target without a host key on record.
+	ErrHostKeyUnknown = errors.New("its host key isn't known")
 )
 
 // Target identifies a remote SSH host.
@@ -45,6 +50,7 @@ type Target struct {
 	Address string
 	Port    int
 	User    string
+	HostKey string // the only host key accepted, as "type base64"; empty looks in known_hosts
 }
 
 // ExecOptions configures timeouts, stdin, and mutation semantics for Run.
@@ -71,6 +77,8 @@ type ExecResult struct {
 	// StartUncertain is true when a mutation lost contact during Start() or Wait()
 	// (timeout, keepalive stall, disconnect, or detach), so the remote outcome is unknown.
 	StartUncertain bool
+	// HostKey is the key the target was recognised by, unless that was a certificate.
+	HostKey string
 }
 
 // Dialer executes commands on remote SSH targets.
@@ -78,22 +86,20 @@ type Dialer interface {
 	Run(ctx context.Context, target Target, cmd string, opts ExecOptions) (ExecResult, error)
 }
 
-// Client is a pure-Go SSH Dialer backed by a dedicated private key and strict known_hosts file.
+// Client is a pure-Go SSH Dialer backed by a dedicated private key. It only talks to targets whose
+// host key is on record: with the target itself, or in a known_hosts file.
 type Client struct {
 	keyPath        string
 	knownHostsPath string
 	dialTimeout    time.Duration
 }
 
-// NewClient creates a strict SSH Client. Both keyPath and knownHostsPath must be non-empty.
+// NewClient creates a strict SSH Client. knownHostsPath may be empty.
 func NewClient(keyPath, knownHostsPath string, dialTimeout time.Duration) (*Client, error) {
 	keyPath = strings.TrimSpace(keyPath)
 	knownHostsPath = strings.TrimSpace(knownHostsPath)
 	if keyPath == "" {
 		return nil, errors.New("ssh key path is required")
-	}
-	if knownHostsPath == "" {
-		return nil, errors.New("ssh known_hosts path is required")
 	}
 	if dialTimeout <= 0 {
 		dialTimeout = defaultDialTimeout
@@ -130,9 +136,9 @@ func (c *Client) Run(ctx context.Context, target Target, cmd string, opts ExecOp
 	if err != nil {
 		return ExecResult{}, err
 	}
-	hostKeyCB, err := knownhosts.New(c.knownHostsPath)
+	checkHostKey, err := hostKeyCheck(target, c.knownHostsPath)
 	if err != nil {
-		return ExecResult{}, fmt.Errorf("load known_hosts %s: %w", c.knownHostsPath, err)
+		return ExecResult{}, err
 	}
 
 	addr := net.JoinHostPort(target.Address, strconv.Itoa(port))
@@ -147,12 +153,18 @@ func (c *Client) Run(ctx context.Context, target Target, cmd string, opts ExecOp
 		return ExecResult{}, connectError{fmt.Errorf("ssh dial %s: %w", addr, err), ErrNoAnswer}
 	}
 
-	hostKeyAlgos := hostKeyAlgorithmsFor(hostKeyCB, target.Address, port, rawConn.RemoteAddr())
+	var hostKey xssh.PublicKey
 	sshCfg := &xssh.ClientConfig{
-		User:              target.User,
-		Auth:              []xssh.AuthMethod{xssh.PublicKeys(signer)},
-		HostKeyCallback:   hostKeyCB,
-		HostKeyAlgorithms: hostKeyAlgos,
+		User: target.User,
+		Auth: []xssh.AuthMethod{xssh.PublicKeys(signer)},
+		HostKeyCallback: func(host string, remote net.Addr, key xssh.PublicKey) error {
+			err := checkHostKey(host, remote, key)
+			if err == nil && hostKey == nil { // it is called again whenever the connection rekeys
+				hostKey = key
+			}
+			return err
+		},
+		HostKeyAlgorithms: hostKeyAlgorithmsFor(checkHostKey, target.Address, port, rawConn.RemoteAddr()),
 		Timeout:           c.dialTimeout,
 	}
 
@@ -166,7 +178,7 @@ func (c *Client) Run(ctx context.Context, target Target, cmd string, opts ExecOp
 	cConn, chans, reqs, err := xssh.NewClientConn(rawConn, addr, sshCfg)
 	if err != nil {
 		_ = rawConn.Close()
-		return ExecResult{}, connectError{fmt.Errorf("ssh handshake %s: %w", addr, err), ErrNotConnected}
+		return ExecResult{}, connectError{handshakeError(addr, err), ErrNotConnected}
 	}
 	client := xssh.NewClient(cConn, chans, reqs)
 	defer func() { _ = client.Close() }()
@@ -313,6 +325,7 @@ func (c *Client) Run(ctx context.Context, target Target, cmd string, opts ExecOp
 		Stderr:          stderrBuf.String(),
 		StdoutTruncated: stdoutBuf.Truncated(),
 		StderrTruncated: stderrBuf.Truncated(),
+		HostKey:         hostKeyText(hostKey),
 	}
 	if waitErr == nil {
 		return res, nil
@@ -364,6 +377,117 @@ func loadPrivateKey(path string) (xssh.Signer, error) {
 		return nil, fmt.Errorf("parse ssh private key %s: %w", path, err)
 	}
 	return signer, nil
+}
+
+// hostKeyCheck returns the check of the host key a target shows: against the one saved for it, or
+// against known_hosts when there is none. It refuses with a *knownhosts.KeyError either way.
+func hostKeyCheck(target Target, knownHostsPath string) (xssh.HostKeyCallback, error) {
+	if target.HostKey == "" && knownHostsPath != "" {
+		check, err := knownhosts.New(knownHostsPath)
+		if err != nil {
+			return nil, fmt.Errorf("load known_hosts %s: %w", knownHostsPath, err)
+		}
+		return check, nil
+	}
+	var saved []knownhosts.KnownKey
+	if target.HostKey != "" {
+		key, err := parseHostKey(target.HostKey)
+		if err != nil {
+			return nil, err
+		}
+		saved = append(saved, knownhosts.KnownKey{Key: key})
+	}
+	return func(_ string, _ net.Addr, key xssh.PublicKey) error {
+		if len(saved) == 0 || !bytes.Equal(key.Marshal(), saved[0].Key.Marshal()) {
+			return &knownhosts.KeyError{Want: saved}
+		}
+		return nil
+	}, nil
+}
+
+// handshakeError says in plain words when it was the host key that ended a handshake.
+func handshakeError(addr string, err error) error {
+	var keyErr *knownhosts.KeyError
+	var noCommon *xssh.AlgorithmNegotiationError
+	switch {
+	case errors.As(err, &keyErr) && len(keyErr.Want) == 0:
+		return ErrHostKeyUnknown
+	case errors.As(err, &keyErr), errors.As(err, &noCommon) && noCommon.What == "host key": // it has none of the type on record
+		return ErrHostKeyChanged
+	}
+	return fmt.Errorf("ssh handshake %s: %w", addr, err)
+}
+
+func parseHostKey(raw string) (xssh.PublicKey, error) {
+	fields := strings.Fields(raw)
+	if len(fields) < 2 {
+		return nil, errors.New("invalid host key")
+	}
+	blob, err := base64.StdEncoding.DecodeString(fields[1])
+	if err != nil {
+		return nil, errors.New("invalid host key")
+	}
+	key, err := xssh.ParsePublicKey(blob)
+	if err != nil || key.Type() != fields[0] {
+		return nil, errors.New("invalid host key")
+	}
+	if _, isCert := key.(*xssh.Certificate); isCert {
+		return nil, errors.New("host certificates aren't supported")
+	}
+	return key, nil
+}
+
+// NormalizeHostKey returns a public host key as "type base64", without its comment.
+func NormalizeHostKey(raw string) (string, error) {
+	key, err := parseHostKey(raw)
+	if err != nil {
+		return "", err
+	}
+	return hostKeyText(key), nil
+}
+
+func hostKeyText(key xssh.PublicKey) string {
+	if _, isCert := key.(*xssh.Certificate); isCert || key == nil {
+		return ""
+	}
+	return strings.TrimSpace(string(xssh.MarshalAuthorizedKey(key)))
+}
+
+// Fingerprint returns the SHA256 fingerprint of a public host key, as ssh-keygen prints it.
+func Fingerprint(hostKey string) string {
+	key, err := parseHostKey(hostKey)
+	if err != nil {
+		return ""
+	}
+	return xssh.FingerprintSHA256(key)
+}
+
+// PublicKey returns the public half of the private key at keyPath, as "type base64".
+func PublicKey(keyPath string) (string, error) {
+	signer, err := loadPrivateKey(keyPath)
+	if err != nil {
+		return "", err
+	}
+	return hostKeyText(signer.PublicKey()), nil
+}
+
+// Knows reports whether one of these host keys is on record for a target.
+func Knows(target Target, knownHostsPath string, hostKeys []string) (bool, error) {
+	check, err := hostKeyCheck(target, knownHostsPath)
+	if err != nil {
+		return false, err
+	}
+	for _, raw := range hostKeys {
+		key, err := parseHostKey(raw)
+		if err != nil {
+			return false, err
+		}
+		// Only the address counts, but the check wants to see a remote end too.
+		if check(net.JoinHostPort(target.Address, strconv.Itoa(target.Port)), &net.TCPAddr{Port: target.Port}, key) == nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // probePublicKey never matches any real known_hosts key; passing it to knownhosts'

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/grunclepug/backplane/internal/fleet"
+	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
 	"github.com/grunclepug/backplane/internal/views"
 )
@@ -159,6 +160,7 @@ func show(a views.HomeAsk) string {
 	add(a.Service != "", "service=%s", a.Service)
 	add(a.Settle, "settle")
 	add(a.CheckAgain, "check")
+	add(a.Reconnect, "reconnect")
 	add(len(a.Files) > 0, "files=%d", len(a.Files))
 	add(a.Command != "", "command")
 	add(a.AUR.PkgBase != "", "aur=%s", a.AUR.PkgBase)
@@ -212,7 +214,7 @@ func TestHomeDecisions(t *testing.T) {
 			in := input(box(1, "nas", nightly, noSudo))
 			in.incidents = []store.AlertEvent{fleetIncidentOf(1, "update", "nas wasn't updated", "No update ran.")}
 			return in
-		}(), []string{"blocked | nas can't be updated: tend's sudo rule is missing | The README shows the lines to add to /etc/sudoers.d/tend. | host=1"}},
+		}(), []string{"blocked | nas can't be updated: tend's sudo rule is missing | Connect the machine again to add the rule. | host=1 reconnect"}},
 		{"acknowledged incident", homeInput{incidents: []store.AlertEvent{{ID: 3, SourceKey: "probe:1", Title: "Router is down", Acknowledged: true}}}, nil},
 		{"incidents of machines that don't take part", func() homeInput {
 			in := input(box(1, "old", disabled), box(2, "idea", planned))
@@ -240,10 +242,27 @@ func TestHomeDecisions(t *testing.T) {
 		{"is just starting up", input(box(1, "pc", refuses(5*time.Minute, "ssh: handshake failed: EOF"))), nil},
 		{"never could be checked", input(box(1, "pc", refuses(time.Minute, "ssh: no key fits"), snap(func(s *store.ManagedHostSnapshot) { s.CompleteAt, s.ArcusVersion, s.TendVersion = nil, "", "" }))), []string{
 			"blocked | Backplane can't check pc | ssh: no key fits. The machine is on, but it isn't updated until this works. | host=1"}},
+		{"another host key is shown at once, and once", func() homeInput {
+			in := input(box(1, "pc", refuses(time.Minute, bpssh.ErrHostKeyChanged.Error())), box(2, "nas", nightly, refuses(5*time.Hour, bpssh.ErrHostKeyChanged.Error())))
+			in.incidents = []store.AlertEvent{
+				fleetIncidentOf(2, "contact", "Can't check nas", "Its host key has changed."),
+				fleetIncidentOf(2, "update", "nas wasn't updated", "No update ran."),
+			}
+			return in
+		}(), []string{
+			"blocked | Backplane can't check pc: its host key has changed | If you reinstalled the machine, connect it again. If not, find out what answers at pc.example.invalid. | host=1 reconnect",
+			"blocked | Backplane can't check nas: its host key has changed | If you reinstalled the machine, connect it again. If not, find out what answers at nas.example.invalid. | host=2 reconnect"}},
+		{"another host key after contact was lost", input(box(1, "pc", lostTouch, refuses(time.Minute, bpssh.ErrHostKeyChanged.Error()))), []string{
+			"lost | Contact with pc was lost during the last change | Backplane doesn't know how it ended, and leaves the machine alone until it does. It can't be reached right now. | host=1",
+			"blocked | Backplane can't check pc: its host key has changed | If you reinstalled the machine, connect it again. If not, find out what answers at pc.example.invalid. | host=1 reconnect"}},
+		{"no host key on record", input(box(1, "pc", refuses(time.Minute, bpssh.ErrHostKeyUnknown.Error()))), []string{
+			"blocked | Backplane can't check pc: its host key isn't known | Connect the machine again to save it. | host=1 reconnect"}},
 		{"is off", input(box(1, "pc", gone(50*time.Hour), packages(4))), nil},
 
 		{"tend missing", input(box(1, "pc", noTend)), []string{
-			"blocked | pc can't be updated: tend isn't installed | Install it on the machine, then check again. | host=1"}},
+			"blocked | pc can't be updated: tend isn't installed | Connect the machine again to install it. | host=1 reconnect"}},
+		{"tend missing next to arcus", input(box(1, "pc", noTend, snap(func(s *store.ManagedHostSnapshot) { s.ArcusVersion = "0.23.0" }))), []string{
+			"blocked | pc can't be updated: tend isn't installed | Install its package, then connect the machine again. | host=1 reconnect"}},
 		{"tend unknown because the check was cut short", input(box(1, "pc", noTend, snap(func(s *store.ManagedHostSnapshot) { s.TendLockHeld = true }))), nil},
 		{"tend stopped answering", input(box(1, "pc", silent(2*time.Hour))), nil},
 		{"tend hasn't answered for hours", input(box(1, "pc", silent(4*time.Hour))), []string{
@@ -254,12 +273,15 @@ func TestHomeDecisions(t *testing.T) {
 			s.Busy, s.TendLockHeld, s.TendUnknown, s.CompleteAt = true, true, true, nil
 		}))), nil},
 		{"tend too old", input(box(1, "pc", snap(func(s *store.ManagedHostSnapshot) {
-			s.TendVersion, s.TendJSON = "0.1.4", `{"schema_version":1,"tend_version":"0.1.4"}`
-		}))), []string{"blocked | tend on pc is too old | It has 0.1.4. Backplane needs 0.2 or newer. | host=1"}},
+			s.TendVersion, s.TendJSON, s.TendBin = "0.1.4", `{"schema_version":1,"tend_version":"0.1.4"}`, fleet.TendBinaryLocal
+		}))), []string{"blocked | tend on pc is too old | It has 0.1.4. Backplane needs 0.2 or newer. Connect the machine again to update it. | host=1 reconnect"}},
+		{"tend too old, from a package", input(box(1, "pc", snap(func(s *store.ManagedHostSnapshot) {
+			s.TendVersion, s.TendJSON, s.TendBin = "0.1.4", `{"schema_version":1,"tend_version":"0.1.4"}`, fleet.TendBinaryPackage
+		}))), []string{"blocked | tend on pc is too old | It has 0.1.4. Backplane needs 0.2 or newer. Update its package. | host=1"}},
 		{"tend misconfigured", input(box(1, "pc", tend(`,"config_error":"unknown config key(s): bogus"`))), []string{
 			"blocked | tend's config on pc has an error | Unknown config key(s): bogus. | host=1"}},
 		{"sudo rule missing", input(box(1, "pc", noSudo)), []string{
-			"blocked | pc can't be updated: tend's sudo rule is missing | The README shows the lines to add to /etc/sudoers.d/tend. | host=1"}},
+			"blocked | pc can't be updated: tend's sudo rule is missing | Connect the machine again to add the rule. | host=1 reconnect"}},
 		{"sudo rule never tested", input(box(1, "pc", noSudo, snap(func(s *store.ManagedHostSnapshot) { s.TendSudoProbed = false }))), []string{
 			"blocked | tend's sudo rule on pc hasn't been tested | Checking the machine tests it. | host=1"}},
 		{"arcus without its sudo rule hides nothing else", func() homeInput {
@@ -268,8 +290,8 @@ func TestHomeDecisions(t *testing.T) {
 			return in
 		}(), []string{
 			"incident | nas wasn't updated | The last update failed: arcus failed | link=/machines/2 host=2 update=[2] alert=42",
-			"blocked | arcus can't change the setup of pc: its sudo rule is missing or outdated | Packages still update. The README shows the line to add to /etc/sudoers.d/tend. | host=1",
-			"blocked | arcus can't change the setup of nas: its sudo rule is missing or outdated | Packages still update. The README shows the line to add to /etc/sudoers.d/tend. | host=2",
+			"blocked | arcus can't change the setup of pc: its sudo rule is missing or outdated | Packages still update. Connect the machine again to add the rule. | host=1 reconnect",
+			"blocked | arcus can't change the setup of nas: its sudo rule is missing or outdated | Packages still update. Connect the machine again to add the rule. | host=2 reconnect",
 			"arcus | pc has 1 setup change to review | X | host=1",
 			"update | pc has 3 updates ready |  | update=[1]",
 		}},
@@ -279,7 +301,7 @@ func TestHomeDecisions(t *testing.T) {
 		{"arcus isn't part of the updates", input(box(1, "pc", badArcus, tendWith(`"packages":true`, ""))), nil},
 		{"arcus isn't installed", input(box(1, "pc", badArcus, snap(func(s *store.ManagedHostSnapshot) { s.ArcusVersion = "" }))), nil},
 		{"both sudo rules missing", input(box(1, "pc", badArcus, noSudo)), []string{
-			"blocked | pc can't be updated: tend's sudo rule is missing | The README shows the lines to add to /etc/sudoers.d/tend. | host=1"}},
+			"blocked | pc can't be updated: tend's sudo rule is missing | Connect the machine again to add the rule. | host=1 reconnect"}},
 		{"nothing blocks a machine Backplane may not change", input(box(1, "pc", readOnly, noTend)), nil},
 		{"Proxmox VE needs no sudo rule", input(box(1, "pve", proxmox, packages(12))), nil},
 
@@ -495,6 +517,7 @@ func TestHomeMachineLines(t *testing.T) {
 		m                  store.ManagedHostWithStatus
 		runs               store.HostRuns
 		live               *fleet.LiveStageProgress
+		step, steps        int
 		next               fleet.Window
 	}{
 		{name: "fine", icon: "ok", status: "Up to date", m: box(1, "pc")},
@@ -541,7 +564,9 @@ func TestHomeMachineLines(t *testing.T) {
 		{name: "queued", icon: "busy", status: "Waiting to update", m: box(1, "pc", job("tend_run", "queued"))},
 		{name: "updating", icon: "busy", status: "Updating", m: box(1, "pc", job("tend_run", "running"))},
 		{name: "updating, with a stage", icon: "busy", status: "Updating: packages", m: box(1, "pc", job("tend_run", "running")),
-			live: &fleet.LiveStageProgress{HostID: 1, Stage: "packages", Stages: []string{"dot-pull", "packages"}}},
+			live: &fleet.LiveStageProgress{HostID: 1, Stage: "packages", Stages: []string{"dot-pull", "packages"}}, step: 2, steps: 6},
+		{name: "updating Debian", icon: "busy", status: "Updating: packages", m: box(1, "nas", job("tend_run", "running"), tendWith(`"packages":true`, "")),
+			live: &fleet.LiveStageProgress{HostID: 1, Stage: "packages", Stages: []string{"packages"}}, step: 1, steps: 3},
 		{name: "approving", icon: "busy", status: "Approving demo", m: box(1, "pc", job("tend_approve_aur", "running"))},
 		{name: "restarting", icon: "busy", status: "Restarting syncthing", m: box(1, "pc", job("tend_restart_service", "running"))},
 		{name: "getting dotfiles", icon: "busy", status: "Getting the latest dotfiles", m: box(1, "pc", job("merge_plan", "running"))},
@@ -561,8 +586,8 @@ func TestHomeMachineLines(t *testing.T) {
 			if got.Icon != tt.icon || got.Status != tt.status {
 				t.Errorf("got %s %q, want %s %q", got.Icon, got.Status, tt.icon, tt.status)
 			}
-			if tt.live != nil && (got.Step != 2 || got.Steps != 6) {
-				t.Errorf("progress = %d of %d, want 2 of 6", got.Step, got.Steps)
+			if got.Step != tt.step || got.Steps != tt.steps {
+				t.Errorf("progress = %d of %d, want %d of %d", got.Step, got.Steps, tt.step, tt.steps)
 			}
 		})
 	}

@@ -153,65 +153,6 @@ func (s *Server) buildFleetRackSummary(ctx context.Context, hostID int64) (*view
 	}, nil
 }
 
-func (s *Server) handleFleetCreateHost(w http.ResponseWriter, r *http.Request) {
-	sess := currentSession(r)
-	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/", "err", "Invalid form submission")
-		return
-	}
-	port := 22
-	if rawPort := strings.TrimSpace(r.FormValue("ssh_port")); rawPort != "" {
-		p, err := strconv.Atoi(rawPort)
-		if err != nil {
-			redirectWithMsg(w, r, "/", "err", "Invalid SSH port")
-			return
-		}
-		port = p
-	}
-	allowApply := r.FormValue("allow_remote_apply") == "1"
-	if allowApply {
-		if !s.cfg.FleetMutationTransportAllowed() {
-			http.Error(w, fleet.ErrInsecureTransport.Error(), http.StatusForbidden)
-			return
-		}
-	}
-	var devID *int64
-	if rawDev := strings.TrimSpace(r.FormValue("device_id")); rawDev != "" {
-		id, err := parseID(rawDev)
-		if err != nil || id <= 0 {
-			redirectWithMsg(w, r, "/", "err", "Invalid linked device")
-			return
-		}
-		devID = &id
-	}
-
-	if allowApply && !s.verifyOptionalFleet2FA(w, r, sess, "/") {
-		return
-	}
-
-	allowAutoAUR := allowApply && r.FormValue("allow_auto_approve_clean_aur") == "1"
-	host, err := s.store.CreateManagedHost(r.Context(), store.ManagedHost{
-		Name:                     r.FormValue("name"),
-		Address:                  r.FormValue("address"),
-		SSHPort:                  port,
-		SSHUser:                  r.FormValue("ssh_user"),
-		Enabled:                  r.FormValue("enabled") == "1",
-		AllowRemoteApply:         allowApply,
-		AllowAutoApproveCleanAUR: allowAutoAUR,
-		Tags:                     r.FormValue("tags"),
-		Notes:                    r.FormValue("notes"),
-		DeviceID:                 devID,
-	})
-	if err != nil {
-		redirectWithMsg(w, r, "/", "err", err.Error())
-		return
-	}
-	s.recordAuditBestEffort(r.Context(), sess.Username, "fleet_create_host", "managed_host", host.Name, fmt.Sprintf("%s@%s:%d allow_apply=%v allow_auto_approve_clean_aur=%v", host.SSHUser, host.Address, host.SSHPort, host.AllowRemoteApply, host.AllowAutoApproveCleanAUR), "ok")
-	s.broker.Publish("fleet", fmt.Sprintf("host:%d:created", host.ID))
-	s.checkNow(r, host)
-	redirectWithMsg(w, r, machineURL(host.ID), "ok", "Added host "+host.Name)
-}
-
 // checkNow looks at a machine whose settings changed what Backplane has to know about it, which
 // includes the sudo rules that routine checks don't test.
 func (s *Server) checkNow(r *http.Request, h store.ManagedHost) {

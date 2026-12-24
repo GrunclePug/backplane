@@ -1,0 +1,205 @@
+#!/bin/sh
+# Connects this machine to Backplane, so that Backplane can check and update it:
+#
+#   curl -fsS https://backplane.example/join | sudo sh -s -- https://backplane.example CODE
+#
+# On Debian and Ubuntu, Backplane gets its own account, which can start the normal package upgrade
+# as root and nothing else. On Arch with arcus, it uses your login and can do what root can.
+#
+# It asks Backplane before it changes anything. Running it again gives the same result, and the last
+# lines it prints say how to undo it.
+set -eu
+umask 022
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+
+key='@PUBLIC_KEY@'
+key_mark='backplane-join'
+account_mark='Made by the Backplane join script'
+sudoers=/etc/sudoers.d/zz-backplane # the last file wins in sudo
+tend_url=https://github.com/grunclepug/tend/releases/download/v0.4.0/tend-linux-amd64
+tend_sha256=c507186520ca6a583414327f05af1e5d6630e7c2c5ef48005c9a8ea234509184
+
+die() {
+	echo "backplane: $*" >&2
+	exit 1
+}
+
+# check_machine finds out what kind of machine this is and which account Backplane uses on it.
+check_machine() {
+	[ "$(id -u)" = 0 ] || die "run this with sudo"
+	[ "$(uname -m)" = x86_64 ] || die "this only works on x86_64"
+	for tool in awk curl getent runuser sha256sum ssh-keygen sshd sudo visudo; do
+		command -v "$tool" >/dev/null || die "$tool isn't installed"
+	done
+	[ ! -e /etc/proxmox-backup ] || die "Proxmox Backup Server can't be connected this way"
+	[ ! -e /etc/pve ] || die "Proxmox VE can't be connected this way"
+	! command -v midclt >/dev/null || die "TrueNAS can't be connected this way"
+
+	system=$(. /etc/os-release && echo "$ID")
+	[ ! -e /usr/local/bin/arcus ] || system="$system with arcus"
+	case $system in
+	debian | ubuntu)
+		user=backplane
+		home=/var/lib/backplane
+		if entry=$(getent passwd "$user"); then
+			[ "$(echo "$entry" | cut -d: -f5,6)" = "$account_mark:$home" ] ||
+				die "this machine has a user $user that this script didn't make"
+		elif [ -e "$home" ]; then
+			die "$home exists, but there is no user $user"
+		fi
+		;;
+	'arch with arcus')
+		user=${SUDO_USER:-root}
+		[ "$user" != root ] || die "run this with sudo from your own login"
+		home=$(getent passwd "$user" | cut -d: -f6)
+		[ -x /usr/bin/tend ] || die "tend has to come from its package here: install that first"
+		;;
+	*) die "this only works on Debian and Ubuntu without arcus, and on Arch with arcus" ;;
+	esac
+}
+
+# check_sshd reads the port and the public host keys from the settings sshd really uses.
+check_sshd() {
+	mkdir -p /run/sshd # sshd wants it, and with a socket it's only there after the first login
+	sshd -T >"$tmp/sshd" || die "sshd's settings can't be read"
+	port=$(awk 'tolower($1) == "port" { print $2; exit }' "$tmp/sshd")
+	[ -n "$port" ] || die "sshd's port can't be read"
+	n=0
+	for file in $(awk 'tolower($1) == "hostkey" { print $2 }' "$tmp/sshd"); do
+		n=$((n + 1))
+		ssh-keygen -y -P '' -f "$file" >"$tmp/host_key.$n" 2>/dev/null || rm -f "$tmp/host_key.$n"
+	done
+	cat "$tmp"/host_key.* 2>/dev/null | grep -q '^ssh-ed25519 ' || die "sshd has no ed25519 host key that can be read"
+}
+
+# find_address asks for the address this machine uses to reach Backplane. Only IPv4, because IPv6
+# addresses often change.
+find_address() {
+	address=$(curl -4 -fsS -o /dev/null -w '%{local_ip}' "$url/join") || die "$url doesn't answer"
+	case $address in
+	127.*) # Backplane runs here, and perhaps in a container that can't use this address
+		address=$(ip -4 route get 192.0.2.1 | awk '{ for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1) }')
+		;;
+	esac
+}
+
+# ask sends Backplane what it has to know about this machine and leaves the answer in $tmp/answer.
+ask() {
+	path=$1
+	set --
+	for file in "$tmp"/host_key.*; do
+		set -- "$@" --data-urlencode "host_key@$file"
+	done
+	status=$(curl -4 -sS -m 120 -o "$tmp/answer" -w '%{http_code}' "$@" \
+		--data-urlencode "code=$code" \
+		--data-urlencode "name=$(uname -n)" \
+		--data-urlencode "user=$user" \
+		--data-urlencode "address=$address" \
+		--data-urlencode "port=$port" \
+		--data-urlencode "boot_id=$(cat /proc/sys/kernel/random/boot_id)" \
+		"$url$path") || die "$url doesn't answer"
+	[ "$status" = 200 ] || die "$(head -c 1000 "$tmp/answer") ($status)"
+}
+
+is_tend() {
+	echo "$tend_sha256  $1" | sha256sum -c >/dev/null 2>&1
+}
+
+# get_tend leaves the tend to install in $tmp/tend, unless a package takes care of it.
+get_tend() {
+	tend=/usr/bin/tend
+	[ ! -x "$tend" ] || return 0
+	tend=/usr/local/bin/tend
+	if is_tend "$tend"; then
+		cp "$tend" "$tmp/tend"
+	else
+		curl -fsSL -m 600 -o "$tmp/tend" "$tend_url" || die "tend can't be downloaded"
+		is_tend "$tmp/tend" || die "the download of tend is damaged"
+	fi
+}
+
+allow() {
+	echo "$user ALL=(root) NOPASSWD: $*"
+}
+
+# rules prints what the account may do as root.
+rules() {
+	echo "# Made by the Backplane join script, which replaces this file when it runs again."
+	allow "$tend exec-system -proto 1 -op probe"
+	if [ "$system" != 'arch with arcus' ]; then
+		allow "$tend exec-system -proto 1 -op apt-upgrade"
+	else
+		allow "$tend exec-system -proto 1 -op pacman-upgrade"
+		allow "$tend exec-system -proto 1 -op pacman-deps -- *"
+		allow "$tend exec-system -proto 1 -op pacman-install-aur -- *"
+		allow "$tend exec-system -proto 1 -op pacman-remove -- *"
+		allow "/usr/local/bin/arcus exec-system --proto 1 --op stage -- *"
+	fi
+}
+
+# add_key runs as the account. It replaces the line from last time and any other one with this key.
+add_key() {
+	runuser -u "$user" -- sh -euc '
+		umask 077
+		mkdir -p "$1/.ssh"
+		file=$(readlink -f "$1/.ssh/authorized_keys")
+		touch "$file"
+		new=$(mktemp "$file.XXXXXX")
+		awk -v key="${2#* }" -v mark="$3" "
+			{ ours = \$NF == mark; for (i = 1; i <= NF; i++) if (\$i == key) ours = 1 }
+			!ours
+		" "$file" >"$new"
+		echo "restrict $2 $3" >>"$new"
+		mv -f "$new" "$file"
+	' sh "$home" "$key" "$key_mark"
+}
+
+undo() {
+	echo
+	echo "To undo this, delete the machine in Backplane and run:"
+	if [ "$system" = 'arch with arcus' ]; then
+		echo "  sudo rm $sudoers"
+		echo "  sed -i --follow-symlinks '/ $key_mark\$/d' ~/.ssh/authorized_keys"
+	else
+		[ "$tend" = /usr/bin/tend ] || sudoers="$sudoers $tend"
+		echo "  sudo rm $sudoers"
+		echo "  sudo userdel -r $user"
+	fi
+}
+
+main() {
+	[ $# = 2 ] || die "copy the whole line from Backplane"
+	url=${1%/}
+	code=$2
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	trap 'exit 130' HUP INT TERM # not every sh runs the line above then
+	check_machine
+	check_sshd
+	find_address
+	ask /join/check
+	get_tend
+	rules >"$tmp/sudoers"
+	visudo -cf "$tmp/sudoers" >/dev/null || die "sudo doesn't accept the rules for tend"
+
+	# Nothing has changed up to here.
+	trap 'rm -rf "$tmp"; undo' EXIT
+	getent passwd "$user" >/dev/null || useradd --system --user-group --password '*' --comment "$account_mark" \
+		--create-home --home-dir "$home" --shell /bin/sh "$user"
+	add_key
+	if [ -e "$tmp/tend" ]; then
+		install -o root -g root -m 0755 "$tmp/tend" "$tend.new"
+		mv -f "$tend.new" "$tend"
+	fi
+	install -o root -g root -m 0440 "$tmp/sudoers" "$sudoers.new" # sudo skips names with a dot
+	mv -f "$sudoers.new" "$sudoers"
+	[ "$(runuser -u "$user" -- sudo -k -n "$tend" exec-system -proto 1 -op probe)" = ok ] ||
+		die "sudo doesn't let $user start tend"
+
+	ask /join
+	cat "$tmp/answer"
+}
+
+# The last line starts everything, so a download that breaks off does nothing.
+main "$@" </dev/null

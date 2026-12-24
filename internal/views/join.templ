@@ -1,0 +1,36 @@
+package views
+
+// joinForm gets the line that connects a machine, and shows it below its button. Refreshes of the
+// page leave the line alone.
+templ joinForm(id, url, label string, canChange, needCode bool) {
+	<form
+		method="POST"
+		action={ templ.SafeURL(url) }
+		hx-post={ url }
+		hx-target={ "#" + id }
+		hx-swap="innerHTML"
+		if needCode {
+			hx-confirm={ label + "?" }
+			data-confirm-totp="true"
+		}
+	>
+		<button type="submit" class={ btn(false) } disabled?={ !canChange }>{ label }</button>
+	</form>
+	<div id={ id } hx-morph-skip-children></div>
+}
+
+// JoinLine is the line to run on a machine, with what it does.
+templ JoinLine(line string) {
+	<div class="mt-4 space-y-2.5 text-mute">
+		<p>Run this on the machine. It works once, for 15 minutes.</p>
+		<div class="flex flex-col sm:flex-row sm:items-start gap-2">
+			<code class="min-w-0 flex-1 rounded-md border border-line bg-well px-3 py-2 font-mono text-xs text-ink select-all break-all" data-join-line>{ line }</code>
+			<button type="button" data-copy-text={ line } class={ btn(true) }>Copy</button>
+		</div>
+		<p>A fresh Debian may need <code class="font-mono text-ink">apt install curl sudo</code> first.</p>
+		<p>
+			On Debian and Ubuntu, Backplane gets its own account, which can only start the normal package upgrade. On Arch with arcus, it uses your login and can do anything root can.
+			<a class="underline underline-offset-2 hover:text-ink" href="/join" target="_blank" rel="noopener">Read the script</a>
+		</p>
+	</div>
+}

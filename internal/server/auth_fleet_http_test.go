@@ -326,27 +326,23 @@ func TestHTTPFleetHTTPSGuardAndRackArcusTab(t *testing.T) {
 		return bpssh.ExecResult{Stdout: "ok"}, nil
 	}}
 
-	// 1. Default SecureCookies=false & InsecureLocalFleet=false must refuse allow_remote_apply=1 even on 127.0.0.1!
+	// 1. Default SecureCookies=false & InsecureLocalFleet=false must refuse to add a machine even on 127.0.0.1!
 	srvInsecure, stInsecure, _ := newConfiguredTestServer(t, config.Config{SecureCookies: false, InsecureLocalFleet: false}, dialer)
 	u, _ := stInsecure.CreateInitialUser(ctx, "admin", "password123")
 	sess1, _ := stInsecure.CreateSession(ctx, u.ID, time.Hour, "ua", "127.0.0.1")
 	elevCookie := &http.Cookie{Name: sessionCookieName, Value: sess1}
 
-	form := url.Values{
-		"name": {"app-01"}, "address": {"192.0.2.50"}, "ssh_user": {"ops"}, "ssh_port": {"22"},
-		"enabled": {"1"}, "allow_remote_apply": {"1"},
-	}
-	req := httptest.NewRequest(http.MethodPost, "/fleet/hosts", strings.NewReader(form.Encode()))
+	req := httptest.NewRequest(http.MethodPost, "/fleet/join", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(elevCookie)
 	rec := httptest.NewRecorder()
 	srvInsecure.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 Forbidden enabling allow_remote_apply without SecureCookies or InsecureLocalFleet (even on loopback), got %d", rec.Code)
+		t.Fatalf("expected 403 Forbidden adding a machine without SecureCookies or InsecureLocalFleet (even on loopback), got %d", rec.Code)
 	}
 
-	// 2. With SecureCookies=true, creating host linked to a live rack device succeeds (2FA optional!) and renders the Arcus tab in Rack Studio!
+	// 2. A host linked to a live rack device renders the Arcus tab in Rack Studio!
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, dialer)
 	u2, _ := st.CreateInitialUser(ctx, "admin", "password123")
 	sA, _ := st.CreateSession(ctx, u2.ID, time.Hour, "ua", "127.0.0.1")
@@ -356,14 +352,10 @@ func TestHTTPFleetHTTPSGuardAndRackArcusTab(t *testing.T) {
 	rack, _ := st.CreateRack(ctx, store.Rack{SiteID: site.ID, Name: "Core", UHeight: 24, Mode: "live"})
 	dev, _ := st.CreateDevice(ctx, store.Device{RackID: rack.ID, Name: "app-01", Category: "server", UPosition: 1, UHeight: 4, Face: "front"}, nil)
 
-	form.Set("device_id", fmt.Sprintf("%d", dev.ID))
-	req = httptest.NewRequest(http.MethodPost, "/fleet/hosts", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.AddCookie(cookie)
-	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("create managed host failed: %d %s", rec.Code, rec.Body.String())
+	if _, err := st.CreateManagedHost(ctx, store.ManagedHost{
+		Name: "app-01", Address: "192.0.2.50", SSHPort: 22, SSHUser: "ops", Enabled: true, AllowRemoteApply: true, DeviceID: &dev.ID,
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	// Verify the home page renders host and Rack Studio device inspector renders the Arcus tab.
@@ -601,7 +593,7 @@ func TestHTTPIdleLockPINUnlockAndPublicDashboardExemption(t *testing.T) {
 		t.Fatalf("expected locked GET / to redirect to /lock, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/fleet/hosts", strings.NewReader("name=x"))
+	req = httptest.NewRequest(http.MethodPost, "/fleet/join", strings.NewReader("name=x"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()

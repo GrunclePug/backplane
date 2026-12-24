@@ -112,6 +112,9 @@ func TestParseTendStageMarkerAndResiduals(t *testing.T) {
 	if st, ok := ParseTendStageMarker("==> [dot-pull]"); !ok || st != "dot-pull" {
 		t.Fatalf("ParseTendStageMarker dot-pull = %q %v", st, ok)
 	}
+	if st, ok := ParseTendStageMarker("==> [packages] (apt)"); !ok || st != "packages" {
+		t.Fatalf("ParseTendStageMarker packages with a tool = %q %v", st, ok)
+	}
 	// Makepkg lines must NOT match strict bracketed stage markers.
 	for _, bad := range []string{"==> Making package: foo 1.0-1", "==> [BAD UPPER]", "random log line"} {
 		if st, ok := ParseTendStageMarker(bad); ok {

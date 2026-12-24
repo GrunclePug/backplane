@@ -446,6 +446,7 @@ func TestUpgradeToNightlyUpdates(t *testing.T) {
 	}
 	for _, q := range []string{
 		`INSERT INTO fleet_batches (id, actor, authorized_at, expires_at, status) VALUES ('click', 'admin', '2026-12-01 10:00:00', '2099-12-01 12:00:00', 'running')`,
+		`ALTER TABLE managed_hosts DROP COLUMN host_key`,
 		`ALTER TABLE managed_hosts DROP COLUMN auto_update_since`,
 		`ALTER TABLE fleet_batches DROP COLUMN scheduled`,
 		`ALTER TABLE managed_host_snapshots DROP COLUMN complete_at`,

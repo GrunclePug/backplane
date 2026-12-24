@@ -113,7 +113,7 @@ Settings are read from environment variables, loaded from `-env` (default `.env`
 | `BACKPLANE_BACKUP_INTERVAL` | | `24h` | Scheduled SQLite snapshot interval (`0` disables; minimum `5m`) |
 | `BACKPLANE_BACKUP_KEEP` | | `7` | Number of local SQLite snapshots retained after pruning (`1`–`365`) |
 | `BACKPLANE_SSH_KEY_PATH` | | | Path to Backplane's SSH private key for your machines (empty turns checks and updates off) |
-| `BACKPLANE_SSH_KNOWN_HOSTS` | | | Path to OpenSSH `known_hosts` file (required whenever `BACKPLANE_SSH_KEY_PATH` is set) |
+| `BACKPLANE_SSH_KNOWN_HOSTS` | | | Optional path to an OpenSSH `known_hosts` file, for machines whose host key Backplane hasn't saved yet |
 | `BACKPLANE_SSH_DIAL_TIMEOUT` | | `10s` | Timeout for SSH TCP dial, handshake, and remote command start |
 | `BACKPLANE_FLEET_POLL_INTERVAL` | | `1h` | How often machines are checked in the background (`0` disables; minimum `1m`) |
 | `BACKPLANE_FLEET_UPDATE_AT` | | `04:00` | When nightly updates start, as a 24-hour time |
@@ -138,7 +138,7 @@ The home page lists what needs you, most urgent first. A decision is one of thes
 | --- | --- |
 | A problem, such as a failed update or probe | **I'm on it** takes it off the list until it ends or gets worse |
 | Contact was lost during a change | **Check again**, or **Mark as settled** if a check can't tell how it ended |
-| A machine can't be updated, for example because `tend` is missing | Fix the reason it gives, then **Check again** |
+| A machine can't be checked or updated, for example because it was reinstalled or `tend` is missing | **Connect again** where that puts it right. Otherwise fix the reason it gives, then **Check again** |
 | Dotfiles with unsaved, unpushed or diverged changes | See the files, and copy the command that opens them |
 | Setup changes that `arcus` marks for review | **See the changes** opens a fresh preview, which you can apply |
 | An AUR change | **See the change** shows the diff, with **Approve** below it |
@@ -176,7 +176,7 @@ Turn on **Update every night** for machines that are always on. From 04:00 (`BAC
 * A machine that is off or busy is tried again every ten minutes. If the window closes first, it waits for the next night or for a click.
 * An update you start during the window is the one for that night.
 * If the dotfiles can't be fetched, it keeps trying for the first hour before it updates the packages alone.
-* The machine Backplane runs on goes last, because its update may restart Backplane. In Docker, give that machine the tag `controller` in its settings, so that Backplane knows which one it is.
+* The machine Backplane runs on goes last, because its update may restart Backplane. It gets the tag `controller` when it runs the line from **Add a machine** or **Connect again**.
 * The switch turns itself off when you disallow remote apply or change the machine's SSH target.
 
 A failed update, a night without one, and a machine with the switch on that can't be reached or checked for an hour each open an incident. It shows on the home page, goes to your webhooks, and closes by itself when the problem is gone.
@@ -187,40 +187,38 @@ A change waits for you if it does more than raise the version, has warnings, or 
 
 ### Adding a Machine
 
-1. Once, for the first machine: create an SSH key for Backplane and set `BACKPLANE_SSH_KEY_PATH` and `BACKPLANE_SSH_KNOWN_HOSTS`. In Docker, mount both files as `docker-compose.yml` shows.
-2. Install `arcus` at `/usr/local/bin/arcus`, and `tend` 0.3 or newer at `/usr/bin/tend` (package) or `/usr/local/bin/tend` (release binary).
-3. Allow that key to log in to the machine, and add the machine's host key to the `known_hosts` file. Compare its fingerprint on the machine itself first, because Backplane never trusts a new key on its own.
-4. For updates, add the sudo rules below, for example in `/etc/sudoers.d/tend`.
-5. Choose **Add a machine** on the home page. **Allow remote apply** lets Backplane change the machine. Without it, Backplane only checks.
+Once, for the first machine: create an SSH key for Backplane with `mkdir -p ssh && ssh-keygen -t ed25519 -N '' -f ssh/id_ed25519`, and set `BACKPLANE_SSH_KEY_PATH` to it. In Docker, mount it as `docker-compose.yml` shows. Backplane also has to be served over HTTPS (`BACKPLANE_SECURE_COOKIES=true`).
 
-Backplane connects straight to the address and port you enter. It doesn't read `~/.ssh/config`, so `ProxyJump` and host aliases don't work.
+Then choose **Add a machine** on the home page, and run the line it shows on the machine:
 
-```sudoers
-# arcus 0.23 or newer: setup changes
-<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/arcus exec-system --proto 1 --op stage -- *
-
-# tend on Arch, from a package (/usr/bin/tend): OS packages
-<ssh_user> ALL=(root) NOPASSWD: /usr/bin/tend exec-system -proto 1 -op probe
-<ssh_user> ALL=(root) NOPASSWD: /usr/bin/tend exec-system -proto 1 -op pacman-upgrade
-
-# tend on Arch: AUR packages (optional, equal to root)
-<ssh_user> ALL=(root) NOPASSWD: /usr/bin/tend exec-system -proto 1 -op pacman-deps -- *
-<ssh_user> ALL=(root) NOPASSWD: /usr/bin/tend exec-system -proto 1 -op pacman-install-aur -- *
-<ssh_user> ALL=(root) NOPASSWD: /usr/bin/tend exec-system -proto 1 -op pacman-remove -- *
-
-# tend on Debian and Ubuntu, release binary (/usr/local/bin/tend): OS packages
-<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/tend exec-system -proto 1 -op probe
-<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/tend exec-system -proto 1 -op apt-upgrade
+```sh
+curl -fsS https://backplane.example/join | sudo sh -s -- https://backplane.example <code>
 ```
 
-If `sudo-rs` rejects a wildcard after flags, use `/usr/local/bin/arcus exec-system *`. Never allow a bare `arcus` or `tend`.
+The code works once, for 15 minutes. A fresh Debian may need `apt install curl sudo` first. The machine then shows up on the home page with its first check running. Nightly updates stay off until you turn them on.
+
+This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` and a package of `tend`, on x86_64. The script asks Backplane whether the machine may join, and then changes four things:
+
+| | Debian and Ubuntu | Arch with `arcus` |
+| --- | --- | --- |
+| Account | a system user `backplane` with the home `/var/lib/backplane` | none, it uses the login that ran `sudo` |
+| SSH | one line for Backplane's key in `authorized_keys`, marked `restrict` | the same |
+| `tend` | `/usr/local/bin/tend`, in the version this Backplane was built for | none, it comes from its package |
+| sudo | `/etc/sudoers.d/zz-backplane`: the normal package upgrade | the same file: also AUR packages and setup changes by `arcus` |
+
+At the end it prints how to undo this. To read it first, open `/join` in a browser.
+
+**Connect again** in the settings of a machine shows such a line for a machine Backplane already knows. Use it after you reinstalled the machine, to update `tend` on Debian and Ubuntu, or to repair any of the four things. The machine keeps its name, history and settings.
+
+Backplane signs in at the address the machine had when it was added, which you can change in its settings. It doesn't read `~/.ssh/config`, so `ProxyJump` and host aliases don't work. It only accepts the host key it has saved for that machine. `BACKPLANE_SSH_KNOWN_HOSTS` is for machines you added before Backplane saved host keys. Keep that file as long as you may go back to an older version, which needs it and can't reach machines that were added later.
 
 ### Security
 
-* **Trust**: remote apply together with these sudo rules gives Backplane as much power over a machine as root SSH access.
+* **Trust**: on Arch with `arcus`, the sudo rules let Backplane do anything root can. On Debian and Ubuntu, they only let it start the normal package upgrade.
+* **Adding machines**: making a code needs the same permission as any other change. The code is the only secret in the line. A new line for one machine can't change another one.
 * **Changes**: every change needs HTTPS (`BACKPLANE_SECURE_COOKIES=true`), remote apply for that machine, and an unlocked session, plus a 2FA code if you turned that on. Nightly updates have no session: they rest on the machine's switch and can do nothing but update. All changes are in the audit log.
 * **Setup changes**: applying a preview runs exactly the plan you saw, once. If the machine or its dotfiles changed since, you need a new preview.
-* **Reverse proxy**: terminate TLS in front of Backplane, and set `BACKPLANE_TRUSTED_PROXIES` to the proxy's address so that login rate limits count each client on its own.
+* **Reverse proxy**: terminate TLS in front of Backplane, and set `BACKPLANE_TRUSTED_PROXIES` to the proxy's address so that login rate limits count each client on its own. The proxy has to pass on the `Host` header, because the line that adds a machine uses it.
 
 ## Restoring a Backup
 

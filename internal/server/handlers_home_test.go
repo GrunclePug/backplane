@@ -30,7 +30,12 @@ func newHomeEnv(t *testing.T, https bool, dialer bpssh.Dialer) *homeEnv {
 	if dialer == nil {
 		dialer = &stubTendDialer{}
 	}
-	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: https}, dialer)
+	return newHomeEnvWith(t, config.Config{SecureCookies: https}, dialer)
+}
+
+func newHomeEnvWith(t *testing.T, cfg config.Config, dialer bpssh.Dialer) *homeEnv {
+	t.Helper()
+	srv, st, _ := newConfiguredTestServer(t, cfg, dialer)
 	u, err := st.CreateInitialUser(t.Context(), "admin", "secretpassword123")
 	if err != nil {
 		t.Fatal(err)
@@ -356,6 +361,31 @@ func TestHomeAndMachinePages(t *testing.T) {
 	for _, path := range []string{"/", "/home/fragment", machine, machine + "/fragment"} {
 		if rec := e.do(http.MethodGet, path, nil); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "updates ready") {
 			t.Errorf("GET %s signed out = %d", path, rec.Code)
+		}
+	}
+}
+
+func TestMachinePageWithoutArcus(t *testing.T) {
+	t.Parallel()
+	e := newHomeEnv(t, true, nil)
+	with := e.add(box(1, "pc", snap(func(s *store.ManagedHostSnapshot) { s.ArcusVersion = "0.23.0" })))
+	without := e.add(box(2, "server", tendWith(`"packages":true`, ""), snap(func(s *store.ManagedHostSnapshot) {
+		s.DotTracked, s.DotRepoRoot, s.DotCommit, s.StatusJSON = false, "", "", ""
+	})))
+	page := func(h store.ManagedHost, tab string) string {
+		body := e.do(http.MethodGet, fmt.Sprintf("/machines/%d/fragment?tab=%s", h.ID, tab), nil).Body.String()
+		return strings.ToLower(body)
+	}
+	if body := page(with, "modules"); !strings.Contains(body, `data-active-tab="modules"`) || !strings.Contains(body, "setup changes (arcus)") {
+		t.Error("the page of a machine with arcus lacks its sections")
+	}
+	body := page(without, "modules")
+	if !strings.Contains(body, `data-active-tab="overview"`) || !strings.Contains(body, "everything is up to date.") {
+		t.Error("the page of a machine without arcus doesn't open on its overview")
+	}
+	for _, word := range []string{"arcus", "setup changes", "dotfiles", "doctor", "modules"} {
+		if strings.Contains(body, word) {
+			t.Errorf("the page of a machine without arcus mentions %q", word)
 		}
 	}
 }

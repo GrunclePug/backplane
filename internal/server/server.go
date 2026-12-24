@@ -47,6 +47,7 @@ type Server struct {
 	loginLimiter    *loginRateLimiter
 	passwordLimiter *loginRateLimiter
 	totpLimiter     *loginRateLimiter
+	joinCodes       joinCodes
 	mux             *http.ServeMux
 	handler         http.Handler
 }
@@ -98,6 +99,11 @@ func (s *Server) routes() {
 	// Public healthcheck & static assets.
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets.FS)))
+
+	// For machines that run the line from "Add a machine". Their code stands in for a session.
+	s.mux.HandleFunc("GET /join", s.handleJoinScript)
+	s.mux.HandleFunc("POST /join/check", s.handleJoin)
+	s.mux.HandleFunc("POST /join", s.handleJoin)
 
 	// Auth endpoints.
 	s.mux.HandleFunc("GET /setup", s.handleSetupForm)
@@ -162,7 +168,8 @@ func (s *Server) routes() {
 	auth("POST /fleet/hosts/{id}/preview", s.handleFleetPreviewHost)
 	auth("POST /fleet/hosts/{id}/tend/restart", s.handleFleetTendRestartService)
 	auth("POST /fleet/jobs/{id}/cancel", s.handleFleetCancelJob)
-	auth("POST /fleet/hosts", s.handleFleetCreateHost)
+	auth("POST /fleet/join", s.handleJoinCode)
+	auth("POST /fleet/hosts/{id}/join", s.handleJoinCode)
 	auth("POST /fleet/hosts/{id}/update", s.handleFleetUpdateHost)
 	auth("POST /fleet/hosts/{id}/delete", s.handleFleetDeleteHost)
 	auth("POST /fleet/hosts/{id}/reconcile", s.handleFleetReconcileHost)

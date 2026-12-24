@@ -20,37 +20,44 @@ type LiveStageProgress struct {
 	UpdatedAt time.Time
 }
 
-// StepperSlot describes one step in the inline 6-step host update progress bar.
+// StepperSlot describes one step in the inline progress bar of a host update.
 type StepperSlot struct {
 	Key   string
 	Label string
 	State string // "done" | "active" | "pending"
 }
 
-var tendStageMarkerRe = regexp.MustCompile(`^==> \[([a-z0-9_:-]+)\]$`)
+var tendStageMarkerRe = regexp.MustCompile(`^==> \[([a-z0-9_:-]+)\]( \([a-z]+\))?$`)
 
-// ParseTendStageMarker parses a strict `==> [stage]` marker line from tend stderr.
+// ParseTendStageMarker parses a strict `==> [stage]` or `==> [stage] (tool)` marker line from tend stderr.
 // Makepkg's own `==> ` lines do not match bracketed stage identifiers.
 func ParseTendStageMarker(line string) (string, bool) {
 	m := tendStageMarkerRe.FindStringSubmatch(strings.TrimSpace(line))
-	if len(m) != 2 {
+	if m == nil {
 		return "", false
 	}
 	return m[1], true
 }
 
-// StepperSlots projects LiveStageProgress onto the compact 6-step inline stepper.
-func (p *LiveStageProgress) StepperSlots() []StepperSlot {
-	canonical := []struct {
-		key   string
-		label string
+// StepperSlots lists the steps an update of this host has, and how far it is.
+func (v HostVerdict) StepperSlots() []StepperSlot {
+	p := v.LiveStage
+	type step struct{ key, label string }
+	var canonical []step
+	for _, s := range []struct {
+		step
+		has bool
 	}{
-		{"dot-pull", "Dot"},
-		{"packages", "OS"},
-		{"arcus", "Arcus"},
-		{"aur", "AUR"},
-		{"steps", "Steps"},
-		{"post-checks", "Check"},
+		{step{"dot-pull", "Dot"}, v.Features.Dotfiles},
+		{step{"packages", "OS"}, v.Features.Packages},
+		{step{"arcus", "Arcus"}, v.Features.Arcus},
+		{step{"aur", "AUR"}, v.Features.AUR != ""},
+		{step{"steps", "Steps"}, true},
+		{step{"post-checks", "Check"}, true},
+	} {
+		if s.has {
+			canonical = append(canonical, s.step)
+		}
 	}
 	norm := func(stage string) string {
 		switch {
@@ -346,6 +353,11 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 	case snap.TendUnknown:
 		v.State, v.Label, v.Tone = "error", "Unknown", "red"
 		v.ChangesSummary = "tend didn't answer the last check"
+	case !v.HasTend && snap.ArcusVersion == "":
+		v.State, v.Label, v.Tone = "error", "No tend", "red"
+		v.NeedsHumanAction = true
+		v.NeedsReason = "tend isn't installed"
+		v.ChangesSummary = v.NeedsReason
 	case v.TendSchemaUnsupported:
 		v.State, v.Label, v.Tone = "error", "Upgrade tend", "red"
 		v.NeedsHumanAction = true

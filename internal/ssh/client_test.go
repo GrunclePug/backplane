@@ -3,11 +3,14 @@ package ssh
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/binary"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -36,7 +39,7 @@ type loopbackSSHServer struct {
 	wg       sync.WaitGroup
 }
 
-func startLoopbackSSH(t *testing.T, hostKey xssh.Signer, clientPub xssh.PublicKey, beh testSSHBehavior) *loopbackSSHServer {
+func startLoopbackSSH(t *testing.T, hostKey xssh.Signer, clientPub xssh.PublicKey, beh testSSHBehavior, moreHostKeys ...xssh.Signer) *loopbackSSHServer {
 	t.Helper()
 	cfg := &xssh.ServerConfig{
 		PublicKeyCallback: func(_ xssh.ConnMetadata, key xssh.PublicKey) (*xssh.Permissions, error) {
@@ -46,7 +49,9 @@ func startLoopbackSSH(t *testing.T, hostKey xssh.Signer, clientPub xssh.PublicKe
 			return nil, fmt.Errorf("unauthorized key")
 		},
 	}
-	cfg.AddHostKey(hostKey)
+	for _, k := range append(moreHostKeys, hostKey) {
+		cfg.AddHostKey(k)
+	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -319,5 +324,93 @@ func TestLoopbackSSH_CommandExitUnblocksInFlightKeepalive(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("expected immediate return after Wait(), took %v", elapsed)
+	}
+}
+
+func TestHostKeyOnRecord(t *testing.T) {
+	newKey := func(kind string) xssh.Signer {
+		t.Helper()
+		var priv any
+		var err error
+		switch kind {
+		case "rsa":
+			priv, err = rsa.GenerateKey(rand.Reader, 2048)
+		case "ecdsa":
+			priv, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		default:
+			_, priv, err = ed25519.GenerateKey(rand.Reader)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := xssh.NewSignerFromKey(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signer
+	}
+	text := func(s xssh.Signer) string { return hostKeyText(s.PublicKey()) }
+
+	dir := t.TempDir()
+	keyPath, clientPub := makeTestClientKey(t, dir)
+	rsaKey, ecdsaKey, edKey := newKey("rsa"), newKey("ecdsa"), newKey("ed25519")
+	all := startLoopbackSSH(t, edKey, clientPub, testSSHBehavior{}, rsaKey, ecdsaKey)
+	rsaOnly := startLoopbackSSH(t, rsaKey, clientPub, testSSHBehavior{})
+
+	cert := &xssh.Certificate{Key: edKey.PublicKey(), CertType: xssh.HostCert, ValidPrincipals: []string{"127.0.0.1"}, ValidBefore: xssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, rsaKey); err != nil {
+		t.Fatal(err)
+	}
+	none := writeKnownHosts(t, t.TempDir(), "192.0.2.9:22", edKey.PublicKey())
+	knowsRSA := writeKnownHosts(t, t.TempDir(), all.addr, rsaKey.PublicKey())
+	knowsOther := writeKnownHosts(t, t.TempDir(), all.addr, newKey("ed25519").PublicKey())
+
+	for _, tt := range []struct {
+		name       string
+		srv        *loopbackSSHServer
+		saved      string
+		knownHosts string
+		want       string // the key it was recognised by
+		wantErr    error
+	}{
+		{name: "saved ed25519 key", srv: all, saved: text(edKey), want: text(edKey)},
+		{name: "saved RSA key", srv: all, saved: text(rsaKey), want: text(rsaKey)},
+		{name: "saved ECDSA key", srv: all, saved: text(ecdsaKey), want: text(ecdsaKey)},
+		{name: "saved key wins over known_hosts", srv: all, saved: text(edKey), knownHosts: knowsOther, want: text(edKey)},
+		{name: "known_hosts doesn't help a wrong saved key", srv: all, saved: text(newKey("ed25519")), knownHosts: knowsRSA, wantErr: ErrHostKeyChanged},
+		{name: "a missing known_hosts file doesn't matter with a saved key", srv: all, saved: text(edKey), knownHosts: "/nonexistent", want: text(edKey)},
+		{name: "another key of the same type", srv: all, saved: text(newKey("rsa")), wantErr: ErrHostKeyChanged},
+		{name: "no key of the saved type any more", srv: rsaOnly, saved: text(edKey), wantErr: ErrHostKeyChanged},
+		{name: "known_hosts names the key", srv: all, knownHosts: knowsRSA, want: text(rsaKey)},
+		{name: "known_hosts has another key", srv: all, knownHosts: knowsOther, wantErr: ErrHostKeyChanged},
+		{name: "known_hosts has other hosts", srv: all, knownHosts: none, wantErr: ErrHostKeyUnknown},
+		{name: "nothing on record", srv: all, wantErr: ErrHostKeyUnknown},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client, err := NewClient(keyPath, tt.knownHosts, 5*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := client.Run(t.Context(), Target{Address: "127.0.0.1", Port: tt.srv.port, User: "ops", HostKey: tt.saved}, "true", ExecOptions{})
+			if res.HostKey != tt.want || !errors.Is(err, tt.wantErr) || tt.wantErr != nil && (!errors.Is(err, ErrNotConnected) || err.Error() != tt.wantErr.Error()) {
+				t.Errorf("recognised by %q, error %v", res.HostKey, err)
+			}
+		})
+	}
+
+	for raw, want := range map[string]string{
+		text(edKey) + " root@server\n": text(edKey),
+		"":                             "",
+		"ssh-ed25519":                  "",
+		"ssh-ed25519 !":                "",
+		"ssh-ed25519 " + strings.Fields(text(rsaKey))[1]:           "",
+		strings.TrimSpace(string(xssh.MarshalAuthorizedKey(cert))): "",
+	} {
+		if got, err := NormalizeHostKey(raw); got != want || (err == nil) != (want != "") {
+			t.Errorf("NormalizeHostKey(%q) = %q, %v", raw, got, err)
+		}
+	}
+	if got := hostKeyText(cert); got != "" {
+		t.Errorf("a certificate is saved as %q", got)
 	}
 }

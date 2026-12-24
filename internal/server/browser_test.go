@@ -725,6 +725,42 @@ func TestBrowser(t *testing.T) {
 		env.waitJS(t, `document.querySelector('[data-system="nas-01"]').open`, "line still open")
 	})
 
+	t.Run("the line that adds a machine can be copied and survives a refresh", func(t *testing.T) {
+		for _, c := range []struct{ page, button, live string }{
+			{"/", `#add-machine button`, "home-live"},
+			{fmt.Sprintf("/machines/%d?tab=settings", studio.ID), `form[action$="/join"] button`, "fleet-host-inspector"},
+		} {
+			env.open(t, c.page)
+			env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
+			env.exec(t, fmt.Sprintf(`(() => {
+				window.__bp = { swaps: 0, copied: "" };
+				document.addEventListener("htmx:after:swap", (e) => { if (e.target?.id === %q) window.__bp.swaps++; });
+				Object.defineProperty(navigator, "clipboard", { value: { writeText: (text) => { window.__bp.copied = text; return Promise.resolve(); } } });
+				document.querySelector(%q).click();
+			})()`, c.live, c.button))
+			env.waitJS(t, `document.querySelector("[data-join-line]")?.offsetParent`, "the line on "+c.page)
+			line := eval[string](t, env, `document.querySelector("[data-join-line]").textContent`)
+			if want := "curl -fsS https://" + env.ts.Listener.Addr().String() + "/join | sudo sh -s -- https://" + env.ts.Listener.Addr().String() + " "; !strings.HasPrefix(line, want) || len(line) != len(want)+26 {
+				t.Errorf("line on %s: %s", c.page, line)
+			}
+			env.exec(t, `[...document.querySelectorAll("[data-copy-text]")].find((b) => b.textContent === "Copy").click()`)
+			if got := eval[string](t, env, `window.__bp.copied`); got != line {
+				t.Errorf("copied %q", got)
+			}
+			env.waitJS(t, `[...document.querySelectorAll("body *")].some((el) => el.childElementCount === 0 && el.textContent === "Copied")`, "message about the copy")
+
+			env.broker.Publish("fleet", "")
+			if c.page != "/" { // open settings wait for a click
+				env.waitJS(t, `!document.querySelector("[data-fleet-stale-banner]").hidden`, "offer to reload")
+				env.exec(t, `document.querySelector("[data-fleet-reload-inspector]").click()`)
+			}
+			env.waitJS(t, `window.__bp.swaps >= 1`, "refresh of "+c.page)
+			if got := eval[string](t, env, `document.querySelector("[data-join-line]")?.textContent || ""`); got != line {
+				t.Errorf("a refresh of %s changed the line to %q", c.page, got)
+			}
+		}
+	})
+
 	t.Run("pages load without console or CSP errors", func(t *testing.T) {
 		for _, p := range []string{"/racks", "/racks/1?face=rear", "/racks/1?face=split", "/dashboards", "/dashboards/1", "/probes", "/ipam", "/clients", "/integrations", "/templates", "/backups", "/audit", "/account", "/settings", fmt.Sprintf("/machines/%d", studio.ID), "/"} {
 			env.open(t, p)
@@ -758,6 +794,13 @@ func TestBrowser(t *testing.T) {
 	t.Run("2FA for machines asks for a code first", func(t *testing.T) {
 		code := env.require2FA(t, "browserpass123")
 		env.open(t, "/")
+		env.exec(t, `document.querySelector("#add-machine button").click()`)
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden`, "dialog before a line is made")
+		env.exec(t, `document.getElementById("bp-confirm-cancel-btn").click()`)
+		env.waitJS(t, `document.getElementById("bp-confirm-modal").hidden`, "dialog closed")
+		if eval[bool](t, env, `Boolean(document.querySelector("[data-join-line]"))`) {
+			t.Error("a line without a 2FA code")
+		}
 		click := `document.querySelector('[data-machine="attic"] [role="switch"]').click()`
 		saved := func() bool {
 			h, err := env.st.GetManagedHost(ctx, attic.ID)

@@ -118,9 +118,9 @@ func Load(envFile string) (Config, error) {
 	return cfg, nil
 }
 
-// FleetConfigured reports whether SSH credentials are configured for remote arcus operations.
+// FleetConfigured reports whether Backplane has an SSH key to reach machines with.
 func (c Config) FleetConfigured() bool {
-	return strings.TrimSpace(c.SSHKeyPath) != "" && strings.TrimSpace(c.SSHKnownHosts) != ""
+	return strings.TrimSpace(c.SSHKeyPath) != ""
 }
 
 // FleetMutationTransportAllowed reports whether session cookies are protected by HTTPS
@@ -201,9 +201,6 @@ func (c Config) Validate() error {
 	}
 	if c.AdminPassword != "" && len(c.AdminPassword) < 8 {
 		return errors.New("BACKPLANE_ADMIN_PASSWORD must be at least 8 characters")
-	}
-	if strings.TrimSpace(c.SSHKeyPath) != "" && strings.TrimSpace(c.SSHKnownHosts) == "" {
-		return errors.New("BACKPLANE_SSH_KNOWN_HOSTS is required when BACKPLANE_SSH_KEY_PATH is set")
 	}
 	if c.SSHDialTimeout < time.Second {
 		return errors.New("BACKPLANE_SSH_DIAL_TIMEOUT must be at least 1s")

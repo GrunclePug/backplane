@@ -73,61 +73,71 @@ func isControllerHost(h store.ManagedHost) bool {
 // runInlineTendCheck stores the state of tend and reports whether it is now known: tend answered
 // and no run of it is in progress, or it isn't installed.
 func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.ManagedHost, probeSudo bool) bool {
-	// Ask about one particular run only while its outcome is open. Otherwise tend reports its
-	// latest run, which may have been started by hand.
-	var unknownJob store.FleetJob
-	runID := ""
-	if host.NeedsReconcile {
-		if j, err := c.store.FindLatestUnknownTendRun(ctx, host.ID); err == nil {
-			unknownJob, runID = j, j.RunID
-		}
+	tend, err := c.askTend(ctx, host, probeSudo)
+	if err == nil {
+		return c.storeTend(host, tend)
 	}
-
-	cachedBin := ""
-	if existingSnap, sErr := c.store.GetManagedHostSnapshot(ctx, host.ID); sErr == nil {
-		cachedBin = existingSnap.TendBin
-	}
-	probeOrder := TendProbeOrderFor(cachedBin)
-	var chosenBin string
-	var res bpssh.ExecResult
-	var runErr error
-	allNotInstalled := true
-
-	for _, candidate := range probeOrder {
-		cmd, err := BuildTendCheckCmd(candidate, probeSudo && host.AllowRemoteApply, runID)
-		if err != nil {
-			return false
-		}
-		res, runErr = c.dialer.Run(ctx, sshTarget(host), cmd, c.readOpts())
-		if runErr == nil && !res.StdoutTruncated {
-			chosenBin = candidate
-			allNotInstalled = false
-			break
-		}
-		if ctx.Err() != nil {
-			return false
-		}
-		if !isTendNotInstalledErrFor(candidate, res, runErr) {
-			allNotInstalled = false
-			break
-		}
-	}
-
-	if chosenBin == "" {
-		if ctx.Err() == nil && allNotInstalled {
-			return c.store.UpdateManagedHostTendSnapshot(context.Background(), host.ID, host.ConfigVersion, store.TendSnapshotUpdate{}) == nil
-		}
+	if ctx.Err() == nil {
 		// Fail closed: mark tend_lock_held as unknown on hosts known to have tend
 		// so ClearHostReconcile cannot clear reconcile using a stale unlocked flag.
 		_ = c.store.MarkManagedHostTendLockUnknown(context.Background(), host.ID, host.ConfigVersion)
-		return false
 	}
+	return false
+}
 
-	chk, parseErr := ParseTendCheck(res.Stdout)
-	if parseErr != nil {
-		_ = c.store.MarkManagedHostTendLockUnknown(context.Background(), host.ID, host.ConfigVersion)
-		return false
+// tendAnswer is what `tend check` said about a host.
+type tendAnswer struct {
+	bin        string // empty when tend isn't installed
+	res        bpssh.ExecResult
+	chk        TendCheckReport
+	unknownJob store.FleetJob // the run it was asked about, when the outcome of one is open
+}
+
+// askTend runs `tend check` on a host. It returns an error unless tend answered or is known to
+// be missing.
+func (c *Coordinator) askTend(ctx context.Context, host store.ManagedHost, probeSudo bool) (tendAnswer, error) {
+	var a tendAnswer
+	// Ask about one particular run only while its outcome is open. Otherwise tend reports its
+	// latest run, which may have been started by hand.
+	if host.NeedsReconcile {
+		if j, err := c.store.FindLatestUnknownTendRun(ctx, host.ID); err == nil {
+			a.unknownJob = j
+		}
 	}
+	cachedBin := ""
+	if snap, err := c.store.GetManagedHostSnapshot(ctx, host.ID); err == nil {
+		cachedBin = snap.TendBin
+	}
+	for _, bin := range TendProbeOrderFor(cachedBin) {
+		cmd, err := BuildTendCheckCmd(bin, probeSudo, a.unknownJob.RunID)
+		if err != nil {
+			return a, err
+		}
+		a.res, err = c.dialer.Run(ctx, sshTarget(host), cmd, c.readOpts())
+		if isNotInstalledErr(a.res, err) {
+			continue
+		}
+		if err == nil && a.res.StdoutTruncated {
+			err = errors.New("tend check stdout exceeded 4 MiB limit")
+		}
+		if err == nil {
+			a.chk, err = ParseTendCheck(a.res.Stdout)
+		}
+		if err != nil {
+			return a, err
+		}
+		a.bin = bin
+		return a, nil
+	}
+	return a, ctx.Err()
+}
+
+// storeTend stores the answer of tend and reports whether its state is now known.
+func (c *Coordinator) storeTend(host store.ManagedHost, a tendAnswer) bool {
+	if a.bin == "" {
+		return c.store.UpdateManagedHostTendSnapshot(context.Background(), host.ID, host.ConfigVersion, store.TendSnapshotUpdate{}) == nil
+	}
+	chk, runID := a.chk, a.unknownJob.RunID
 
 	aurTotal := 0
 	aurFlagged := 0
@@ -143,7 +153,7 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 
 	upd := store.TendSnapshotUpdate{
 		Version:         chk.TendVersion,
-		TendBin:         chosenBin,
+		TendBin:         a.bin,
 		OSBackend:       chk.OSBackend,
 		Proxmox:         chk.Proxmox,
 		PackagesCount:   chk.PackagesCount,
@@ -153,7 +163,7 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 		RebootRequired:  chk.Advisories.RebootRequired,
 		ServicesPending: len(chk.Advisories.ServicesPending),
 		LockHeld:        chk.LockHeld,
-		TendJSON:        res.Stdout,
+		TendJSON:        a.res.Stdout,
 	}
 	if chk.SudoReady != nil {
 		upd.SudoProbed = true
@@ -178,7 +188,7 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 				recStatus = "succeeded"
 				recErr = ""
 			}
-			_ = c.store.ReconcileTendRunJob(context.Background(), unknownJob.ID, host.ID, recStatus, recErr, string(rawState))
+			_ = c.store.ReconcileTendRunJob(context.Background(), a.unknownJob.ID, host.ID, recStatus, recErr, string(rawState))
 		}
 	}
 	return stored && !chk.LockHeld

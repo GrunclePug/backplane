@@ -16,10 +16,11 @@ services:
       BACKPLANE_DB_PATH: "${BACKPLANE_DB_PATH:-/data/backplane.db}"
     volumes:
       - ./data:/data
-      # Optional read-only SSH credentials for checking and updating machines.
-      # Ensure ./ssh/id_ed25519 is owned by PUID:PGID with mode 0600, and set
-      # BACKPLANE_SSH_KEY_PATH=/ssh/id_ed25519 and BACKPLANE_SSH_KNOWN_HOSTS=/ssh/known_hosts.
+      # Optional read-only SSH key for checking and updating machines. Ensure ./ssh/id_ed25519 is
+      # owned by PUID:PGID with mode 0600, and set BACKPLANE_SSH_KEY_PATH=/ssh/id_ed25519.
       # - ./ssh/id_ed25519:/ssh/id_ed25519:ro
+      # A known_hosts file is only needed for machines whose host key Backplane hasn't saved yet
+      # (BACKPLANE_SSH_KNOWN_HOSTS=/ssh/known_hosts).
       # - ./ssh/known_hosts:/ssh/known_hosts:ro
     healthcheck:
       test: ["CMD", "/backplane", "-healthcheck"]

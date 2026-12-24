@@ -896,14 +896,8 @@ func unionTendFlags(existing, incoming []TendFlag) []TendFlag {
 	return out
 }
 
-func isTendNotInstalledErrFor(binPath string, res bpssh.ExecResult, err error) bool {
-	if err == nil {
-		return false
-	}
-	if res.ExitCode == 127 {
-		return true
-	}
-	low := strings.ToLower(res.Stderr)
-	return strings.Contains(low, strings.ToLower(binPath)) &&
-		(strings.Contains(low, "no such file or directory") || strings.Contains(low, "not found"))
+// isNotInstalledErr reports whether a command failed because its program doesn't exist on the host.
+// Every shell exits with 127 then.
+func isNotInstalledErr(res bpssh.ExecResult, err error) bool {
+	return err != nil && res.ExitCode == 127
 }
