@@ -241,8 +241,6 @@ func (d FleetHostViewData) state() (lamp, text string) {
 		return lamp, text + "."
 	case !s.Reachable:
 		return "bad", "Backplane can't check it."
-	case v.State == "updating" && !s.Busy && !s.TendLockHeld:
-		return "busy", "Updating."
 	case s.TendUnknown && !s.Busy:
 		return "bad", "tend didn't answer the last check."
 	case s.Busy || s.TendLockHeld:
@@ -419,7 +417,7 @@ func jobDoing(j store.FleetJob, v fleet.HostVerdict) string {
 		return "Updating"
 	case "tend_approve_aur":
 		return "Approving " + aurJobPackage(j)
-	case "tend_restart_service", "tend_restart_t3":
+	case "tend_restart_service":
 		return "Restarting " + cmp.Or(j.TargetRef, "a service")
 	case "merge_plan":
 		return "Getting the latest dotfiles"
@@ -465,7 +463,7 @@ func jobTitle(j store.FleetJob) string {
 		}
 	case "tend_approve_aur":
 		done, noun = "Approved "+aurJobPackage(j), "Approval of "+aurJobPackage(j)
-	case "tend_restart_service", "tend_restart_t3":
+	case "tend_restart_service":
 		svc := cmp.Or(j.TargetRef, "a service")
 		done, noun = "Restarted "+svc, "Restart of "+svc
 	}

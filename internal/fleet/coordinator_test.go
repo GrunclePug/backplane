@@ -165,7 +165,7 @@ func testFleetFullWorkflow(t *testing.T, arcusBin string) {
 	}
 
 	// 1. Check with probeSudo=true sets sudo_ready=true and dot_repo_root.
-	jCheck, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	jCheck, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatalf("EnqueueRefresh: %v", err)
 	}
@@ -183,7 +183,7 @@ func testFleetFullWorkflow(t *testing.T, arcusBin string) {
 	}
 
 	// 3. Merge & Plan merges pinned shaAfter and produces an unconsumed preview matching the bumped mutation_seq!
-	jMerge, err := coord.EnqueueMergePlan(ctx, host.ID, "admin", sess.TokenHash, "", shaAfter)
+	jMerge, err := coord.EnqueueMergePlan(ctx, host.ID, "admin", sess.TokenHash, shaAfter)
 	if err != nil {
 		t.Fatalf("EnqueueMergePlan: %v", err)
 	}
@@ -194,7 +194,7 @@ func testFleetFullWorkflow(t *testing.T, arcusBin string) {
 
 	// 4. Apply by reviewed preview job ID succeeds, executes exact -non-interactive -plan-hash command,
 	//    and follow-up status check preserves cached sudo_ready!
-	jApply, err := coord.EnqueueApplyPreview(ctx, rMerge.ID, "admin", sess.TokenHash, "")
+	jApply, err := coord.EnqueueApplyPreview(ctx, rMerge.ID, "admin", sess.TokenHash)
 	if err != nil {
 		t.Fatalf("EnqueueApplyPreview: %v", err)
 	}
@@ -261,7 +261,7 @@ func TestFleetDetachMarksOutcomeUnknownAndRequiresFreshReconcile(t *testing.T) {
 		Status: "succeeded", ResultPlanHash: planHash, PlanJSON: string(previewJSON),
 	})
 
-	jApply, err := coord.EnqueueApplyPreview(ctx, prev.ID, "admin", sess.TokenHash, "")
+	jApply, err := coord.EnqueueApplyPreview(ctx, prev.ID, "admin", sess.TokenHash)
 	if err != nil {
 		t.Fatalf("EnqueueApplyPreview: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestFleetDetachMarksOutcomeUnknownAndRequiresFreshReconcile(t *testing.T) {
 
 	// Run fresh check after outcome_unknown, then clear reconcile succeeds.
 	time.Sleep(15 * time.Millisecond)
-	jCheck, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	jCheck, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatalf("EnqueueRefresh: %v", err)
 	}
@@ -633,7 +633,7 @@ func TestFleetUnifiedRefreshUpdatesDotFreshnessAndEnablesMergePlan(t *testing.T)
 	}
 
 	// 1. Single EnqueueRefresh runs arcus status AND inline git fetch, populating snapshot behind count and recording a fetch job!
-	jRef, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	jRef, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatalf("EnqueueRefresh: %v", err)
 	}
@@ -649,7 +649,7 @@ func TestFleetUnifiedRefreshUpdatesDotFreshnessAndEnablesMergePlan(t *testing.T)
 	}
 
 	// 2. Merge & Plan works immediately after unified Refresh (no separate Fetch needed).
-	jMerge, err := coord.EnqueueMergePlan(ctx, host.ID, "admin", sess.TokenHash, "", shaAfter)
+	jMerge, err := coord.EnqueueMergePlan(ctx, host.ID, "admin", sess.TokenHash, shaAfter)
 	if err != nil {
 		t.Fatalf("EnqueueMergePlan after unified Refresh: %v", err)
 	}
@@ -659,7 +659,7 @@ func TestFleetUnifiedRefreshUpdatesDotFreshnessAndEnablesMergePlan(t *testing.T)
 
 	// 3. When inline git fetch fails (offline remote), Refresh still succeeds on arcus status and surfaces DotFetchError!
 	failFetch.Store(true)
-	jRef2, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	jRef2, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatalf("EnqueueRefresh (fetch fail): %v", err)
 	}

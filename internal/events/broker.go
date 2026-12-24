@@ -130,10 +130,3 @@ func (b *Broker) Close() {
 		close(ch)
 	}
 }
-
-// SubscriberCount reports the current number of active SSE subscribers.
-func (b *Broker) SubscriberCount() int {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	return len(b.subs)
-}

@@ -421,17 +421,6 @@ func (ls *LiveStore) ListOutletsForDevice(integrationID int64, externalID string
 	return slices.Clone(snap.OutletsByDev[externalID])
 }
 
-// ListRadiosForDevice returns live AP radios for a device.
-func (ls *LiveStore) ListRadiosForDevice(integrationID int64, externalID string) []store.LiveRadio {
-	ls.mu.RLock()
-	defer ls.mu.RUnlock()
-	snap, ok := ls.snaps[integrationID]
-	if !ok {
-		return nil
-	}
-	return slices.Clone(snap.RadiosByDev[externalID])
-}
-
 // ListContainers returns the containers of every host.
 func (ls *LiveStore) ListContainers() []store.LiveContainer {
 	ls.mu.RLock()
@@ -551,26 +540,6 @@ func (ls *LiveStore) ListGuests(integrationID int64, nodeName string) []store.Li
 			return 1
 		}
 		return strings.Compare(a.Name, b.Name)
-	})
-	return out
-}
-
-// ListPools returns live TrueNAS pools, optionally filtered by integrationID.
-func (ls *LiveStore) ListPools(integrationID int64) []store.LivePool {
-	ls.mu.RLock()
-	defer ls.mu.RUnlock()
-	var out []store.LivePool
-	if integrationID > 0 {
-		if snap, ok := ls.snaps[integrationID]; ok {
-			out = append(out, snap.Pools...)
-		}
-	} else {
-		for _, snap := range ls.snaps {
-			out = append(out, snap.Pools...)
-		}
-	}
-	slices.SortFunc(out, func(a, b store.LivePool) int {
-		return strings.Compare(a.PoolName, b.PoolName)
 	})
 	return out
 }

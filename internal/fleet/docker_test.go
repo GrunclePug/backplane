@@ -71,7 +71,7 @@ func TestDockerIsAskedWhereItRuns(t *testing.T) {
 		}
 
 		l.change(refuses, func(m *machine) { m.docker = &bpssh.ExecResult{Stdout: oneContainer} })
-		if _, err := l.c.EnqueueRefresh(t.Context(), refuses.id, "admin", "", false); err != nil {
+		if _, err := l.c.EnqueueRefresh(t.Context(), refuses.id, "admin", false); err != nil {
 			t.Fatal(err)
 		}
 		l.at(-time.Minute)
@@ -166,7 +166,7 @@ func TestDockerOfAnUnreachableMachine(t *testing.T) {
 		n := l.asked(m)
 		for _, m := range []*machine{m, hangs} {
 			l.change(m, func(m *machine) { m.off = true })
-			if _, err := l.c.EnqueueRefresh(t.Context(), m.id, "admin", "", false); err != nil {
+			if _, err := l.c.EnqueueRefresh(t.Context(), m.id, "admin", false); err != nil {
 				t.Fatal(err)
 			}
 		}

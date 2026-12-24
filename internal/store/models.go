@@ -31,9 +31,6 @@ func (u User) Effective2FAOnLogin() bool { return u.TOTPConfigured && u.TOTPEnab
 // Effective2FAOnUnlock reports whether 2FA is active and required to unlock an idle session.
 func (u User) Effective2FAOnUnlock() bool { return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnUnlock }
 
-// Effective2FAOnFleet reports whether 2FA is active and required for remote fleet mutations.
-func (u User) Effective2FAOnFleet() bool { return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnFleet }
-
 // Effective2FAOnSensitive reports whether 2FA is active and required for sensitive account/backup actions.
 func (u User) Effective2FAOnSensitive() bool {
 	return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnSensitive
@@ -892,8 +889,8 @@ type ManagedHostSnapshot struct {
 	TendAURFlagged      int
 	TendRebootRequired  bool
 	TendServicesPending int
-	TendLockHeld        bool // also true when unknown
-	TendUnknown         bool // the last check couldn't ask tend
+	TendLockHeld        bool
+	TendUnknown         bool // the last check couldn't ask tend, so it may be busy
 	TendJSON            string
 	CompleteAt          *time.Time // last check that got everything it asked for
 	UnreachableSince    *time.Time // first failed check in a row; nil after a good one
@@ -907,7 +904,7 @@ type FleetJob struct {
 	HostID            int64
 	HostName          string
 	BatchID           string
-	Kind              string // status, fetch, merge_plan, preview, apply, on, off, rollback, tend_run, tend_approve_aur, tend_restart_service, tend_restart_t3
+	Kind              string // status, fetch, merge_plan, preview, apply, on, off, rollback, tend_run, tend_approve_aur, tend_restart_service
 	Actor             string
 	SessionTokenHash  string
 	Status            string // queued, running, succeeded, failed, cancelled, outcome_unknown
@@ -954,7 +951,7 @@ type AURAICacheEntry struct {
 // IsMutationKind reports whether a fleet job kind mutates remote host state.
 func IsMutationKind(kind string) bool {
 	switch kind {
-	case "merge_plan", "apply", "on", "off", "rollback", "tend_run", "tend_approve_aur", "tend_restart_service", "tend_restart_t3":
+	case "merge_plan", "apply", "on", "off", "rollback", "tend_run", "tend_approve_aur", "tend_restart_service":
 		return true
 	default:
 		return false

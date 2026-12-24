@@ -300,27 +300,6 @@ func (s *Store) UpdateDashboardWidget(ctx context.Context, w DashboardWidget) er
 	return nil
 }
 
-// UpdateWidgetLayout updates grid position and span for a widget.
-func (s *Store) UpdateWidgetLayout(ctx context.Context, widgetID int64, colSpan, rowSpan, sortOrder int) error {
-	if colSpan < 2 {
-		colSpan = 2
-	}
-	if colSpan > 12 {
-		colSpan = 12
-	}
-	if rowSpan < 1 {
-		rowSpan = 1
-	}
-	if rowSpan > 8 {
-		rowSpan = 8
-	}
-	_, err := s.write.ExecContext(ctx,
-		`UPDATE dashboard_widgets SET col_span = ?, row_span = ?, sort_order = ? WHERE id = ?`,
-		colSpan, rowSpan, sortOrder, widgetID,
-	)
-	return err
-}
-
 // ReorderDashboardWidget shifts widgetID one step earlier ("up") or later ("down")
 // within its dashboard.
 func (s *Store) ReorderDashboardWidget(ctx context.Context, dashboardID, widgetID int64, dir string) error {
@@ -386,10 +365,4 @@ func (s *Store) DeleteDashboardWidgetInDashboard(ctx context.Context, dashboardI
 		return ErrNotFound
 	}
 	return nil
-}
-
-// DeleteDashboardWidget removes a widget from its dashboard.
-func (s *Store) DeleteDashboardWidget(ctx context.Context, widgetID int64) error {
-	_, err := s.write.ExecContext(ctx, `DELETE FROM dashboard_widgets WHERE id = ?`, widgetID)
-	return err
 }

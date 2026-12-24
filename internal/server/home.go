@@ -287,7 +287,7 @@ func askBlocked(m homeMachine, now time.Time) (views.HomeAsk, bool) {
 		}
 		ask.Title = "Backplane can't check " + name + ": tend doesn't answer"
 		ask.Detail = "The machine isn't updated until this works. To see why, run tend check on it."
-	case !v.HasTend && (m.Snapshot.Busy || m.Snapshot.TendLockHeld):
+	case !v.HasTend && (m.Snapshot.Busy || m.Snapshot.TendLockHeld || m.Snapshot.TendUnknown):
 		return ask, false // the check didn't get as far as tend
 	case !v.HasTend:
 		ask.Title = name + " can't be updated: tend isn't installed"
