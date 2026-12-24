@@ -259,37 +259,6 @@ func (s *Store) CreateInitialUser(ctx context.Context, username, password string
 	}, nil
 }
 
-// CreateUser creates an admin user with a hashed password.
-func (s *Store) CreateUser(ctx context.Context, username, password string) (User, error) {
-	username = strings.TrimSpace(username)
-	if username == "" {
-		return User{}, errors.New("username must not be empty")
-	}
-	hash, err := HashPassword(password)
-	if err != nil {
-		return User{}, err
-	}
-	res, err := s.write.ExecContext(ctx,
-		`INSERT INTO users (username, password_hash) VALUES (?, ?)`,
-		username, hash,
-	)
-	if err != nil {
-		return User{}, fmt.Errorf("insert user: %w", err)
-	}
-	id, _ := res.LastInsertId()
-	now := time.Now().UTC()
-	return User{
-		ID:              id,
-		Username:        username,
-		PasswordHash:    hash,
-		TOTPOnLogin:     true,
-		TOTPOnSensitive: true,
-		IdleLockMinutes: 15,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	}, nil
-}
-
 // AuthenticateUser verifies username and password in constant time even when the username is unknown.
 func (s *Store) AuthenticateUser(ctx context.Context, username, password string) (User, error) {
 	u, err := scanUser(s.read.QueryRowContext(ctx, `SELECT `+selectUserCols+` FROM users WHERE username = ?`, strings.TrimSpace(username)))
@@ -1001,78 +970,6 @@ func (s *Store) RemoveUserPIN(ctx context.Context, userID int64, credential stri
 	})
 }
 
-// UpdatePassword updates the password hash and revokes all sessions and pending auth challenges atomically.
-func (s *Store) UpdatePassword(ctx context.Context, userID int64, newPassword string) error {
-	hash, err := HashPassword(newPassword)
-	if err != nil {
-		return err
-	}
-	tx, err := s.write.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		hash, userID,
-	); err != nil {
-		return fmt.Errorf("update password: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE user_id = ?`, userID); err != nil {
-		return fmt.Errorf("revoke auth challenges: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
-		return fmt.Errorf("revoke sessions: %w", err)
-	}
-	return tx.Commit()
-}
-
-// ChangePassword verifies currentPassword before atomically replacing it and revoking all active sessions.
-func (s *Store) ChangePassword(ctx context.Context, userID int64, currentPassword, newPassword string) error {
-	var storedHash string
-	err := s.read.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&storedHash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("load user hash: %w", err)
-	}
-	if !VerifyPassword(currentPassword, storedHash) {
-		return ErrInvalidCredentials
-	}
-	newHash, err := HashPassword(newPassword)
-	if err != nil {
-		return err
-	}
-	tx, err := s.write.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin change password tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var curHash string
-	if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&curHash); err != nil {
-		return fmt.Errorf("recheck user hash: %w", err)
-	}
-	if curHash != storedHash {
-		return ErrInvalidCredentials
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		newHash, userID,
-	); err != nil {
-		return fmt.Errorf("update password: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE user_id = ?`, userID); err != nil {
-		return fmt.Errorf("revoke auth challenges: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
-		return fmt.Errorf("revoke sessions: %w", err)
-	}
-	return tx.Commit()
-}
-
 // ChangePasswordAndRotate atomically verifies currentPassword, updates the password hash,
 // clears pending auth challenges, revokes all other sessions, and rotates the current session token.
 func (s *Store) ChangePasswordAndRotate(ctx context.Context, userID int64, currentSessionRaw, currentPassword, newPassword string, ttl time.Duration, userAgent, remoteAddr string) (string, error) {
@@ -1466,25 +1363,6 @@ func (s *Store) GetSessionByHash(ctx context.Context, tokenHash string) (Session
 		return Session{}, fmt.Errorf("query session: %w", err)
 	}
 	return sess, nil
-}
-
-// IsSessionValid reports whether tokenHash still corresponds to an active, unexpired session.
-func (s *Store) IsSessionValid(ctx context.Context, tokenHash string) (bool, error) {
-	if tokenHash == "" {
-		return false, nil
-	}
-	var one int
-	err := s.read.QueryRowContext(ctx,
-		`SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?`,
-		tokenHash, time.Now().UTC(),
-	).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("check session valid: %w", err)
-	}
-	return true, nil
 }
 
 // DeleteSession immediately revokes a single session token.

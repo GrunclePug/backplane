@@ -85,11 +85,11 @@ func TestPasswordSessionsAndInitialSetupRace(t *testing.T) {
 		t.Fatalf("get session: %+v, err=%v", sess, err)
 	}
 
-	// ChangePassword requires correct current password and revokes old sessions.
-	if err := st.ChangePassword(ctx, u.ID, "wrong-current", "brand-new-secret"); !errors.Is(err, ErrInvalidCredentials) {
+	// A new password needs the current one, and replaces the old session.
+	if _, err := st.ChangePasswordAndRotate(ctx, u.ID, tok, "wrong-current", "brand-new-secret", time.Hour, "", ""); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("expected ErrInvalidCredentials on wrong current password, got %v", err)
 	}
-	if err := st.ChangePassword(ctx, u.ID, "super-secret-pass", "brand-new-secret"); err != nil {
+	if _, err := st.ChangePasswordAndRotate(ctx, u.ID, tok, "super-secret-pass", "brand-new-secret", time.Hour, "", ""); err != nil {
 		t.Fatalf("change password: %v", err)
 	}
 	if _, err := st.GetSession(ctx, tok); !errors.Is(err, ErrNotFound) {
