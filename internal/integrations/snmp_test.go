@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"encoding/binary"
+	"fmt"
+	"maps"
 	"math"
 	"net"
 	"slices"
@@ -423,5 +425,73 @@ func TestSNMPv2cAndSNMPv3AuthPrivPoll(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "snmp") && !strings.Contains(err.Error(), "deadline") && !strings.Contains(err.Error(), "timeout") {
 		t.Fatalf("unexpected error for wrong SNMPv3 password: %v", err)
+	}
+}
+
+// LLDP numbers the ports of a switch in its own way, so a neighbour must not end up on the wrong one.
+func TestSNMPNeighboursAreOnTheirInterface(t *testing.T) {
+	ports := []mockSNMPEntry{
+		{oidSysDescr, encodeBEROctetString([]byte("Linux switch"))},
+		{oidSysName, encodeBEROctetString([]byte("sw"))},
+		{oidIFDescr + ".1", encodeBEROctetString([]byte("lo"))},
+		{oidIFType + ".1", encodeBERInt(24)},
+	}
+	for i, name := range []string{"swp1", "swp2", "swp3", "vmbr0"} {
+		at := fmt.Sprintf(".%d", i+2)
+		ports = append(ports,
+			mockSNMPEntry{oidIFDescr + at, encodeBEROctetString([]byte(name))},
+			mockSNMPEntry{oidIFType + at, encodeBERInt(6)},
+			mockSNMPEntry{oidIFOperStatus + at, encodeBERInt(1)})
+	}
+	address := func(last byte) []byte { return encodeBEROctetString([]byte{0x02, 0x00, 0x5e, 0x00, 0x00, last}) }
+	neighbour := func(port, index int, name string) []mockSNMPEntry {
+		at := fmt.Sprintf(".0.%d.%d", port, index)
+		return []mockSNMPEntry{
+			{oidLLDPRemSysName + at, encodeBEROctetString([]byte(name))},
+			{oidLLDPRemChassisID + at, address(name[0])},
+			// lldpd sends the address of the interface as its ID.
+			{oidLLDPRemPortID + at, address(0x34)},
+			{oidLLDPRemPortDesc + at, encodeBEROctetString([]byte("eno1"))},
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		entries []mockSNMPEntry
+		want    map[string]string
+	}{
+		{"by ifIndex", slices.Concat(neighbour(2, 1, "nas"), neighbour(3, 1, "pve")), map[string]string{"swp1": "nas eno1", "swp2": "pve eno1"}},
+		{"by ifIndex, one of them on a bridge", slices.Concat(neighbour(2, 1, "nas"), neighbour(5, 1, "vm")), map[string]string{"swp1": "nas eno1"}},
+		{"by place", slices.Concat(neighbour(1, 1, "nas"), neighbour(3, 1, "pve")), map[string]string{"swp1": "nas eno1", "swp3": "pve eno1"}},
+		{"by the table of local ports", slices.Concat(neighbour(2, 1, "nas"), neighbour(3, 1, "pve"), []mockSNMPEntry{
+			{oidLLDPLocPortID + ".2", encodeBEROctetString([]byte("swp3"))},
+			{oidLLDPLocPortID + ".3", address(0x99)},
+			{oidLLDPLocPortDesc + ".3", encodeBEROctetString([]byte("swp1"))},
+		}), map[string]string{"swp3": "nas eno1", "swp1": "pve eno1"}},
+		{"the table says it's on a bridge", slices.Concat(neighbour(1, 1, "vm"), []mockSNMPEntry{
+			{oidLLDPLocPortID + ".1", encodeBEROctetString([]byte("vmbr0"))},
+		}), map[string]string{}},
+		{"the table has one interface twice", slices.Concat(neighbour(2, 1, "nas"), neighbour(3, 1, "pve"), []mockSNMPEntry{
+			{oidLLDPLocPortID + ".2", encodeBEROctetString([]byte("swp1"))},
+			{oidLLDPLocPortID + ".3", encodeBEROctetString([]byte("swp1"))},
+		}), map[string]string{}},
+		{"two neighbours on one port", slices.Concat(neighbour(2, 1, "phone"), neighbour(2, 2, "desk")), map[string]string{"swp1": "phone, desk "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, stop := startMockSNMPAgent(t, "lab", "none", snmpAuthSHA256, "AuthSecret!123", snmpPrivAES128, "PrivSecret!456", slices.Concat(ports, tc.entries))
+			defer stop()
+			snap, err := newSNMPProvider().Poll(t.Context(), nil, store.Integration{ID: 60, SiteID: 1, Kind: "snmp", BaseURL: addr, SiteRef: "v2c", APIKey: "lab"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, p := range snap.Ports {
+				if p.LLDPNeighborName != "" {
+					got[p.Name] = p.LLDPNeighborName + " " + p.LLDPNeighborPort
+				}
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("neighbours = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

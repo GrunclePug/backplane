@@ -1,10 +1,12 @@
 package integrations
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -74,7 +76,10 @@ const (
 	// LLDP-MIB (IEEE 802.1AB)
 	oidLLDPRemChassisID = "1.0.8802.1.1.2.1.4.1.1.5"
 	oidLLDPRemPortID    = "1.0.8802.1.1.2.1.4.1.1.7"
+	oidLLDPRemPortDesc  = "1.0.8802.1.1.2.1.4.1.1.8"
 	oidLLDPRemSysName   = "1.0.8802.1.1.2.1.4.1.1.9"
+	oidLLDPLocPortID    = "1.0.8802.1.1.2.1.3.7.1.3"
+	oidLLDPLocPortDesc  = "1.0.8802.1.1.2.1.3.7.1.4"
 
 	// UPS-MIB (RFC 1628)
 	oidUPSIdentModel  = "1.3.6.1.2.1.33.1.1.2.0"
@@ -543,44 +548,68 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 		}
 	}
 
-	// 6. Best-effort LLDP neighbors (LLDP-MIB).
-	// Keyed by local port number (middle sub-identifier in lldpRemEntry.<timeMark>.<localPortNum>.<remIndex>).
-	type lldpRem struct {
-		sysName   string
-		portID    string
-		chassisID string
-	}
-	lldpByLocalPort := map[int]*lldpRem{}
-	parseLLDP := func(root string, fn func(*lldpRem, snmpVarBind)) {
-		if vbs, werr := cli.Walk(ctx, root, 256); werr == nil {
-			for _, vb := range vbs {
-				suffix := strings.TrimPrefix(strings.TrimPrefix(vb.OID, root), ".")
-				parts := strings.Split(suffix, ".")
-				if len(parts) < 3 {
-					continue
-				}
-				localPort, perr := strconv.Atoi(parts[1])
-				if perr != nil || localPort <= 0 {
-					continue
-				}
-				rem, ok := lldpByLocalPort[localPort]
-				if !ok {
-					rem = &lldpRem{}
-					lldpByLocalPort[localPort] = rem
-				}
-				fn(rem, vb)
+	// 6. Best-effort LLDP neighbors (LLDP-MIB), as lldpRemEntry.<timeMark>.<localPortNum>.<remIndex>.
+	type lldpRow struct{ port, index int }
+	lldpRows := map[lldpRow]lldpNeighbour{}
+	parseLLDP := func(root string, fn func(*lldpNeighbour, snmpVarBind)) {
+		vbs, _ := cli.Walk(ctx, root, 256)
+		for _, vb := range vbs {
+			parts := strings.Split(strings.TrimPrefix(strings.TrimPrefix(vb.OID, root), "."), ".")
+			if len(parts) < 3 {
+				continue
+			}
+			row := lldpRow{}
+			row.port, _ = strconv.Atoi(parts[1])
+			row.index, _ = strconv.Atoi(parts[2])
+			if row.port > 0 {
+				n := lldpRows[row]
+				fn(&n, vb)
+				lldpRows[row] = n
 			}
 		}
 	}
-	parseLLDP(oidLLDPRemSysName, func(r *lldpRem, vb snmpVarBind) { r.sysName = cleanSNMPText(vb.Str) })
-	parseLLDP(oidLLDPRemPortID, func(r *lldpRem, vb snmpVarBind) { r.portID = cleanSNMPText(vb.Str) })
-	parseLLDP(oidLLDPRemChassisID, func(r *lldpRem, vb snmpVarBind) {
-		if m := formatSNMPMAC(vb.Bytes); m != "" {
-			r.chassisID = m
-		} else {
-			r.chassisID = cleanSNMPText(vb.Str)
+	parseLLDP(oidLLDPRemSysName, func(n *lldpNeighbour, vb snmpVarBind) { n.name = cleanSNMPText(vb.Str) })
+	parseLLDP(oidLLDPRemPortDesc, func(n *lldpNeighbour, vb snmpVarBind) { n.port = cleanSNMPText(vb.Str) })
+	parseLLDP(oidLLDPRemPortID, func(n *lldpNeighbour, vb snmpVarBind) {
+		id := cleanSNMPText(vb.Str)
+		if !isPrintable(id) {
+			id = "" // the bytes of an address
 		}
+		n.port = lldpPortName(id, n.port)
 	})
+	parseLLDP(oidLLDPRemChassisID, func(n *lldpNeighbour, vb snmpVarBind) {
+		n.mac = cmp.Or(formatSNMPMAC(vb.Bytes), cleanSNMPText(vb.Str))
+	})
+	neighboursAt := map[int][]lldpNeighbour{} // by local port number
+	for _, row := range slices.SortedFunc(maps.Keys(lldpRows), func(a, b lldpRow) int { return cmp.Compare(a.index, b.index) }) {
+		neighboursAt[row.port] = append(neighboursAt[row.port], lldpRows[row])
+	}
+
+	// LLDP numbers the ports its own way. The table of local ports says which interface each one is.
+	lldpInterface := map[int]int{} // ifIndex by local port number
+	var lldpErr error
+	if len(neighboursAt) > 0 {
+		for _, root := range []string{oidLLDPLocPortID, oidLLDPLocPortDesc} {
+			vbs, err := cli.Walk(ctx, root, 1024)
+			lldpErr = errors.Join(lldpErr, err)
+			for _, vb := range vbs {
+				port, ok := oidLastIndex(vb.OID, root)
+				name := cleanSNMPText(vb.Str)
+				if !ok || name == "" || lldpInterface[port] > 0 {
+					continue
+				}
+				var called []int
+				for _, r := range ifMap {
+					if name == r.name || name == r.descr {
+						called = append(called, r.idx)
+					}
+				}
+				if len(called) == 1 {
+					lldpInterface[port] = called[0]
+				}
+			}
+		}
+	}
 
 	// 7. Best-effort UPS-MIB.
 	var upsModel string
@@ -617,6 +646,27 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 		physical = append(physical, r)
 	}
 	slices.SortFunc(physical, func(a, b *ifRow) int { return a.idx - b.idx })
+
+	// Without a table that names interfaces, the numbers are the ifIndexes, or else the places of the
+	// interfaces. When the table didn't arrive, the neighbours wait for the next poll.
+	if len(lldpInterface) == 0 && lldpErr == nil {
+		byIndex := true
+		for port := range neighboursAt {
+			r := ifMap[port]
+			byIndex = byIndex && r != nil && r.ifType != 24 // softwareLoopback
+		}
+		for port := range neighboursAt {
+			if byIndex {
+				lldpInterface[port] = port
+			} else if port <= len(physical) {
+				lldpInterface[port] = physical[port-1].idx
+			}
+		}
+	}
+	lldpPortsOf := map[int][]int{} // local port numbers by ifIndex
+	for port, idx := range lldpInterface {
+		lldpPortsOf[idx] = append(lldpPortsOf[idx], port)
+	}
 
 	p.mu.Lock()
 	prevNet, hasPrevNet := p.prevNet[cfg.ID]
@@ -689,23 +739,17 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 		poeEn := poeAdminByPort[portNum] || poeAdminByPort[r.idx]
 		poeAct := poeDeliveringByPort[portNum] || poeDeliveringByPort[r.idx]
 
-		var lldpName, lldpPort, lldpChassis string
-		if rem, ok := lldpByLocalPort[portNum]; ok {
-			lldpName, lldpPort, lldpChassis = rem.sysName, rem.portID, rem.chassisID
-		} else if rem, ok := lldpByLocalPort[r.idx]; ok {
-			lldpName, lldpPort, lldpChassis = rem.sysName, rem.portID, rem.chassisID
+		var neighbour lldpNeighbour
+		if at := lldpPortsOf[r.idx]; len(at) == 1 { // two ports can't be one interface
+			neighbour = theNeighbour(neighboursAt[at[0]])
 		}
-		if lldpName != "" || lldpChassis != "" {
-			remoteID := lldpName
-			if remoteID == "" {
-				remoteID = lldpChassis
-			}
+		if remoteID := cmp.Or(neighbour.name, neighbour.mac); remoteID != "" {
 			links = append(links, store.DiscoveredLink{
 				IntegrationID: cfg.ID,
 				DeviceAExtID:  extID,
 				PortAIdx:      portNum,
 				DeviceBExtID:  remoteID,
-				PortBIdx:      parseTrailingPortNum(lldpPort),
+				PortBIdx:      parseTrailingPortNum(neighbour.port),
 				SpeedMbps:     speedMbps,
 				Source:        "lldp",
 			})
@@ -725,9 +769,9 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 			PoEActive:        poeAct,
 			RxBps:            rxBps,
 			TxBps:            txBps,
-			LLDPNeighborName: lldpName,
-			LLDPNeighborPort: lldpPort,
-			LLDPNeighborMAC:  lldpChassis,
+			LLDPNeighborName: neighbour.name,
+			LLDPNeighborPort: neighbour.port,
+			LLDPNeighborMAC:  neighbour.mac,
 		})
 	}
 
