@@ -416,7 +416,9 @@ func (s *Server) handleAccountPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, rawTok, flash string, fresh func(*views.AccountViewData)) {
 	w.Header().Set("Cache-Control", "no-store")
 	data, err := s.buildAccountView(r, rawTok)
-	if err != nil {
+	if err != nil && fresh != nil {
+		s.logger.Error("load account", "err", err) // the page still has to show what it shows only once
+	} else if err != nil {
 		http.Error(w, "load account: "+err.Error(), http.StatusInternalServerError)
 		return
 	}

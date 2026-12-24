@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -172,4 +173,19 @@ func TestPrometheusTelegrafBasicAuth(t *testing.T) {
 	if d.Name != "telegraf-box" || math.Abs(d.CPUPct-17.5) > 0.2 || math.Abs(d.MemPct-41.2) > 0.2 {
 		t.Fatalf("unexpected telegraf telemetry: %+v", d)
 	}
+}
+
+func TestPrometheusErrorsHideSignIn(t *testing.T) {
+	refused := httptest.NewServer(http.NotFoundHandler())
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	for _, base := range []string{refused.URL, gone.URL, "http://127.0.0.1:bad"} {
+		_, err := newPrometheusProvider().Poll(t.Context(), nil, store.Integration{
+			Name: "nas", BaseURL: strings.Replace(base, "://", "://user:s3cret@", 1) + "/metrics?key=s3cret",
+		}, nil)
+		if err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: error = %v, want one without the sign-in and the key", base, err)
+		}
+	}
+	refused.Close()
 }

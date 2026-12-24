@@ -203,6 +203,79 @@ func TestWebhookErrorHidesToken(t *testing.T) {
 	}
 }
 
+func TestWebAlertHidesSignIn(t *testing.T) {
+	st, r, _ := newAlertEnv(t)
+	var up atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !up.Load() {
+			panic(http.ErrAbortHandler)
+		}
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	// Nothing sends this: the notifications stay queued, where the test reads them.
+	if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", "http://127.0.0.1:1/"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.CreateProbe(t.Context(), store.Probe{
+		Name: "App", Kind: "http", Target: "http://user:s3cret@" + host + "/health?key=s3cret",
+		IntervalSec: 10, TimeoutMS: 2000, ExpectedStatus: 200, FailThreshold: 1, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.CheckOne(t.Context(), p)
+	if p, err = st.GetProbe(t.Context(), p.ID); err != nil || p.LastError != "EOF" {
+		t.Errorf("last error = %q, %v; want EOF", p.LastError, err)
+	}
+	up.Store(true)
+	r.CheckOne(t.Context(), p)
+
+	for _, want := range []string{srv.URL + "/health: EOF", srv.URL + "/health answered in "} {
+		due, err := st.DueAlertDeliveries(t.Context(), time.Now().Add(time.Minute))
+		if err != nil || len(due) != 1 {
+			t.Fatalf("due notifications = %v, %v; want one", due, err)
+		}
+		if msg := due[0].Message; !strings.HasPrefix(msg, want) {
+			t.Errorf("notification says %q, want it to start with %q", msg, want)
+		}
+		if err := st.FinishAlertDelivery(t.Context(), due[0], ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMistypedTargetStaysOutOfAlerts(t *testing.T) {
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://"+r.Host+":bad/?"+r.URL.RawQuery)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer redirect.Close()
+	for _, tc := range []struct{ kind, target, want string }{
+		{"http", redirect.URL + "/?key=s3cret", redirect.URL + "/: the answer points to an address that isn't a valid URL"},
+		{"http", "http://user:s3/cret@127.0.0.1", "App: the address isn't a valid URL"},
+		{"http", "http://user:s3#cret@127.0.0.1", "App: the address isn't a valid URL"},
+		{"http", "http://user:s3%zzcret@127.0.0.1", "App: the address isn't a valid URL"},
+		{"tcp", "http://user:s3cret@127.0.0.1/?key=s3cret", "App: the target isn't host:port"},
+		{"icmp", "user:s3cret@127.0.0.1", "App: invalid character '@' in ICMP target"},
+	} {
+		st, r, _ := newAlertEnv(t)
+		p, err := st.CreateProbe(t.Context(), store.Probe{Name: "App", Kind: tc.kind, Target: tc.target, TimeoutMS: 2000, FailThreshold: 1, Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.CheckOne(t.Context(), p)
+		alerts, err := st.ListAlerts(t.Context(), 1)
+		if err != nil || len(alerts) != 1 {
+			t.Fatalf("%s: alerts = %v, %v", tc.target, alerts, err)
+		}
+		if alerts[0].Message != tc.want {
+			t.Errorf("%s: alert says %q, want %q", tc.target, alerts[0].Message, tc.want)
+		}
+	}
+}
+
 func TestIncidentEscalatesAndEndsWithItsMonitor(t *testing.T) {
 	st, r, it := newAlertEnv(t)
 	if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", "http://192.0.2.1/hook"); err != nil {

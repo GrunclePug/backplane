@@ -224,7 +224,7 @@ func (r *Runner) CheckOne(ctx context.Context, p store.Probe) Result {
 	if res.Status == "up" {
 		resolved, err := r.store.ResolveIncident(ctx, sourceKey,
 			p.Name+" is back",
-			fmt.Sprintf("%s answered in %.1f ms.", p.Target, res.RTTMS))
+			fmt.Sprintf("%s answered in %.1f ms.", p.ShownTarget(), res.RTTMS))
 		if err != nil {
 			r.logger.Warn("resolve probe incident", "probe", p.Name, "err", err)
 		} else if resolved {
@@ -235,7 +235,7 @@ func (r *Runner) CheckOne(ctx context.Context, p store.Probe) Result {
 		if res.Status == "down" {
 			sev, title = "critical", p.Name+" is down"
 		}
-		msg := p.Target
+		msg := p.ShownTarget()
 		if res.Err != "" {
 			msg += ": " + res.Err
 		} else if res.LossPct > 0 {

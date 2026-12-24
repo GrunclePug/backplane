@@ -235,7 +235,7 @@ templ probeRow(pc ProbeCardData) {
 				<p title={ p.LastError } class={ templ.KV("text-bad", light == "bad"), templ.KV("text-warn", light == "wait"), templ.KV("text-mute", light == "off") }>{ state }</p>
 				// Later than this, it is an open problem, which says why.
 				if (light == "bad" || light == "wait") && p.ConsecutiveFailures < p.FailThreshold {
-					<p class="slab-more">{ fmt.Sprintf("Alert after %d in a row, now %d. ", p.FailThreshold, p.ConsecutiveFailures) }{ plainError(p.LastError) }</p>
+					<p class="slab-more">{ fmt.Sprintf("Alert after %d in a row, now %d. ", p.FailThreshold, p.ConsecutiveFailures) }{ p.LastError }</p>
 				}
 			</div>
 			<div class="slab-history">
@@ -400,16 +400,6 @@ func byUrgency(probes []ProbeCardData) []ProbeCardData {
 	return probes
 }
 
-// plainError drops the request that a failed web check repeats in front of the reason.
-func plainError(msg string) string {
-	if strings.HasPrefix(msg, "Get \"") {
-		if _, reason, ok := strings.Cut(msg, "\": "); ok {
-			return reason
-		}
-	}
-	return msg
-}
-
 // failingFor says since when no check succeeded, as far back as the history goes.
 func failingFor(samples []store.ProbeResult) string {
 	first := len(samples)
@@ -455,7 +445,7 @@ func problemText(a store.AlertEvent, probes []ProbeCardData) (title, detail stri
 			title = pc.Probe.Name + " gives the wrong answer"
 		}
 		if pc.Probe.LastError != "" {
-			return title, plainError(pc.Probe.LastError)
+			return title, pc.Probe.LastError
 		}
 		return title, probeTarget(pc.Probe)
 	}

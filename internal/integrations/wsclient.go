@@ -46,7 +46,7 @@ func dialWS(ctx context.Context, rawURL string, insecureTLS, requireTLS bool) (*
 func dialWSWithHeaders(ctx context.Context, rawURL string, insecureTLS, requireTLS bool, extraHeaders http.Header) (*wsConn, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return nil, fmt.Errorf("invalid websocket URL %q: %w", rawURL, err)
+		return nil, errors.New("invalid websocket URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {

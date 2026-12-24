@@ -2,6 +2,7 @@ package integrations
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -63,7 +64,7 @@ func prometheusEndpointURL(baseURL string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("invalid prometheus URL %q: %w", raw, err)
+		return "", errors.New("invalid prometheus URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
@@ -100,23 +101,24 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 
+	shown := cmp.Or(store.BareURL(endpoint), cfg.Name)
 	resp, err := client.Do(req)
 	if err != nil {
-		return store.SnapshotPayload{}, fmt.Errorf("scrape %s: %w", endpoint, err)
+		return store.SnapshotPayload{}, fmt.Errorf("scrape %s: %w", shown, store.WithoutURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return store.SnapshotPayload{}, fmt.Errorf("scrape %s returned %d: %s", endpoint, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return store.SnapshotPayload{}, fmt.Errorf("scrape %s returned %d: %s", shown, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
 	samples, err := parsePromText(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return store.SnapshotPayload{}, fmt.Errorf("parse metrics from %s: %w", endpoint, err)
+		return store.SnapshotPayload{}, fmt.Errorf("parse metrics from %s: %w", shown, err)
 	}
 	if len(samples) == 0 {
-		return store.SnapshotPayload{}, fmt.Errorf("no metrics returned by %s", endpoint)
+		return store.SnapshotPayload{}, fmt.Errorf("no metrics returned by %s", shown)
 	}
 
 	now := time.Now()

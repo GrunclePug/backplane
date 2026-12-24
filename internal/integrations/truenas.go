@@ -27,7 +27,7 @@ func truenasWSURL(baseURL string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("invalid truenas URL %q: %w", raw, err)
+		return "", errors.New("invalid truenas URL")
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "https", "wss":

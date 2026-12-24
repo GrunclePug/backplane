@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/grunclepug/backplane/internal/store"
 )
 
 // Result holds the outcome of a single probe execution.
@@ -69,10 +71,7 @@ func RunProbe(ctx context.Context, kind, target string, timeout time.Duration, e
 	}
 }
 
-func checkHTTP(ctx context.Context, rawURL string, timeout time.Duration, expectedStatus int, insecureTLS bool) Result {
-	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
-		rawURL = "http://" + rawURL
-	}
+func checkHTTP(ctx context.Context, target string, timeout time.Duration, expectedStatus int, insecureTLS bool) Result {
 	if expectedStatus <= 0 {
 		expectedStatus = http.StatusOK
 	}
@@ -83,15 +82,15 @@ func checkHTTP(ctx context.Context, rawURL string, timeout time.Duration, expect
 	if insecureTLS {
 		client = insecureHTTPClient
 	}
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, store.WebURL(target), nil)
 	if err != nil {
-		return Result{Status: "down", LossPct: 100, Err: err.Error()}
+		return Result{Status: "down", LossPct: 100, Err: store.WithoutURL(err).Error()}
 	}
 	start := time.Now()
 	resp, err := client.Do(req)
 	rtt := float64(time.Since(start).Microseconds()) / 1000.0
 	if err != nil {
-		return Result{Status: "down", RTTMS: rtt, LossPct: 100, Err: err.Error()}
+		return Result{Status: "down", RTTMS: rtt, LossPct: 100, Err: store.WithoutURL(err).Error()}
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
@@ -108,6 +107,9 @@ func checkHTTP(ctx context.Context, rawURL string, timeout time.Duration, expect
 }
 
 func checkTCP(ctx context.Context, target string, timeout time.Duration) Result {
+	if _, _, err := net.SplitHostPort(target); err != nil {
+		return Result{Status: "down", LossPct: 100, Err: "the target isn't host:port"}
+	}
 	const attempts = 3
 	perAttempt := max(timeout/attempts, 500*time.Millisecond)
 	dialer := &net.Dialer{Timeout: perAttempt}
