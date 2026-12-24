@@ -29,7 +29,7 @@ type ActionRequest struct {
 
 // ActionResult captures the verified outcome of a dispatched control action.
 type ActionResult struct {
-	Status  string // ok | running | error
+	Status  string // ok | running | unknown | error
 	Message string
 	TaskID  string
 }

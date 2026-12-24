@@ -2,12 +2,14 @@ package monitor
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -173,5 +175,42 @@ func TestFlapDampingIncidentsAndWebhookRetries(t *testing.T) {
 	alerts, _ = st.ListAlerts(ctx, 10)
 	if len(alerts) != 1 || alerts[0].ResolvedAt == nil {
 		t.Fatalf("expected incident marked resolved, got %+v", alerts)
+	}
+}
+
+func TestOldAuditEntriesArePruned(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.db")
+	st, err := store.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	for _, age := range []string{"-3 years", "-366 days", "-364 days", "-1 day", "-0 days"} {
+		id, err := st.RecordAudit(t.Context(), "admin", age, "device", "switch", "", "ok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.ExecContext(t.Context(), `UPDATE audit_log SET created_at = datetime('now', ?) WHERE id = ?`, age, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r := NewRunner(st, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), 30*time.Second, 24*time.Hour)
+	r.Tick(t.Context(), false)
+	entries, err := st.ListAudit(t.Context(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, e := range entries {
+		kept = append(kept, e.Action)
+	}
+	if got := strings.Join(kept, ", "); got != "-0 days, -1 day, -364 days" {
+		t.Fatalf("kept entries: %s", got)
 	}
 }

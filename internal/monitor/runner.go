@@ -21,6 +21,9 @@ const (
 	pollFailureThreshold = 3
 	// alertRetention is how long resolved incidents stay listed.
 	alertRetention = 90 * 24 * time.Hour
+	// auditRetention is how long the activity log goes back. It is long because the log is the
+	// only record of who changed what.
+	auditRetention = 365 * 24 * time.Hour
 )
 
 // Runner schedules supervised background probe execution, history pruning, incident tracking,
@@ -171,6 +174,9 @@ probeLoop:
 		}
 		if err := r.store.PruneAlerts(ctx, now.Add(-alertRetention)); err != nil {
 			r.logger.Warn("prune resolved alerts", "err", err)
+		}
+		if err := r.store.PruneAudit(ctx, now.Add(-auditRetention)); err != nil {
+			r.logger.Warn("prune activity log", "err", err)
 		}
 	}
 }

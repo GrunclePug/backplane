@@ -56,24 +56,21 @@ func (u *UniFiProvider) watchEventsOnce(ctx context.Context, client *http.Client
 		}
 	}
 
-	loginCtx, cancelLogin := context.WithTimeout(ctx, 10*time.Second)
-	cs, err := u.loginClassic(loginCtx, client, cfg, siteInternalRef)
-	cancelLogin()
-	if err != nil {
-		return 0
-	}
-
-	wsURL := cs.root + cs.wsPrefix + url.PathEscape(cs.siteRef) + "/events"
-	headers := make(http.Header)
-	if cookie := cs.cookieHeader(); cookie != "" {
-		headers.Set("Cookie", cookie)
-	}
-	if cs.csrfToken != "" {
-		headers.Set("X-Csrf-Token", cs.csrfToken)
-	}
-
-	dialCtx, cancelDial := context.WithTimeout(ctx, 10*time.Second)
-	ws, err := dialWSWithHeaders(dialCtx, wsURL, cfg.InsecureTLS, false, headers)
+	var ws *wsConn
+	dialCtx, cancelDial := context.WithTimeout(ctx, 20*time.Second)
+	err = u.withClassic(dialCtx, client, cfg, siteInternalRef, func(cs *classicSession) error {
+		wsURL := cs.root + cs.wsPrefix + url.PathEscape(cs.siteRef) + "/events"
+		headers := make(http.Header)
+		if cookie := cs.cookieHeader(); cookie != "" {
+			headers.Set("Cookie", cookie)
+		}
+		if cs.csrfToken != "" {
+			headers.Set("X-Csrf-Token", cs.csrfToken)
+		}
+		var err error
+		ws, err = dialWSWithHeaders(dialCtx, wsURL, cfg.InsecureTLS, false, headers)
+		return err
+	})
 	cancelDial()
 	if err != nil {
 		return 0

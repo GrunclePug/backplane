@@ -25,7 +25,19 @@ const unifiPageLimit = 200
 // UniFiProvider talks to the official UniFi Network Integration API v1 (both UniFi OS
 // consoles and self-hosted Network servers) with optional local classic-controller enrichment
 // and real-time WebSocket push notifications.
-type UniFiProvider struct{}
+type UniFiProvider struct {
+	mu     sync.Mutex
+	logins map[int64]*classicLogin // by integration ID
+}
+
+// classicLogin keeps an integration's controller session between polls and actions.
+type classicLogin struct {
+	mu      sync.Mutex // held during a login, so callers that need one at the same time share it
+	session *classicSession
+}
+
+// errUnauthorized marks a request the controller turned down for lack of a valid session.
+var errUnauthorized = errors.New("HTTP 401")
 
 func unifiBaseCandidates(baseURL string) []string {
 	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
@@ -659,7 +671,9 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 
 	// Optional classic local-controller enrichment ONLY when explicit local credentials are provided.
 	if hasUniFiLocalCreds(cfg) {
-		if err := u.enrichFromClassic(ctx, client, cfg, siteInternalRef, &snap); err != nil {
+		if err := u.withClassic(ctx, client, cfg, siteInternalRef, func(cs *classicSession) error {
+			return u.enrichFromClassic(ctx, client, cfg, cs, &snap)
+		}); err != nil {
 			snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("classic enrichment: %v", err))
 		} else {
 			snap.Capabilities = append(snap.Capabilities, "classic_enrichment", "locate", "sfp_dom", "lldp_links", "outlets", "port_overrides", "realtime_ws")
@@ -678,6 +692,54 @@ type classicSession struct {
 	csrfToken string
 	siteRef   string
 	isUniFiOS bool
+	username  string
+	password  string
+}
+
+// withClassic runs fn with the integration's controller session. If the controller no longer
+// accepts a kept session, it logs in once more and runs fn again, so fn must be repeatable.
+func (u *UniFiProvider) withClassic(ctx context.Context, client *http.Client, cfg store.Integration, siteInternalRef string, fn func(*classicSession) error) error {
+	cs, kept, err := u.openClassic(ctx, client, cfg, siteInternalRef, nil)
+	if err != nil {
+		return err
+	}
+	err = fn(cs)
+	// A session opened just now can't have expired, so another login wouldn't help it.
+	if !kept || !errors.Is(err, errUnauthorized) {
+		return err
+	}
+	if cs, _, err = u.openClassic(ctx, client, cfg, siteInternalRef, cs); err != nil {
+		return err
+	}
+	return fn(cs)
+}
+
+// openClassic returns the integration's kept session, or logs in when there is none, when it
+// was opened with other settings, or when it is the one the controller rejected.
+func (u *UniFiProvider) openClassic(ctx context.Context, client *http.Client, cfg store.Integration, siteInternalRef string, rejected *classicSession) (cs *classicSession, kept bool, err error) {
+	u.mu.Lock()
+	l := u.logins[cfg.ID]
+	if l == nil {
+		l = &classicLogin{}
+		if u.logins == nil {
+			u.logins = make(map[int64]*classicLogin)
+		}
+		u.logins[cfg.ID] = l
+	}
+	u.mu.Unlock()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if s := l.session; s != nil && s != rejected && s.root == unifiRootURL(cfg.BaseURL) && s.siteRef == siteInternalRef &&
+		s.username == cfg.LocalUsername && s.password == cfg.LocalPassword {
+		return s, true, nil
+	}
+	l.session = nil
+	if cs, err = u.loginClassic(ctx, client, cfg, siteInternalRef); err != nil {
+		return nil, false, err
+	}
+	l.session = cs
+	return cs, false, nil
 }
 
 func (u *UniFiProvider) loginClassic(ctx context.Context, client *http.Client, cfg store.Integration, siteInternalRef string) (*classicSession, error) {
@@ -742,6 +804,8 @@ func (u *UniFiProvider) loginClassic(ctx context.Context, client *http.Client, c
 			csrfToken: resp.Header.Get("X-Csrf-Token"),
 			siteRef:   siteInternalRef,
 			isUniFiOS: a.unifiOS,
+			username:  cfg.LocalUsername,
+			password:  cfg.LocalPassword,
 		}, nil
 	}
 	return nil, loginErr
@@ -785,6 +849,9 @@ func (cs *classicSession) do(ctx context.Context, client *http.Client, method, r
 		if len(msg) > 160 {
 			msg = msg[:160]
 		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			return fmt.Errorf("classic %s %s returned %w: %s", method, relPath, errUnauthorized, msg)
+		}
 		return fmt.Errorf("classic %s %s returned %d: %s", method, relPath, resp.StatusCode, msg)
 	}
 	if out != nil && len(raw) > 0 {
@@ -801,12 +868,7 @@ func (cs *classicSession) cookieHeader() string {
 	return strings.Join(parts, "; ")
 }
 
-func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Client, cfg store.Integration, siteInternalRef string, snap *store.SnapshotPayload) error {
-	cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
-	if err != nil {
-		return err
-	}
-
+func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Client, cfg store.Integration, cs *classicSession, snap *store.SnapshotPayload) error {
 	// 1. Network configs (for VLAN/CIDR IPAM sync and resolving port native_networkconf_id -> names).
 	netNameByID := make(map[string]string)
 	netVLANByID := make(map[string]string)
@@ -1471,20 +1533,18 @@ func (u *UniFiProvider) ExecuteAction(ctx context.Context, client *http.Client, 
 		if strings.TrimSpace(req.MAC) == "" {
 			return ActionResult{Status: "error"}, errors.New("device MAC address is required for locate LED")
 		}
-		cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
-		if err != nil {
-			return ActionResult{Status: "error"}, err
-		}
 		cmd := "set-locate"
 		msg := "Locate LED enabled"
 		if !req.Enable {
 			cmd = "unset-locate"
 			msg = "Locate LED disabled"
 		}
-		if err := cs.do(ctx, client, http.MethodPost, "/cmd/devmgr", map[string]string{
-			"cmd": cmd,
-			"mac": strings.ToLower(strings.TrimSpace(req.MAC)),
-		}, nil); err != nil {
+		if err := u.withClassic(ctx, client, cfg, siteInternalRef, func(cs *classicSession) error {
+			return cs.do(ctx, client, http.MethodPost, "/cmd/devmgr", map[string]string{
+				"cmd": cmd,
+				"mac": strings.ToLower(strings.TrimSpace(req.MAC)),
+			}, nil)
+		}); err != nil {
 			return ActionResult{Status: "error"}, err
 		}
 		return ActionResult{Status: "ok", Message: msg}, nil
@@ -1497,8 +1557,10 @@ func (u *UniFiProvider) ExecuteAction(ctx context.Context, client *http.Client, 
 		if req.Enable {
 			mode = "auto"
 		}
-		if err := u.updateClassicPortOverride(ctx, client, cfg, siteInternalRef, req.MAC, req.PortIdx, func(ov map[string]any) {
-			ov["poe_mode"] = mode
+		if err := u.withClassic(ctx, client, cfg, siteInternalRef, func(cs *classicSession) error {
+			return cs.updatePortOverride(ctx, client, req.MAC, req.PortIdx, func(ov map[string]any) {
+				ov["poe_mode"] = mode
+			})
 		}); err != nil {
 			return ActionResult{Status: "error"}, err
 		}
@@ -1509,8 +1571,10 @@ func (u *UniFiProvider) ExecuteAction(ctx context.Context, client *http.Client, 
 			return ActionResult{Status: "error"}, errors.New("device MAC and port index are required for port enable/disable")
 		}
 		disabled := !req.Enable
-		if err := u.updateClassicPortOverride(ctx, client, cfg, siteInternalRef, req.MAC, req.PortIdx, func(ov map[string]any) {
-			ov["disabled"] = disabled
+		if err := u.withClassic(ctx, client, cfg, siteInternalRef, func(cs *classicSession) error {
+			return cs.updatePortOverride(ctx, client, req.MAC, req.PortIdx, func(ov map[string]any) {
+				ov["disabled"] = disabled
+			})
 		}); err != nil {
 			return ActionResult{Status: "error"}, err
 		}
@@ -1524,15 +1588,13 @@ func (u *UniFiProvider) ExecuteAction(ctx context.Context, client *http.Client, 
 		if req.OutletIdx < 1 || strings.TrimSpace(req.MAC) == "" {
 			return ActionResult{Status: "error"}, errors.New("device MAC and outlet index are required for outlet power cycle")
 		}
-		cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
-		if err != nil {
-			return ActionResult{Status: "error"}, err
-		}
-		if err := cs.do(ctx, client, http.MethodPost, "/cmd/devmgr", map[string]any{
-			"cmd":      "power-cycle",
-			"mac":      strings.ToLower(strings.TrimSpace(req.MAC)),
-			"port_idx": req.OutletIdx,
-		}, nil); err != nil {
+		if err := u.withClassic(ctx, client, cfg, siteInternalRef, func(cs *classicSession) error {
+			return cs.do(ctx, client, http.MethodPost, "/cmd/devmgr", map[string]any{
+				"cmd":      "power-cycle",
+				"mac":      strings.ToLower(strings.TrimSpace(req.MAC)),
+				"port_idx": req.OutletIdx,
+			}, nil)
+		}); err != nil {
 			return ActionResult{Status: "error"}, err
 		}
 		return ActionResult{Status: "ok", Message: fmt.Sprintf("Power-cycled outlet %d", req.OutletIdx)}, nil
@@ -1541,7 +1603,9 @@ func (u *UniFiProvider) ExecuteAction(ctx context.Context, client *http.Client, 
 		if req.OutletIdx < 1 || strings.TrimSpace(req.MAC) == "" {
 			return ActionResult{Status: "error"}, errors.New("device MAC and outlet index are required for outlet toggle")
 		}
-		if err := u.updateClassicOutletOverride(ctx, client, cfg, siteInternalRef, req.MAC, req.OutletIdx, req.Enable); err != nil {
+		if err := u.withClassic(ctx, client, cfg, siteInternalRef, func(cs *classicSession) error {
+			return cs.updateOutletOverride(ctx, client, req.MAC, req.OutletIdx, req.Enable)
+		}); err != nil {
 			return ActionResult{Status: "error"}, err
 		}
 		label := "OFF"
@@ -1593,24 +1657,18 @@ func (u *UniFiProvider) executeClientAction(ctx context.Context, client *http.Cl
 	if mac == "" {
 		return ActionResult{Status: "error"}, errors.New("client ID or MAC address is required")
 	}
-	cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
-	if err != nil {
-		return ActionResult{Status: "error"}, err
-	}
-	if err := cs.do(ctx, client, http.MethodPost, "/cmd/stamgr", map[string]string{
-		"cmd": classicCmd,
-		"mac": mac,
-	}, nil); err != nil {
+	if err := u.withClassic(ctx, client, cfg, siteInternalRef, func(cs *classicSession) error {
+		return cs.do(ctx, client, http.MethodPost, "/cmd/stamgr", map[string]string{
+			"cmd": classicCmd,
+			"mac": mac,
+		}, nil)
+	}); err != nil {
 		return ActionResult{Status: "error"}, err
 	}
 	return ActionResult{Status: "ok", Message: okMsg}, nil
 }
 
-func (u *UniFiProvider) updateClassicPortOverride(ctx context.Context, client *http.Client, cfg store.Integration, siteInternalRef, mac string, portIdx int, mutate func(map[string]any)) error {
-	cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
-	if err != nil {
-		return err
-	}
+func (cs *classicSession) updatePortOverride(ctx context.Context, client *http.Client, mac string, portIdx int, mutate func(map[string]any)) error {
 	devID, overrides, err := cs.fetchDeviceOverrides(ctx, client, mac, "port_overrides")
 	if err != nil {
 		return err
@@ -1636,11 +1694,7 @@ func (u *UniFiProvider) updateClassicPortOverride(ctx context.Context, client *h
 	}, nil)
 }
 
-func (u *UniFiProvider) updateClassicOutletOverride(ctx context.Context, client *http.Client, cfg store.Integration, siteInternalRef, mac string, outletIdx int, relayState bool) error {
-	cs, err := u.loginClassic(ctx, client, cfg, siteInternalRef)
-	if err != nil {
-		return err
-	}
+func (cs *classicSession) updateOutletOverride(ctx context.Context, client *http.Client, mac string, outletIdx int, relayState bool) error {
 	devID, overrides, err := cs.fetchDeviceOverrides(ctx, client, mac, "outlet_overrides")
 	if err != nil {
 		return err

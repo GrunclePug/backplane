@@ -139,6 +139,9 @@ func dialWSWithHeaders(ctx context.Context, rawURL string, insecureTLS, requireT
 
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		_ = conn.Close()
+		if resp.StatusCode == http.StatusUnauthorized {
+			return nil, fmt.Errorf("websocket upgrade rejected with %w", errUnauthorized)
+		}
 		return nil, fmt.Errorf("websocket upgrade rejected with HTTP %d", resp.StatusCode)
 	}
 	sum := sha1.Sum([]byte(wsKey + wsGUID))

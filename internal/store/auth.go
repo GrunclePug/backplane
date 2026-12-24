@@ -1629,6 +1629,12 @@ func (s *Store) UpdateAudit(ctx context.Context, id int64, status, detail string
 	return nil
 }
 
+// PruneAudit deletes audit entries recorded before cutoff.
+func (s *Store) PruneAudit(ctx context.Context, cutoff time.Time) error {
+	_, err := s.write.ExecContext(ctx, `DELETE FROM audit_log WHERE created_at < ?`, cutoff.UTC())
+	return err
+}
+
 // ListAudit returns the most recent audit entries up to limit.
 func (s *Store) ListAudit(ctx context.Context, limit int) ([]AuditEntry, error) {
 	if limit <= 0 || limit > 500 {

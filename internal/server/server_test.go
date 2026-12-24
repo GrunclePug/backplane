@@ -1523,3 +1523,45 @@ func TestBlueprintBoundaryAndHTMXInspectorFlows(t *testing.T) {
 		t.Fatalf("expected HTMX full-rack mount to render inline error message, got %d", rec.Code)
 	}
 }
+
+func TestIntegrationsPageShowsTrueLastSync(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	cookie := setupAdminCookie(t, srv)
+	ints, err := st.ListIntegrations(t.Context())
+	if err != nil || len(ints) != 1 {
+		t.Fatalf("integrations = %v, %v", ints, err)
+	}
+	if err := st.SetIntegrationLastSync(t.Context(), ints[0].ID, time.Now().UTC().Add(-5*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	showsStored := func() bool {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/integrations", nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /integrations = %d", rec.Code)
+		}
+		return strings.Contains(rec.Body.String(), "Synced 5h ago")
+	}
+	if showsStored() {
+		t.Fatal("the page shows the stored time although a newer one is in memory")
+	}
+	srv.ints.Live().Delete(ints[0].ID) // as after a restart
+	if !showsStored() {
+		t.Fatal("the page doesn't fall back to the stored time")
+	}
+}
+
+func TestUnknownActionResultIsNotASuccess(t *testing.T) {
+	for _, tt := range []struct {
+		status, ok, bad string
+	}{
+		{"ok", "msg", ""}, {"running", "msg", ""}, {"unknown", "", "msg"},
+	} {
+		if ok, bad := splitActionOutcome(integrations.ActionResult{Status: tt.status, Message: "msg"}, nil); ok != tt.ok || bad != tt.bad {
+			t.Errorf("%s: %q, %q; want %q, %q", tt.status, ok, bad, tt.ok, tt.bad)
+		}
+	}
+}

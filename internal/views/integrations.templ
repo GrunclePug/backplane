@@ -71,7 +71,11 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 								</div>
 								<div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
 									<span class="text-faint">
-										Synced { FormatAgo(it.LastSyncAt) }
+										if hasSt && st.LastSuccessAt != nil {
+											Synced { FormatAgo(st.LastSuccessAt) }
+										} else {
+											Synced { FormatAgo(it.LastSyncAt) }
+										}
 										if hasSt && st.WarmedUp {
 											<span class="ml-2 text-mute">({ strconv.Itoa(st.DeviceCount) } devices)</span>
 										}

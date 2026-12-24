@@ -171,12 +171,24 @@ func (s *Store) DeleteIntegration(ctx context.Context, id int64) error {
 	return s.ResolveOrphanIncidents(ctx)
 }
 
-// SetIntegrationSyncStatus records the timestamp and optional error of the most recent sync.
-func (s *Store) SetIntegrationSyncStatus(ctx context.Context, id int64, syncErr string) error {
+// SetIntegrationSyncStatus records the outcome of a poll and when the integration last
+// answered (zero if it hasn't since startup). It changes the row only for a different outcome
+// or a first answer: polls run every few seconds, and their live data stays in memory.
+func (s *Store) SetIntegrationSyncStatus(ctx context.Context, id int64, lastSuccess time.Time, syncErr string) error {
+	last := sql.NullTime{Time: lastSuccess, Valid: !lastSuccess.IsZero()}
 	_, err := s.write.ExecContext(ctx,
-		`UPDATE integrations SET last_sync_at = ?, last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		time.Now().UTC(), syncErr, id,
+		`UPDATE integrations
+		 SET last_sync_at = COALESCE(?, last_sync_at), last_error = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ? AND (last_error != ? OR (last_sync_at IS NULL AND ?))`,
+		last, syncErr, id, syncErr, last.Valid,
 	)
+	return err
+}
+
+// SetIntegrationLastSync records when an integration last answered, for one whose live data
+// is about to be dropped from memory.
+func (s *Store) SetIntegrationLastSync(ctx context.Context, id int64, lastSuccess time.Time) error {
+	_, err := s.write.ExecContext(ctx, `UPDATE integrations SET last_sync_at = ? WHERE id = ?`, lastSuccess, id)
 	return err
 }
 

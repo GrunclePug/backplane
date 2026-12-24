@@ -600,7 +600,8 @@ type pveTaskStatus struct {
 }
 
 // ExecuteAction runs start, stop, shutdown, or reboot on a Proxmox QEMU VM or LXC container
-// and polls the returned task UPID up to 12 seconds to verify completion.
+// and polls the returned task UPID up to 12 seconds to verify completion. A task whose status
+// can't be read by then has the status "unknown".
 func (p *ProxmoxProvider) ExecuteAction(ctx context.Context, client *http.Client, cfg store.Integration, req ActionRequest) (ActionResult, error) {
 	if req.ExternalID == "" || req.VMID <= 0 {
 		return ActionResult{Status: "error"}, errors.New("proxmox node and VMID are required")
@@ -651,11 +652,18 @@ func (p *ProxmoxProvider) waitForUPID(ctx context.Context, client *http.Client, 
 	ticker := time.NewTicker(400 * time.Millisecond)
 	defer ticker.Stop()
 
+	// readErr is why the task's status isn't known. Until the first answer, it isn't.
+	readErr := errors.New("no answer in time")
 	checkOnce := func() (ActionResult, bool, error) {
 		var st pveEnvelope[pveTaskStatus]
 		if _, err := p.doJSON(waitCtx, client, cfg, http.MethodGet, statusPath, &st); err != nil {
+			// A check cut off by our own time limit says nothing new about the task.
+			if waitCtx.Err() == nil {
+				readErr = err
+			}
 			return ActionResult{}, false, nil
 		}
+		readErr = nil
 		if strings.EqualFold(st.Data.Status, "stopped") {
 			if strings.EqualFold(st.Data.ExitStatus, "OK") {
 				return ActionResult{
@@ -683,6 +691,13 @@ func (p *ProxmoxProvider) waitForUPID(ctx context.Context, client *http.Client, 
 	for {
 		select {
 		case <-waitCtx.Done():
+			if readErr != nil {
+				return ActionResult{
+					Status:  "unknown",
+					TaskID:  upid,
+					Message: fmt.Sprintf("Proxmox %s %d (%s): %s was sent, but its result is unknown (task %s): %v", gtype, vmid, node, op, upid, readErr),
+				}, nil
+			}
 			return ActionResult{
 				Status:  "running",
 				TaskID:  upid,

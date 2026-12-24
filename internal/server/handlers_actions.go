@@ -49,6 +49,9 @@ func splitActionOutcome(res integrations.ActionResult, err error) (string, strin
 	if err != nil {
 		return "", err.Error()
 	}
+	if res.Status == "unknown" {
+		return "", res.Message // nobody confirmed it, so don't show it as a success
+	}
 	return res.Message, ""
 }
 

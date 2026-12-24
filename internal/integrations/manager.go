@@ -137,6 +137,10 @@ func (m *Manager) ReloadIntegration(ctx context.Context, id int64) {
 	it, err := m.store.GetIntegration(ctx, id)
 	if err != nil || !it.Enabled {
 		m.stopWorker(id)
+		// The page shows the stored time once the live data is gone.
+		if snap, ok := m.live.Snapshot(id); ok && !snap.LastSuccessAt.IsZero() {
+			_ = m.store.SetIntegrationLastSync(ctx, id, snap.LastSuccessAt)
+		}
 		m.live.Delete(id)
 		if m.broker != nil {
 			m.broker.Publish("live", fmt.Sprintf("integration:%d", id))
@@ -282,7 +286,7 @@ func (m *Manager) syncWorkerOnce(ctx context.Context, w *integrationWorker) erro
 	if !ok {
 		err := fmt.Errorf("unknown provider %q", w.cfg.Kind)
 		snap := m.live.MarkFailure(w.cfg.ID, w.cfg.SiteID, err)
-		_ = m.store.SetIntegrationSyncStatus(ctx, w.cfg.ID, err.Error())
+		_ = m.store.SetIntegrationSyncStatus(ctx, w.cfg.ID, snap.LastSuccessAt, err.Error())
 		m.reportPoll(ctx, w.cfg, snap)
 		return err
 	}
@@ -301,7 +305,7 @@ func (m *Manager) syncWorkerOnce(ctx context.Context, w *integrationWorker) erro
 	}
 	if err != nil {
 		snap := m.live.MarkFailure(w.cfg.ID, w.cfg.SiteID, err)
-		_ = m.store.SetIntegrationSyncStatus(ctx, w.cfg.ID, err.Error())
+		_ = m.store.SetIntegrationSyncStatus(ctx, w.cfg.ID, snap.LastSuccessAt, err.Error())
 		m.reportPoll(ctx, w.cfg, snap)
 		if m.broker != nil {
 			m.broker.Publish("live", fmt.Sprintf("integration:%d", w.cfg.ID))
@@ -318,7 +322,7 @@ func (m *Manager) syncWorkerOnce(ctx context.Context, w *integrationWorker) erro
 			syncStatusErr = syncStatusErr[:300]
 		}
 	}
-	_ = m.store.SetIntegrationSyncStatus(ctx, w.cfg.ID, syncStatusErr)
+	_ = m.store.SetIntegrationSyncStatus(ctx, w.cfg.ID, next.LastSuccessAt, syncStatusErr)
 
 	m.reportPoll(ctx, w.cfg, next)
 
@@ -363,7 +367,7 @@ func (m *Manager) SyncOne(ctx context.Context, it store.Integration) error {
 	if !ok {
 		err := fmt.Errorf("unknown provider %q", it.Kind)
 		snap := m.live.MarkFailure(it.ID, it.SiteID, err)
-		_ = m.store.SetIntegrationSyncStatus(ctx, it.ID, err.Error())
+		_ = m.store.SetIntegrationSyncStatus(ctx, it.ID, snap.LastSuccessAt, err.Error())
 		m.reportPoll(ctx, it, snap)
 		return err
 	}
@@ -380,7 +384,7 @@ func (m *Manager) SyncOne(ctx context.Context, it store.Integration) error {
 	payload, err := prov.Poll(pollCtx, client, it, prevPtr)
 	if err != nil {
 		snap := m.live.MarkFailure(it.ID, it.SiteID, err)
-		_ = m.store.SetIntegrationSyncStatus(ctx, it.ID, err.Error())
+		_ = m.store.SetIntegrationSyncStatus(ctx, it.ID, snap.LastSuccessAt, err.Error())
 		m.reportPoll(ctx, it, snap)
 		return err
 	}
@@ -390,7 +394,7 @@ func (m *Manager) SyncOne(ctx context.Context, it store.Integration) error {
 	if len(payload.PartialErrors) > 0 {
 		syncErr = "partial: " + strings.Join(payload.PartialErrors, "; ")
 	}
-	_ = m.store.SetIntegrationSyncStatus(ctx, it.ID, syncErr)
+	_ = m.store.SetIntegrationSyncStatus(ctx, it.ID, next.LastSuccessAt, syncErr)
 
 	m.reportPoll(ctx, it, next)
 	if m.broker != nil {
@@ -516,6 +520,10 @@ func (m *Manager) TestConnection(ctx context.Context, cfg store.Integration) (st
 	prov, ok := m.providers[cfg.Kind]
 	if !ok {
 		return store.SnapshotPayload{}, fmt.Errorf("unknown provider %q", cfg.Kind)
+	}
+	if cfg.Kind == "unifi" {
+		// A kept session would hide credentials that stopped working, so a test logs in itself.
+		prov = &UniFiProvider{}
 	}
 	client := newHTTPClient(cfg.InsecureTLS, 12*time.Second)
 	defer closeClientIdle(client)
