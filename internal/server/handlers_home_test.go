@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -326,6 +327,44 @@ func TestUpdateClick(t *testing.T) {
 			t.Errorf("with the code a refusal must not have used up = %q", got)
 		}
 	})
+}
+
+func TestHomeRefresh(t *testing.T) {
+	t.Parallel()
+	checks := func(e *homeEnv) (out []string) {
+		jobs, err := e.st.ListFleetJobs(t.Context(), 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			if j.Kind == "status" {
+				out = append(out, j.HostName+" "+j.TargetRef)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	e := newHomeEnv(t, false, nil) // looking needs no HTTPS
+	e.add(box(1, "pc"))
+	e.add(box(2, "guest", readOnly))
+	e.add(box(3, "old", disabled))
+	busy := e.add(box(4, "busy"))
+	if _, err := e.st.CreateFleetJob(t.Context(), store.FleetJob{HostID: busy.ID, Kind: "tend_run", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.post("/home/refresh", nil); got != "went to /" {
+		t.Errorf("refresh = %q", got)
+	}
+	if got, want := checks(e), []string{"guest ", "pc probe-sudo"}; !slices.Equal(got, want) {
+		t.Errorf("checked %q, want %q", got, want)
+	}
+
+	if _, err := e.st.LockSession(t.Context(), e.cookie.Value); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.post("/home/refresh", nil); !strings.HasPrefix(got, "423: ") || len(checks(e)) != 2 {
+		t.Errorf("refresh while locked = %q, checks %q", got, checks(e))
+	}
 }
 
 func TestHomeAndMachinePages(t *testing.T) {

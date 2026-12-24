@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/grunclepug/backplane/internal/fleet"
+	"github.com/grunclepug/backplane/internal/integrations"
 	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
 	"github.com/grunclepug/backplane/internal/views"
@@ -455,6 +456,35 @@ func TestHomeDecisionOrder(t *testing.T) {
 	}
 }
 
+func TestHomeLastChecked(t *testing.T) {
+	ago := func(d time.Duration) func(*store.ManagedHostWithStatus) {
+		return snap(func(s *store.ManagedHostSnapshot) { s.CheckedAt = homeNow.Add(-d) })
+	}
+	unchecked := func(h *store.ManagedHostWithStatus) { h.Snapshot = nil }
+	asked := func(d time.Duration) integrations.System {
+		return integrations.System{Product: integrations.ProductTrueNAS, Name: "vault", Asked: homeNow.Add(-d)}
+	}
+	for _, tt := range []struct {
+		name, checked string
+		checking      bool
+		systems       []integrations.System
+		in            homeInput
+	}{
+		{"nothing there", "", false, nil, input()},
+		{"never checked", "", false, []integrations.System{{Name: "new"}}, input(box(1, "pc", unchecked))},
+		{"the one that waits longest", "Last checked today at 07:10.", false, nil, input(box(1, "pc", ago(20*time.Minute)), box(2, "nas", packages(3), ago(50*time.Minute)))},
+		{"a system waits longest", "Last checked today at 07:30.", false, []integrations.System{asked(30 * time.Minute)}, input(box(1, "pc", ago(20*time.Minute)))},
+		{"one that is turned off in Backplane isn't checked", "Last checked today at 07:40.", false, nil, input(box(1, "pc", ago(20*time.Minute)), box(2, "old", disabled, ago(50*time.Hour)))},
+		{"checking", "Last checked today at 07:40.", true, nil, input(box(1, "pc", ago(20*time.Minute), job("status", "running")))},
+		{"updating isn't checking", "Last checked today at 07:40.", false, nil, input(box(1, "pc", ago(20*time.Minute), job("tend_run", "running")))},
+	} {
+		tt.in.systems = tt.systems
+		if d := buildHome(tt.in); d.Checked != tt.checked || d.Checking != tt.checking {
+			t.Errorf("%s: %q, checking %v", tt.name, d.Checked, d.Checking)
+		}
+	}
+}
+
 func TestHomeHeadline(t *testing.T) {
 	acked := []store.AlertEvent{
 		{ID: 1, SourceKey: "probe:1", Title: "Router is down", Acknowledged: true},
@@ -466,9 +496,9 @@ func TestHomeHeadline(t *testing.T) {
 		in             homeInput
 	}{
 		{"no machine yet", "Add your first machine.", []string{"Run one line on it. From then on, Backplane shows what it needs and updates it."}, input()},
-		{"all fine", "Everything is up to date.", []string{"Last checked today at 07:10."},
+		{"all fine", "Everything is up to date.", nil,
 			input(box(1, "pc"), box(2, "nas", nightly, snap(func(s *store.ManagedHostSnapshot) { s.CheckedAt = homeNow.Add(-50 * time.Minute) })))},
-		{"all fine next to a machine that is turned off in Backplane", "Everything is up to date.", []string{"Last checked today at 07:40."},
+		{"all fine next to a machine that is turned off in Backplane", "Everything is up to date.", nil,
 			input(box(1, "pc"), box(2, "old", disabled), box(3, "idea", planned))},
 		{"updates due tonight", "Nothing needs you.", nil, input(box(1, "nas", nightly, packages(3)))},
 		{"only updates", "Updates are ready.", nil, input(box(1, "pc", packages(3)))},
@@ -477,7 +507,7 @@ func TestHomeHeadline(t *testing.T) {
 		{"updating", "Updating pc.", nil, input(box(1, "pc", job("tend_run", "running")), box(2, "laptop"))},
 		{"updating several", "Updating pc, laptop and nas.", nil,
 			input(box(1, "pc", job("tend_run", "running")), box(2, "laptop", job("tend_run", "queued")), box(3, "nas", job("tend_run", "queued")))},
-		{"a check is running", "Everything is up to date.", []string{"Last checked today at 07:40."}, input(box(1, "pc", job("status", "running")))},
+		{"a check is running", "Everything is up to date.", nil, input(box(1, "pc", job("status", "running")))},
 		{"one is off", "Nothing needs you.", []string{"laptop is off and gets checked when it's back."}, input(box(1, "pc"), box(2, "laptop", gone(time.Hour)))},
 		{"two are off", "Nothing needs you.", []string{"pc and laptop are off and get checked when they're back."}, input(box(1, "pc", gone(time.Hour)), box(2, "laptop", gone(time.Hour)))},
 		{"one that should be on isn't", "Nothing needs you.", nil, input(box(1, "nas", nightly, gone(20*time.Minute)))},

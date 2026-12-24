@@ -84,8 +84,8 @@ func TestHomeHeadlineWithSystems(t *testing.T) {
 		hosts          []store.ManagedHostWithStatus
 		system         integrations.System
 	}{
-		{"all fine", "Everything is up to date.", []string{"Last checked today at 07:40."}, pc, system(tn, "nas-01", nil)},
-		{"no machine", "Everything is up to date.", []string{"Last checked today at 07:40."}, nil, system(tn, "nas-01", nil)},
+		{"all fine", "Everything is up to date.", nil, pc, system(tn, "nas-01", nil)},
+		{"no machine", "Everything is up to date.", nil, nil, system(tn, "nas-01", nil)},
 		{"a Proxmox VE node", "Nothing needs you.", nil, pc, system(pve, "pve-01", nil)},
 		{"a restart", "Nothing needs you.", nil, pc, system(tn, "nas-01", func(s *integrations.System) { s.Restart = true })},
 		{"not asked yet", "Nothing needs you.", nil, nil, integrations.System{Product: tn, Name: "nas-01"}},

@@ -777,6 +777,13 @@ func TestBrowser(t *testing.T) {
 				}
 			}
 		}
+		env.run(t, chromedp.EmulateViewport(390, 900))
+		if got := eval[int64](t, env, `(() => {
+			for (const name of document.querySelectorAll(".unit-name")) name.textContent = "a-device-with-a-name-that-takes-more-than-a-phone";
+			return document.documentElement.scrollWidth;
+		})()`); got > 390 {
+			t.Errorf("a long name makes the home page %d wide on a phone", got)
+		}
 		env.run(t, chromedp.ResetViewport())
 		if problems := env.takeProblems(); len(problems) > 0 {
 			t.Errorf("browser console/CSP problems:\n%s", strings.Join(problems, "\n"))
@@ -834,6 +841,33 @@ func TestBrowser(t *testing.T) {
 		env.waitJS(t, `document.querySelector('[data-machine="attic"] [role="switch"]').getAttribute("aria-checked") === "false"`, "switch off without a code")
 		if saved() {
 			t.Error("nightly updates are still on")
+		}
+	})
+
+	t.Run("refresh checks the machines without asking for a code", func(t *testing.T) {
+		env.open(t, "/")
+		env.exec(t, `(() => {
+			window.__bp = { swaps: 0, button: document.querySelector(".refresh") };
+			document.addEventListener("htmx:after:swap", (e) => { if (e.target?.id === "home-live") window.__bp.swaps++; });
+			window.__bp.button.focus();
+			window.__bp.button.click();
+		})()`)
+		env.waitJS(t, `window.__bp.swaps >= 1 && document.querySelector('.refresh[aria-busy="false"]')`, "page after the checks")
+		if !eval[bool](t, env, `document.activeElement === window.__bp.button && document.getElementById("bp-confirm-modal").hidden`) {
+			t.Error("the button lost the focus, or asked for something")
+		}
+		jobs, err := env.st.ListFleetJobs(ctx, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked := map[string]bool{}
+		for _, j := range jobs {
+			if j.Kind == "status" && j.Actor == "browseradmin" {
+				checked[j.HostName] = true
+			}
+		}
+		if !checked["studio"] || !checked["attic"] {
+			t.Errorf("checked %v, want studio and attic", checked)
 		}
 	})
 

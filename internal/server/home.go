@@ -518,6 +518,10 @@ func headline(data *views.HomeData, now time.Time, machines []homeMachine, syste
 		if m.reachable() && m.v.RebootRequired {
 			restart = append(restart, m.Host.Name)
 		}
+		if !m.Host.Enabled || m.Host.RackMode == "blueprint" {
+			continue
+		}
+		data.Checking = data.Checking || m.ActiveJob != nil && m.ActiveJob.Kind == "status"
 		if m.Snapshot != nil && (oldest.IsZero() || m.Snapshot.CheckedAt.Before(oldest)) {
 			oldest = m.Snapshot.CheckedAt
 		}
@@ -527,8 +531,8 @@ func headline(data *views.HomeData, now time.Time, machines []homeMachine, syste
 	}
 	for _, s := range systems {
 		calm = calm && upToDate(s)
-		if oldest.IsZero() || s.Answered.Before(oldest) {
-			oldest = s.Answered
+		if !s.Asked.IsZero() && (oldest.IsZero() || s.Asked.Before(oldest)) {
+			oldest = s.Asked
 		}
 	}
 	n := waiting(*data)
@@ -559,8 +563,8 @@ func headline(data *views.HomeData, now time.Time, machines []homeMachine, syste
 	if len(handled) > 0 {
 		data.Notes = append(data.Notes, "You're on it: "+strings.Join(handled, "; ")+".")
 	}
-	if len(data.Notes) == 0 && calm && !oldest.IsZero() {
-		data.Notes = append(data.Notes, "Last checked "+views.Clock(oldest, now)+".")
+	if !oldest.IsZero() {
+		data.Checked = "Last checked " + views.Clock(oldest, now) + "."
 	}
 }
 

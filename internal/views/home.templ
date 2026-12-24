@@ -12,6 +12,8 @@ import (
 type HomeData struct {
 	Headline  string
 	Notes     []string // sentences below the headline
+	Checked   string   // when the machines and systems were last checked, the one that waits longest
+	Checking  bool     // machines are being checked right now
 	Asks      []HomeAsk
 	Machines  []HomeMachine
 	Systems   []HomeSystem
@@ -101,12 +103,25 @@ templ HomePage(meta PageMeta, data HomeData) {
 templ HomeLive(data HomeData) {
 	<div id="home-todo" class={ "home-todo", templ.KV("home-first", len(data.Machines) == 0 && len(data.Systems) == 0) }>
 		<h1 id="home-headline" class="home-headline" aria-live="polite">{ data.Headline }</h1>
-		<p id="home-notes" class="home-notes">
-			for _, n := range data.Notes {
-				<span>{ n }</span>
-				{ " " }
+		<div class="home-below">
+			<p id="home-notes" class="home-notes">
+				for _, n := range data.Notes {
+					<span>{ n }</span>
+					{ " " }
+				}
+				if data.Checked != "" {
+					<span>{ data.Checked }</span>
+				}
+			</p>
+			if len(data.Machines) > 0 || len(data.Systems) > 0 {
+				<form id="home-refresh" method="POST" action="/home/refresh" hx-post="/home/refresh" hx-swap="none">
+					<button type="submit" class="btn refresh" aria-busy={ strconv.FormatBool(data.Checking) }>
+						<span>Refresh</span>
+						<span>Checking</span>
+					</button>
+				</form>
 			}
-		</p>
+		</div>
 		@homeUpdate(data)
 		<ul id="home-asks" class="asks">
 			for _, a := range data.Asks {

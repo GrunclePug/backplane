@@ -3850,6 +3850,7 @@ button.rack-slot-empty:focus-visible > span {
   /* Home: what to do on the left, the machines where they stand on the right */
   .home {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 40px;
     font-size: 15px;
   }
@@ -3868,9 +3869,49 @@ button.rack-slot-empty:focus-visible > span {
     text-wrap: balance;
   }
 
+  .home-below {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    margin-top: 14px;
+  }
+
+  /* Both labels take the same place, so the button keeps its size */
+  .refresh {
+    display: inline-grid;
+  }
+
+  .refresh > span {
+    display: inline-flex;
+    grid-area: 1 / 1;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+  }
+
+  .refresh > :last-child::before {
+    content: "";
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--color-accent);
+    animation: pulse-live 1.6s ease-in-out infinite;
+  }
+
+  .refresh[aria-busy="false"] > :last-child,
+  .refresh[aria-busy="true"] > :first-child,
+  .htmx-request > .refresh > :first-child {
+    visibility: hidden;
+  }
+
+  .htmx-request > .refresh > :last-child {
+    visibility: visible;
+  }
+
   .home-notes {
     max-width: 62ch;
-    margin-top: 14px;
+    padding-top: 7px;
     color: var(--color-mute);
     font-size: 16px;
   }
@@ -4503,7 +4544,7 @@ button.rack-slot-empty:focus-visible > span {
   /* Beside the rack */
   .desk {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 24px 20px;
     align-items: start;
   }
@@ -4545,7 +4586,7 @@ button.rack-slot-empty:focus-visible > span {
 
   .desk-label {
     display: grid;
-    grid-template-columns: auto 1fr;
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
     column-gap: 11px;
     margin-top: 10px;
@@ -4558,6 +4599,7 @@ button.rack-slot-empty:focus-visible > span {
 
   .stack {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
 

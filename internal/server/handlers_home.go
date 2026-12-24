@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/grunclepug/backplane/internal/fleet"
@@ -102,6 +103,39 @@ func (s *Server) machineData(w http.ResponseWriter, r *http.Request) (views.Flee
 		return *data, true
 	}
 	return views.FleetHostViewData{}, false
+}
+
+// handleHomeRefresh checks every machine and asks every system for updates, without changing anything
+// on them. A machine where something runs already is left alone.
+func (s *Server) handleHomeRefresh(w http.ResponseWriter, r *http.Request) {
+	hosts, err := s.store.ListManagedHostsWithStatus(r.Context())
+	if err != nil {
+		fleetActionReply(w, r, "/", "err", "Couldn't load the machines: "+err.Error())
+		return
+	}
+	var failed error
+	for _, h := range hosts {
+		if !h.Host.Enabled || h.Host.RackMode == "blueprint" || h.ActiveJob != nil {
+			continue
+		}
+		if _, err := s.fleet.EnqueueRefresh(r.Context(), h.Host.ID, currentSession(r).Username, "", h.Host.AllowRemoteApply); err != nil {
+			failed = err
+		}
+	}
+	var wg sync.WaitGroup
+	asked := map[int64]bool{}
+	for _, sys := range s.ints.Systems() {
+		if id := sys.IntegrationID; !asked[id] {
+			asked[id] = true
+			wg.Go(func() { s.ints.CheckUpdates(id) })
+		}
+	}
+	wg.Wait()
+	if failed != nil {
+		fleetActionReply(w, r, "/", "err", "Couldn't check every machine: "+failed.Error())
+		return
+	}
+	fleetActionReply(w, r, "/", "ok", "") // the page shows what came of it
 }
 
 // handleFleetUpdate updates machines at a click. It works out for itself what can run on each of

@@ -139,6 +139,7 @@ func (s *Server) routes() {
 	auth("GET /fleet", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther) // bookmarks from before the home page
 	})
+	auth("POST /home/refresh", s.handleHomeRefresh)
 	auth("POST /systems/{id}/check", s.handleCheckSystem)
 	auth("GET /settings", s.handleSettings)
 	auth("GET /events", s.handleEvents)

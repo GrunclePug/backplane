@@ -154,7 +154,7 @@ Below the buttons are the decisions that are left, most urgent first:
 
 Next to them are your racks, drawn from the front with what you mounted in the [rack studio](#features). Each machine has its state and its own **Update** button. A machine belongs to the rack device of the same name, or to the one you choose in its settings, and a virtual machine is shown under its host. Laptops, desktops and everything without a place in a rack stand below. A rack where nothing is connected, such as a plan, is left out. Click a machine for its last check and update and the nightly switch. **Details** leads to its page, with its packages, dotfiles, planned setup changes, modules, Doctor findings, jobs and settings.
 
-Every machine is checked once an hour (`BACKPLANE_FLEET_POLL_INTERVAL`). One that is off is tried every minute and checked as soon as it answers. With the interval at `0`, only you and nightly updates start checks.
+**Refresh** below the headline checks every machine, TrueNAS and Proxmox VE right away, without changing anything. Otherwise every machine is checked once an hour (`BACKPLANE_FLEET_POLL_INTERVAL`). One that is off is tried every minute and checked as soon as it answers. With the interval at `0`, only you and nightly updates start checks.
 
 ### TrueNAS and Proxmox VE
 
