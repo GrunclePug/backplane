@@ -73,6 +73,9 @@ const (
 	oidPethPsePortDetectStatus = "1.3.6.1.2.1.105.1.1.1.6"
 	oidPethMainPseConsumption  = "1.3.6.1.2.1.105.1.3.1.1.4"
 
+	// BRIDGE-MIB (RFC 4188)
+	oidDot1dBasePortIfIndex = "1.3.6.1.2.1.17.1.4.1.2"
+
 	// LLDP-MIB (IEEE 802.1AB)
 	oidLLDPRemChassisID = "1.0.8802.1.1.2.1.4.1.1.5"
 	oidLLDPRemPortID    = "1.0.8802.1.1.2.1.4.1.1.7"
@@ -523,24 +526,35 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 	})
 
 	// 5. Best-effort PoE (POWER-ETHERNET-MIB).
-	poeAdminByPort := map[int]bool{}
-	poeDeliveringByPort := map[int]bool{}
+	poe := map[poePort]poeState{}
+	walkPoE := func(root string, fn func(*poeState, snmpVarBind)) {
+		if vbs, werr := cli.Walk(ctx, root, 256); werr == nil {
+			for _, vb := range vbs {
+				if port, ok := poePortOf(vb.OID, root); ok {
+					state := poe[port]
+					fn(&state, vb)
+					poe[port] = state
+				}
+			}
+		}
+	}
+	walkPoE(oidPethPsePortAdminEnable, func(s *poeState, vb snmpVarBind) { s.enabled = vb.Int == 1 })
+	walkPoE(oidPethPsePortDetectStatus, func(s *poeState, vb snmpVarBind) { s.active = vb.Int == 3 }) // deliveringPower
+
+	// Which interface has which port number (BRIDGE-MIB): ifIndex by port number.
+	portTable := map[int]int{}
+	if len(poe) > 0 {
+		if vbs, werr := cli.Walk(ctx, oidDot1dBasePortIfIndex, 1024); werr == nil {
+			for _, vb := range vbs {
+				if port, ok := oidLastIndex(vb.OID, oidDot1dBasePortIfIndex); ok {
+					portTable[port] = int(vb.Int)
+				}
+			}
+		}
+	}
+
 	var poeTotalW float64
 	poeKnown := false
-	if vbs, werr := cli.Walk(ctx, oidPethPsePortAdminEnable, 256); werr == nil {
-		for _, vb := range vbs {
-			if portIdx, ok := oidLastIndex(vb.OID, oidPethPsePortAdminEnable); ok {
-				poeAdminByPort[portIdx] = vb.Int == 1
-			}
-		}
-	}
-	if vbs, werr := cli.Walk(ctx, oidPethPsePortDetectStatus, 256); werr == nil {
-		for _, vb := range vbs {
-			if portIdx, ok := oidLastIndex(vb.OID, oidPethPsePortDetectStatus); ok {
-				poeDeliveringByPort[portIdx] = vb.Int == 3 // deliveringPower
-			}
-		}
-	}
 	if vbs, werr := cli.Walk(ctx, oidPethMainPseConsumption, 16); werr == nil && len(vbs) > 0 {
 		for _, vb := range vbs {
 			poeTotalW += float64(vb.Uint)
@@ -668,6 +682,10 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 		lldpPortsOf[idx] = append(lldpPortsOf[idx], port)
 	}
 
+	poeOn := poeByInterface(poe, portTable, func(ifIndex int) bool {
+		return slices.ContainsFunc(physical, func(r *ifRow) bool { return r.idx == ifIndex })
+	})
+
 	p.mu.Lock()
 	prevNet, hasPrevNet := p.prevNet[cfg.ID]
 	p.prevNet[cfg.ID] = snmpNetSample{at: now, rx: curRx, tx: curTx}
@@ -736,8 +754,6 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 		}
 
 		connector := inferSNMPConnector(name, speedMbps)
-		poeEn := poeAdminByPort[portNum] || poeAdminByPort[r.idx]
-		poeAct := poeDeliveringByPort[portNum] || poeDeliveringByPort[r.idx]
 
 		var neighbour lldpNeighbour
 		if at := lldpPortsOf[r.idx]; len(at) == 1 { // two ports can't be one interface
@@ -755,8 +771,8 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 			SpeedMbps:        speedMbps,
 			MaxSpeedMbps:     max(speedMbps, 1000),
 			Connector:        connector,
-			PoEEnabled:       poeEn || poeAct,
-			PoEActive:        poeAct,
+			PoEEnabled:       poeOn[r.idx].enabled || poeOn[r.idx].active,
+			PoEActive:        poeOn[r.idx].active,
 			RxBps:            rxBps,
 			TxBps:            txBps,
 			LLDPNeighborName: neighbour.name,
