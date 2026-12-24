@@ -359,9 +359,10 @@ func (s *Server) handleSessionActivity(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) buildAccountView(r *http.Request, freshCodes []string) (views.AccountViewData, error) {
+// buildAccountView loads the account page. rawTok is the session of this browser, which differs from
+// the one the request came with when a change has just replaced it.
+func (s *Server) buildAccountView(r *http.Request, rawTok string) (views.AccountViewData, error) {
 	sess := currentSession(r)
-	rawTok := sessionCookieValue(r)
 	u, err := s.store.GetUserByID(r.Context(), sess.UserID)
 	if err != nil {
 		return views.AccountViewData{}, err
@@ -402,20 +403,32 @@ func (s *Server) buildAccountView(r *http.Request, freshCodes []string) (views.A
 		PendingOTPAuthURI:   otpURI,
 		PendingQRSize:       qrSize,
 		PendingQRPath:       qrPath,
-		FreshRecoveryCodes:  freshCodes,
 		Sessions:            sessions,
 		NextURL:             safeRelativeNext(r.URL.Query().Get("next")),
 	}, nil
 }
 
 func (s *Server) handleAccountPage(w http.ResponseWriter, r *http.Request) {
+	s.renderAccount(w, r, sessionCookieValue(r), "", nil)
+}
+
+// renderAccount shows the account page. fresh adds what is only shown once.
+func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, rawTok, flash string, fresh func(*views.AccountViewData)) {
 	w.Header().Set("Cache-Control", "no-store")
-	data, err := s.buildAccountView(r, nil)
+	data, err := s.buildAccountView(r, rawTok)
 	if err != nil {
 		http.Error(w, "load account: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.AccountPage(s.pageMeta(r, "Account", "account"), data))
+	if fresh != nil {
+		fresh(&data)
+	}
+	meta := s.pageMeta(r, "Account", "account")
+	meta.TOTPConfigured, meta.TOTPEnabled = data.TOTPConfigured, data.TOTPEnabled
+	if flash != "" {
+		meta.Flash = flash
+	}
+	s.render(w, r, http.StatusOK, views.AccountPage(meta, data))
 }
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
@@ -633,26 +646,9 @@ func (s *Server) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
 	s.publishSessionRevoked(sess.UserID)
 	s.recordAuditBestEffort(r.Context(), sess.Username, "totp_enabled", "user", sess.Username, "2FA enabled and other sessions revoked", "ok")
 
-	sessions, _ := s.store.ListUserSessions(r.Context(), sess.UserID, newRaw)
-	u, _ := s.store.GetUserByID(r.Context(), sess.UserID)
-	meta := s.pageMeta(r, "Account", "account")
-	meta.TOTPConfigured = true
-	meta.TOTPEnabled = true
-	meta.Flash = "Two-factor codes are on. Save your recovery codes now."
-	s.render(w, r, http.StatusOK, views.AccountPage(meta, views.AccountViewData{
-		TOTPConfigured:      true,
-		TOTPEnabled:         true,
-		TOTPOnLogin:         u.TOTPOnLogin,
-		TOTPOnUnlock:        u.TOTPOnUnlock,
-		TOTPOnFleet:         u.TOTPOnFleet,
-		TOTPOnSensitive:     u.TOTPOnSensitive,
-		HasPIN:              u.HasPIN(),
-		PINLen:              u.PINLen,
-		IdleLockMinutes:     u.IdleLockMinutes,
-		UnusedRecoveryCodes: len(recoveryCodes),
-		FreshRecoveryCodes:  recoveryCodes,
-		Sessions:            sessions,
-	}))
+	s.renderAccount(w, r, newRaw, "Two-factor codes are on. Save your recovery codes now.", func(d *views.AccountViewData) {
+		d.FreshRecoveryCodes = recoveryCodes
+	})
 }
 
 func (s *Server) handleTOTPToggle(w http.ResponseWriter, r *http.Request) {
@@ -750,24 +746,9 @@ func (s *Server) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Request
 	s.publishSessionRevoked(sess.UserID)
 	s.recordAuditBestEffort(r.Context(), sess.Username, "recovery_regen", "user", sess.Username, "recovery codes regenerated and other sessions revoked", "ok")
 
-	sessions, _ := s.store.ListUserSessions(r.Context(), sess.UserID, newRaw)
-	u, _ := s.store.GetUserByID(r.Context(), sess.UserID)
-	meta := s.pageMeta(r, "Account", "account")
-	meta.Flash = "Here are 8 new recovery codes. The old ones no longer work."
-	s.render(w, r, http.StatusOK, views.AccountPage(meta, views.AccountViewData{
-		TOTPConfigured:      u.TOTPConfigured,
-		TOTPEnabled:         u.TOTPEnabled,
-		TOTPOnLogin:         u.TOTPOnLogin,
-		TOTPOnUnlock:        u.TOTPOnUnlock,
-		TOTPOnFleet:         u.TOTPOnFleet,
-		TOTPOnSensitive:     u.TOTPOnSensitive,
-		HasPIN:              u.HasPIN(),
-		PINLen:              u.PINLen,
-		IdleLockMinutes:     u.IdleLockMinutes,
-		UnusedRecoveryCodes: len(codes),
-		FreshRecoveryCodes:  codes,
-		Sessions:            sessions,
-	}))
+	s.renderAccount(w, r, newRaw, "Here are 8 new recovery codes. The old ones no longer work.", func(d *views.AccountViewData) {
+		d.FreshRecoveryCodes = codes
+	})
 }
 
 func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
