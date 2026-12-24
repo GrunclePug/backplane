@@ -139,8 +139,16 @@ func (s *Store) UpdateDevicePortSpec(ctx context.Context, rackID, deviceID, port
 	if speedMbps >= 0 {
 		newSpeed = speedMbps
 	}
+	ids := []int64{portID}
+	cables, err := portCablesTx(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE device_ports SET name = ?, kind = ?, speed_mbps = ? WHERE id = ?`, newName, newKind, newSpeed, portID); err != nil {
 		return fmt.Errorf("update port %d: %w", portID, err)
+	}
+	if err := checkPortCablesTx(ctx, tx, ids, cables); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -350,6 +358,10 @@ func (s *Store) UpdateDevicePortsGroup(ctx context.Context, rackID, deviceID int
 	if strings.TrimSpace(kind) != "" {
 		normKind = NormalizePortKind(kind)
 	}
+	cables, err := portCablesTx(ctx, tx, portIDs)
+	if err != nil {
+		return err
+	}
 	for _, pid := range portIDs {
 		var curKind string
 		var curSpeed int
@@ -379,6 +391,9 @@ func (s *Store) UpdateDevicePortsGroup(ctx context.Context, rackID, deviceID int
 		if _, err := tx.ExecContext(ctx, `UPDATE device_ports SET kind = ?, speed_mbps = ? WHERE id = ?`, nextKind, nextSpeed, pid); err != nil {
 			return fmt.Errorf("update group port %d: %w", pid, err)
 		}
+	}
+	if err := checkPortCablesTx(ctx, tx, portIDs, cables); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

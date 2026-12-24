@@ -62,6 +62,12 @@ func TestCableRefusesPowerToEthernet(t *testing.T) {
 	if got, _ := e.st.GetCableInRack(ctx, rk.ID, list[0].ID); got.PortBID != ports[2].ID || got.CableType != "power" {
 		t.Fatalf("a refused edit changed the cable: %+v", got)
 	}
+
+	// The same goes for the port at the end of a cable.
+	rec = e.do(http.MethodPost, fmt.Sprintf("/racks/%d/devices/%d/ports/%s/update", rk.ID, dev.ID, id(1)), url.Values{"kind": {"rj45"}, "from": {"port"}}, "HX-Request")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "take the cable off PSU 1 before you change its connector") {
+		t.Fatalf("change the connector: %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestSuggestedCableTypes(t *testing.T) {

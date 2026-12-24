@@ -71,8 +71,7 @@ func (s *Store) ListRackCables(ctx context.Context, rackID int64) ([]Cable, erro
 
 // checkCableTx validates c's endpoints against c.RackID, the port sides, the one-cable-per-(port, side) rule and
 // the media, and fills in the defaults of c. c.ID is 0 for a new cable. mismatchBefore is the media problem the
-// cable already has. An edit may keep it or trade powerToData for a lesser one, so that a cable from before this
-// check can be edited and repaired one step at a time.
+// cable already has.
 func checkCableTx(ctx context.Context, tx *sql.Tx, c *Cable, mismatchBefore string) error {
 	if c.PortAID == 0 || c.PortBID == 0 {
 		return errors.New("both cable endpoints are required")
@@ -125,7 +124,7 @@ func checkCableTx(ctx context.Context, tx *sql.Tx, c *Cable, mismatchBefore stri
 			c.CableType = "power"
 		}
 	}
-	if problem := cableMismatch(kindA, kindB, c.CableType); problem != "" && problem != mismatchBefore && mismatchBefore != powerToData {
+	if problem := cableMismatch(kindA, kindB, c.CableType); worsens(mismatchBefore, problem) {
 		return fmt.Errorf("%w: %s", ErrCableMismatch, problem)
 	}
 	c.Color = sanitizeHexColor(c.Color)
