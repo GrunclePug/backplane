@@ -888,8 +888,8 @@ type ManagedHostSnapshot struct {
 	TendAURFlagged      int
 	TendRebootRequired  bool
 	TendServicesPending int
-	TendLockHeld        bool // also true when unknown
-	TendUnknown         bool // the last check couldn't ask tend
+	TendLockHeld        bool
+	TendUnknown         bool // the last check couldn't ask tend, so it may be busy
 	TendJSON            string
 	CompleteAt          *time.Time // last check that got everything it asked for
 	UnreachableSince    *time.Time // first failed check in a row; nil after a good one

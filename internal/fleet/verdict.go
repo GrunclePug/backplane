@@ -301,7 +301,7 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 		v.State, v.Label, v.Tone = "unchecked", "Unchecked", "muted"
 	case !snap.Reachable:
 		v.State, v.Label, v.Tone = "offline", "Offline", "red"
-	case snap.Busy || snap.TendLockHeld && !snap.TendUnknown:
+	case snap.Busy || snap.TendLockHeld:
 		v.State, v.Label, v.Tone = "updating", "Busy", "blue"
 	case snap.TendUnknown:
 		v.State, v.Label, v.Tone = "error", "Unknown", "red"
@@ -376,7 +376,7 @@ func (v HostVerdict) updateMode(item store.ManagedHostWithStatus) (mode, blocked
 		return "", "it's off"
 	case !snap.Reachable:
 		return "", "it can't be checked"
-	case item.ActiveJob.Changing() || snap.Busy || snap.TendLockHeld && !snap.TendUnknown:
+	case item.ActiveJob.Changing() || snap.Busy || snap.TendLockHeld:
 		return "", "something else is running on it"
 	case snap.TendUnknown:
 		return "", "tend didn't answer the last check"

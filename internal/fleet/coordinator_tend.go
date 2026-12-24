@@ -78,9 +78,8 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 		return c.storeTend(host, tend)
 	}
 	if ctx.Err() == nil {
-		// Fail closed: mark tend_lock_held as unknown on hosts known to have tend
-		// so ClearHostReconcile cannot clear reconcile using a stale unlocked flag.
-		_ = c.store.MarkManagedHostTendLockUnknown(context.Background(), host.ID, host.ConfigVersion)
+		// Fail closed, so ClearHostReconcile cannot clear reconcile using a stale unlocked flag.
+		_ = c.store.MarkManagedHostTendUnknown(context.Background(), host.ID, host.ConfigVersion)
 	}
 	return false
 }
@@ -898,9 +897,6 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 
 func (c *Coordinator) execTendRestartService(ctx context.Context, host store.ManagedHost, job store.FleetJob, handle *runningHandle) {
 	serviceName := strings.TrimSpace(job.TargetRef)
-	if serviceName == "" {
-		serviceName = "t3code"
-	}
 	tendBin, _, chk := c.hostTendContext(ctx, host.ID)
 	schemaVer := 0
 	if chk != nil {

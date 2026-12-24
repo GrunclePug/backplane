@@ -344,7 +344,7 @@ func TestParseTargetAURWithAtSignInPkgBase(t *testing.T) {
 	}
 }
 
-func TestFailedTendCheckMarksLockHeldAndApproveErrorSurfacesPushFailure(t *testing.T) {
+func TestFailedTendCheckMarksTendUnknownAndApproveErrorSurfacesPushFailure(t *testing.T) {
 	ctx := context.Background()
 	dotSHA := strings.Repeat("a", 40)
 	aurSHA := strings.Repeat("b", 40)
@@ -401,7 +401,7 @@ func TestFailedTendCheckMarksLockHeldAndApproveErrorSurfacesPushFailure(t *testi
 	waitJobTerminal(t, st, r1.ID)
 
 	// 2. Next refresh has arcus succeed but tend check returns invalid JSON ->
-	// tend_lock_held MUST flip to true (unknown/fail-closed)!
+	// whether tend is busy MUST become unknown (fail-closed)!
 	mu.Lock()
 	tendCheckBadJSON = true
 	mu.Unlock()
@@ -411,8 +411,8 @@ func TestFailedTendCheckMarksLockHeldAndApproveErrorSurfacesPushFailure(t *testi
 	}
 	waitJobTerminal(t, st, r2.ID)
 	snap, err := st.GetManagedHostSnapshot(ctx, host.ID)
-	if err != nil || !snap.TendLockHeld || !snap.TendUnknown {
-		t.Fatalf("expected TendLockHeld=true after failed tend check, got snap=%+v err=%v", snap, err)
+	if err != nil || snap.TendLockHeld || !snap.TendUnknown {
+		t.Fatalf("expected TendUnknown=true after failed tend check, got snap=%+v err=%v", snap, err)
 	}
 
 	// 3. A failed approve-aur job says that the approval wasn't pushed.
@@ -430,7 +430,7 @@ func TestFailedTendCheckMarksLockHeldAndApproveErrorSurfacesPushFailure(t *testi
 	}
 
 	// 4. Advancing Arcus checked_at on a tend host via UpsertManagedHostSnapshot
-	//    invalidates cached tend_lock_held=0 until a fresh tend check succeeds,
+	//    forgets that tend was free until a fresh tend check succeeds,
 	//    so ClearHostReconcile cannot clear using a stale unlocked observation.
 	//    Use an isolated host so step 3's trailing refreshSnapshotQuietly cannot race with direct store writes.
 	host2, err := st.CreateManagedHost(ctx, store.ManagedHost{
@@ -483,7 +483,7 @@ func TestFailedTendCheckMarksLockHeldAndApproveErrorSurfacesPushFailure(t *testi
 		t.Fatal(err)
 	}
 	if err := st.ClearHostReconcile(ctx, host2.ID); err == nil {
-		t.Fatal("expected ClearHostReconcile to fail closed when tend_lock_held was invalidated by Arcus refresh")
+		t.Fatal("expected ClearHostReconcile to fail closed after an Arcus refresh that didn't ask tend")
 	}
 	if err := st.UpdateManagedHostTendSnapshot(ctx, host2.ID, host2.ConfigVersion, store.TendSnapshotUpdate{
 		Version:  "0.1.0",

@@ -241,8 +241,6 @@ func (d FleetHostViewData) state() (lamp, text string) {
 		return lamp, text + "."
 	case !s.Reachable:
 		return "bad", "Backplane can't check it."
-	case v.State == "updating" && !s.Busy && !s.TendLockHeld:
-		return "busy", "Updating."
 	case s.TendUnknown && !s.Busy:
 		return "bad", "tend didn't answer the last check."
 	case s.Busy || s.TendLockHeld:

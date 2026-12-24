@@ -1277,7 +1277,7 @@ func (c *Coordinator) refreshSnapshotQuietly(ctx context.Context, host store.Man
 		return
 	}
 	// Give post-run refresh a full 60s budget so tend check (which runs up to 50s)
-	// never gets cut off mid-flight and leaves tend_lock_held=1.
+	// never gets cut off mid-flight and leaves it unknown whether tend is busy.
 	rCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	_, _, _ = c.check(rCtx, host, false)

@@ -162,7 +162,7 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 			     tend_sudo_probed = 0, tend_sudo_ready = 0,
 			     tend_packages_count = 0, tend_packages_major = 0,
 			     tend_aur_count = 0, tend_aur_flagged = 0,
-			     tend_reboot_required = 0, tend_t3_restart_pending = 0, tend_services_pending = 0, tend_lock_held = 0, tend_silent_since = NULL,
+			     tend_reboot_required = 0, tend_services_pending = 0, tend_lock_held = 0, tend_unknown = 0, tend_silent_since = NULL,
 			     tend_json = '{}'
 			 WHERE host_id = ?`,
 			hostID,
@@ -199,9 +199,9 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 		     tend_aur_count = ?,
 		     tend_aur_flagged = ?,
 		     tend_reboot_required = ?,
-		     tend_t3_restart_pending = 0,
 		     tend_services_pending = ?,
 		     tend_lock_held = ?,
+		     tend_unknown = 0,
 		     tend_silent_since = NULL,
 		     tend_json = ?,
 		     dot_dirty = CASE WHEN ? != 0 THEN ? ELSE dot_dirty END,
@@ -220,13 +220,13 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 	return tx.Commit()
 }
 
-// MarkManagedHostTendLockUnknown sets tend_lock_held=2 when tend couldn't be asked (timeout, SSH
-// failure, truncated output, or parse error), so ClearHostReconcile fails closed
-// until a fresh successful tend check observes lock_held=false.
-func (s *Store) MarkManagedHostTendLockUnknown(ctx context.Context, hostID, expectedConfigVersion int64) error {
+// MarkManagedHostTendUnknown records that tend couldn't be asked (timeout, SSH failure, truncated
+// output, or parse error), so ClearHostReconcile fails closed until a fresh successful tend check
+// observes lock_held=false.
+func (s *Store) MarkManagedHostTendUnknown(ctx context.Context, hostID, expectedConfigVersion int64) error {
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin mark tend lock unknown %d: %w", hostID, err)
+		return fmt.Errorf("begin mark tend unknown %d: %w", hostID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -244,10 +244,10 @@ func (s *Store) MarkManagedHostTendLockUnknown(ctx context.Context, hostID, expe
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE managed_host_snapshots SET tend_lock_held = 2, tend_silent_since = COALESCE(tend_silent_since, ?) WHERE host_id = ?`,
+		`UPDATE managed_host_snapshots SET tend_lock_held = 0, tend_unknown = 1, tend_silent_since = COALESCE(tend_silent_since, ?) WHERE host_id = ?`,
 		time.Now().UTC(), hostID,
 	); err != nil {
-		return fmt.Errorf("mark tend_lock_held unknown %d: %w", hostID, err)
+		return fmt.Errorf("mark tend unknown %d: %w", hostID, err)
 	}
 	return tx.Commit()
 }
@@ -492,11 +492,10 @@ func (s *Store) ReconcileTendRunJob(ctx context.Context, jobID, hostID int64, st
 		return err
 	}
 	if remaining == 0 {
-		var lockHeld int
-		if err := tx.QueryRowContext(ctx, `SELECT tend_lock_held FROM managed_host_snapshots WHERE host_id = ?`, hostID).Scan(&lockHeld); err != nil {
-			lockHeld = 1
-		}
-		if lockHeld == 0 {
+		var free bool
+		if err := tx.QueryRowContext(ctx,
+			`SELECT tend_lock_held = 0 AND tend_unknown = 0 FROM managed_host_snapshots WHERE host_id = ?`, hostID,
+		).Scan(&free); err == nil && free {
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE managed_hosts SET needs_reconcile = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
 				hostID,

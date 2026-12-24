@@ -193,6 +193,18 @@ func TestScheduledBatchOnlyRunsUpdates(t *testing.T) {
 	if _, err := update(a, "made-up", "r3"); err == nil {
 		t.Error("queued with neither a batch nor a session")
 	}
+	// Not even next to a session that would do by itself.
+	u, err := st.CreateInitialUser(ctx, "admin", "password-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := st.CreateSession(ctx, u.ID, time.Hour, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateTendRunJob(ctx, a.ID, "admin", hashToken(raw), "made-up", "r3", nightlySHA, "full"); !errors.Is(err, ErrConflict) {
+		t.Errorf("queued in a batch that doesn't exist: %v", err)
+	}
 	if _, err := st.CreateTendActionJob(ctx, a.ID, "tend_restart_service", ActorSchedule, "", "restart_service", "demo", false); err == nil {
 		t.Error("restarted a service without a session")
 	}
@@ -312,10 +324,10 @@ func TestActiveJobOfHostWithSeveral(t *testing.T) {
 	if err := st.UpsertManagedHostSnapshot(ctx, ManagedHostSnapshot{HostID: h.ID, Reachable: true}, h.ConfigVersion); err != nil {
 		t.Fatal(err)
 	}
-	if s := status(); s.ActiveJob == nil || s.ActiveJob.ID != check.ID || s.ActiveJob.Changing() || s.Snapshot.TendLockHeld {
-		t.Errorf("during a check: job %+v, lock held %v", s.ActiveJob, s.Snapshot.TendLockHeld)
+	if s := status(); s.ActiveJob == nil || s.ActiveJob.ID != check.ID || s.ActiveJob.Changing() || s.Snapshot.TendLockHeld || s.Snapshot.TendUnknown {
+		t.Errorf("during a check: job %+v, lock held %v, unknown %v", s.ActiveJob, s.Snapshot.TendLockHeld, s.Snapshot.TendUnknown)
 	}
-	if snap, _ := st.GetManagedHostSnapshot(ctx, h.ID); !snap.TendLockHeld {
+	if snap, _ := st.GetManagedHostSnapshot(ctx, h.ID); !snap.TendUnknown {
 		t.Error("the stored state has to stay unknown until the check has asked")
 	}
 
@@ -328,7 +340,7 @@ func TestActiveJobOfHostWithSeveral(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if s := status(); s.ActiveJob != nil || s.ActiveJob.Changing() || !s.Snapshot.TendLockHeld {
+	if s := status(); s.ActiveJob != nil || s.ActiveJob.Changing() || !s.Snapshot.TendUnknown {
 		t.Errorf("after a check that didn't get to tend: %+v", s)
 	}
 }
@@ -484,6 +496,108 @@ func TestUpgradeToNightlyUpdates(t *testing.T) {
 	}
 }
 
+func TestUpgradeKeepsWhetherTendIsBusy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := migratedDB(t)
+	st, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type state struct{ held, unknown bool }
+	want := map[int64]state{}
+	for name, s := range map[string]state{"free": {}, "busy": {held: true}, "silent": {unknown: true}} {
+		h := nightlyHost(t, st, name)
+		want[h.ID] = s
+		if err := st.UpsertManagedHostSnapshot(ctx, ManagedHostSnapshot{HostID: h.ID, Reachable: true}, h.ConfigVersion); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpdateManagedHostTendSnapshot(ctx, h.ID, h.ConfigVersion, TendSnapshotUpdate{Version: "0.6.0", TendJSON: "{}", LockHeld: s.held}); err != nil {
+			t.Fatal(err)
+		}
+		if s.unknown {
+			if err := st.MarkManagedHostTendUnknown(ctx, h.ID, h.ConfigVersion); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	stepBack(t, st, 17)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if st, err = Open(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	for id, w := range want {
+		snap, err := st.GetManagedHostSnapshot(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := (state{snap.TendLockHeld, snap.TendUnknown}); got != w {
+			t.Errorf("host %d: %+v, want %+v", id, got, w)
+		}
+	}
+}
+
+// As long as tend may be running, a lost change isn't settled.
+func TestLostChangeWaitsForTend(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := openTestStore(t)
+	h := nightlyHost(t, st, "a")
+	arcus := func() error {
+		return st.UpsertManagedHostSnapshot(ctx, ManagedHostSnapshot{HostID: h.ID, Reachable: true}, h.ConfigVersion)
+	}
+	tend := func(version string, held bool) func() error {
+		return func() error {
+			return st.UpdateManagedHostTendSnapshot(ctx, h.ID, h.ConfigVersion, TendSnapshotUpdate{Version: version, TendJSON: "{}", LockHeld: held})
+		}
+	}
+	silent := func() error { return st.MarkManagedHostTendUnknown(ctx, h.ID, h.ConfigVersion) }
+	for _, tt := range []struct {
+		name  string
+		check []func() error
+		free  bool
+	}{
+		{"tend is free", []func() error{arcus, tend("0.6.0", false)}, true},
+		{"tend is busy", []func() error{arcus, tend("0.6.0", true)}, false},
+		{"tend doesn't answer", []func() error{arcus, tend("0.6.0", false), silent}, false},
+		{"tend hasn't been asked yet", []func() error{arcus, tend("0.6.0", false), arcus}, false},
+		{"tend was busy and hasn't been asked since", []func() error{arcus, tend("0.6.0", true), arcus}, false},
+		{"tend has never answered", []func() error{arcus, tend("", false), silent, arcus}, false},
+		{"tend isn't installed", []func() error{arcus, silent, arcus, tend("", false)}, true},
+	} {
+		lose := func() int64 {
+			t.Helper()
+			id := addJob(t, st, FleetJob{HostID: h.ID, Kind: "tend_run"}, "outcome_unknown", true)
+			if _, err := st.write.ExecContext(ctx, `UPDATE managed_hosts SET needs_reconcile = 1`); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		run := lose()
+		for _, step := range tt.check {
+			if err := step(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := st.ClearHostReconcile(ctx, h.ID); (err == nil) != tt.free {
+			t.Errorf("%s: settled by hand = %v", tt.name, err)
+		}
+		if _, err := st.write.ExecContext(ctx, `UPDATE managed_hosts SET needs_reconcile = 1`); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.ReconcileTendRunJob(ctx, run, h.ID, "succeeded", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if settled := !getHost(t, st, h.ID).NeedsReconcile; settled != tt.free {
+			t.Errorf("%s: settled by the report of the run = %v", tt.name, settled)
+		}
+	}
+}
+
 func TestTendSilentSince(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -497,7 +611,7 @@ func TestTendSilentSince(t *testing.T) {
 	}
 	silent := func() {
 		t.Helper()
-		if err := st.MarkManagedHostTendLockUnknown(ctx, h.ID, h.ConfigVersion); err != nil {
+		if err := st.MarkManagedHostTendUnknown(ctx, h.ID, h.ConfigVersion); err != nil {
 			t.Fatal(err)
 		}
 	}

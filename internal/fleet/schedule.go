@@ -189,7 +189,7 @@ func (c *Coordinator) updateNightly(ctx context.Context, now time.Time, hosts []
 			continue
 		}
 		snap, v := h.Snapshot, EvaluateHost(h, approved, nil)
-		if snap == nil || snap.CompleteAt == nil || snap.CompleteAt.Before(w.Open) || snap.Busy || snap.TendLockHeld ||
+		if snap == nil || snap.CompleteAt == nil || snap.CompleteAt.Before(w.Open) || snap.Busy || snap.TendLockHeld || snap.TendUnknown ||
 			v.UpdateMode != "full" && snap.DotFetchError != "" && now.Sub(w.Open) < fetchPatience {
 			if snap == nil || snap.CheckedAt.Before(w.Open) || now.Sub(snap.CheckedAt) >= retryEvery {
 				stale[h.Host.ID] = h.Host

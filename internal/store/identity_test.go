@@ -98,7 +98,7 @@ func TestCablesFollowInterfaceNames(t *testing.T) {
 	}
 }
 
-// undoMigration takes back what a migration did to the schema.
+// undoMigration takes back what a migration did.
 var undoMigration = map[int][]string{
 	15: {
 		`ALTER TABLE managed_hosts DROP COLUMN auto_update_since`,
@@ -110,6 +110,11 @@ var undoMigration = map[int][]string{
 	},
 	16: {`ALTER TABLE managed_hosts DROP COLUMN host_key`},
 	17: {`ALTER TABLE managed_host_snapshots DROP COLUMN arcus_bin`},
+	18: {
+		`UPDATE managed_host_snapshots SET tend_lock_held = 2 WHERE tend_unknown = 1`,
+		`ALTER TABLE managed_host_snapshots DROP COLUMN tend_unknown`,
+		`ALTER TABLE managed_host_snapshots ADD COLUMN tend_t3_restart_pending INTEGER NOT NULL DEFAULT 0`,
+	},
 }
 
 // stepBack gives the database the schema it had at an earlier version.
