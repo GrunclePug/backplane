@@ -444,21 +444,10 @@ func TestUpgradeToNightlyUpdates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, q := range []string{
-		`INSERT INTO fleet_batches (id, actor, authorized_at, expires_at, status) VALUES ('click', 'admin', '2026-12-01 10:00:00', '2099-12-01 12:00:00', 'running')`,
-		`ALTER TABLE managed_hosts DROP COLUMN host_key`,
-		`ALTER TABLE managed_hosts DROP COLUMN auto_update_since`,
-		`ALTER TABLE fleet_batches DROP COLUMN scheduled`,
-		`ALTER TABLE managed_host_snapshots DROP COLUMN complete_at`,
-		`ALTER TABLE managed_host_snapshots DROP COLUMN tend_silent_since`,
-		`ALTER TABLE managed_host_snapshots DROP COLUMN unreachable_since`,
-		`ALTER TABLE managed_host_snapshots DROP COLUMN answered`,
-		`PRAGMA user_version = 14`,
-	} {
-		if _, err := st.write.ExecContext(ctx, q); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := st.write.ExecContext(ctx, `INSERT INTO fleet_batches (id, actor, authorized_at, expires_at, status) VALUES ('click', 'admin', '2026-12-01 10:00:00', '2099-12-01 12:00:00', 'running')`); err != nil {
+		t.Fatal(err)
 	}
+	stepBack(t, st, 14)
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}

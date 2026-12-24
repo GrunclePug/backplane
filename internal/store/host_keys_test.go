@@ -19,11 +19,7 @@ func TestUpgradeToHostKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := nightlyHost(t, st, "server")
-	for _, q := range []string{`ALTER TABLE managed_hosts DROP COLUMN host_key`, `PRAGMA user_version = 15`} {
-		if _, err := st.write.ExecContext(ctx, q); err != nil {
-			t.Fatal(err)
-		}
-	}
+	stepBack(t, st, 15)
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}

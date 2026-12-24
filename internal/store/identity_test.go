@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -95,6 +96,39 @@ func TestCablesFollowInterfaceNames(t *testing.T) {
 	}
 }
 
+// undoMigration takes back what a migration did to the schema.
+var undoMigration = map[int][]string{
+	15: {
+		`ALTER TABLE managed_hosts DROP COLUMN auto_update_since`,
+		`ALTER TABLE fleet_batches DROP COLUMN scheduled`,
+		`ALTER TABLE managed_host_snapshots DROP COLUMN complete_at`,
+		`ALTER TABLE managed_host_snapshots DROP COLUMN tend_silent_since`,
+		`ALTER TABLE managed_host_snapshots DROP COLUMN unreachable_since`,
+		`ALTER TABLE managed_host_snapshots DROP COLUMN answered`,
+	},
+	16: {`ALTER TABLE managed_hosts DROP COLUMN host_key`},
+}
+
+// stepBack gives the database the schema it had at an earlier version.
+func stepBack(t *testing.T, st *Store, version int) {
+	t.Helper()
+	var current int
+	if err := st.write.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	for ; current > version; current-- {
+		undo, ok := undoMigration[current]
+		if !ok {
+			t.Fatalf("undoMigration has nothing for version %d", current)
+		}
+		for _, q := range append(undo, fmt.Sprintf("PRAGMA user_version = %d", current-1)) {
+			if _, err := st.write.ExecContext(t.Context(), q); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+	}
+}
+
 func TestUpgradeKeepsCopyOfDatabase(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "bp.db")
@@ -105,21 +139,7 @@ func TestUpgradeKeepsCopyOfDatabase(t *testing.T) {
 	if _, err := os.Stat(path + preUpgradeSuffix); !os.IsNotExist(err) {
 		t.Fatalf("a new database was copied: %v", err)
 	}
-	// Step back to the previous schema.
-	for _, q := range []string{
-		`ALTER TABLE managed_hosts DROP COLUMN host_key`,
-		`ALTER TABLE managed_hosts DROP COLUMN auto_update_since`,
-		`ALTER TABLE fleet_batches DROP COLUMN scheduled`,
-		`ALTER TABLE managed_host_snapshots DROP COLUMN complete_at`,
-		`ALTER TABLE managed_host_snapshots DROP COLUMN tend_silent_since`,
-		`ALTER TABLE managed_host_snapshots DROP COLUMN unreachable_since`,
-		`ALTER TABLE managed_host_snapshots DROP COLUMN answered`,
-		`PRAGMA user_version = 14`,
-	} {
-		if _, err := st.write.ExecContext(ctx, q); err != nil {
-			t.Fatal(err)
-		}
-	}
+	stepBack(t, st, 14)
 	if _, err := st.CreateSite(ctx, "Kept", "kept", ""); err != nil {
 		t.Fatal(err)
 	}
