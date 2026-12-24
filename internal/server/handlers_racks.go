@@ -395,7 +395,11 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 
 	var suggested []views.SuggestedCable
 	if !readOnly && !rk.IsBlueprint() {
-		suggested = s.computeSuggestedRackCables(devs, portsByDev, cables)
+		network, err := s.siteDevices(ctx, rk.SiteID)
+		if err != nil {
+			return views.RackViewData{}, err
+		}
+		suggested = s.computeSuggestedRackCables(network, rackID, cables)
 	}
 
 	totalPorts, freePorts, freeBySpeed := views.ComputeRackPortCapacity(portsByDev, cables)

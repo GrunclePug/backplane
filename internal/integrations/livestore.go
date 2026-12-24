@@ -2,6 +2,7 @@ package integrations
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -504,8 +505,8 @@ func (ls *LiveStore) ListAllLinks() []store.DiscoveredLink {
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
 	var out []store.DiscoveredLink
-	for _, snap := range ls.snaps {
-		out = append(out, snap.Links...)
+	for _, id := range slices.Sorted(maps.Keys(ls.snaps)) {
+		out = append(out, ls.snaps[id].Links...)
 	}
 	return out
 }
