@@ -88,11 +88,6 @@ func ResolveTendBin(snap *store.ManagedHostSnapshot) string {
 	return TendBinaryPackage
 }
 
-// TendProbeOrder returns the default probe order (/usr/bin/tend before /usr/local/bin/tend).
-func TendProbeOrder() [2]string {
-	return [2]string{TendBinaryPackage, TendBinaryLocal}
-}
-
 // TendProbeOrderFor probes cachedBin first when valid to save an SSH round-trip
 // on hosts using /usr/local/bin/tend, falling back to the alternate allowlisted path.
 func TendProbeOrderFor(cachedBin string) [2]string {

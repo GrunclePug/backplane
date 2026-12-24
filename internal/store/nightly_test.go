@@ -351,7 +351,7 @@ func TestOpenIncidentsOrder(t *testing.T) {
 	if _, err := st.ResolveIncident(ctx, "fleet:3:update", "solved", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RecordAlert(ctx, "critical", "", "a one-off message", ""); err != nil {
+	if _, err := st.write.ExecContext(ctx, `INSERT INTO alert_events (severity, title) VALUES ('critical', 'a one-off message')`); err != nil {
 		t.Fatal(err)
 	}
 	open, err := st.ListOpenIncidents(ctx)

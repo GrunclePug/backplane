@@ -31,9 +31,6 @@ func (u User) Effective2FAOnLogin() bool { return u.TOTPConfigured && u.TOTPEnab
 // Effective2FAOnUnlock reports whether 2FA is active and required to unlock an idle session.
 func (u User) Effective2FAOnUnlock() bool { return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnUnlock }
 
-// Effective2FAOnFleet reports whether 2FA is active and required for remote fleet mutations.
-func (u User) Effective2FAOnFleet() bool { return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnFleet }
-
 // Effective2FAOnSensitive reports whether 2FA is active and required for sensitive account/backup actions.
 func (u User) Effective2FAOnSensitive() bool {
 	return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnSensitive

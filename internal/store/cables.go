@@ -238,15 +238,6 @@ func (s *Store) UpdateCable(ctx context.Context, c Cable) error {
 	return tx.Commit()
 }
 
-// DeleteCable removes a patch cable by ID.
-func (s *Store) DeleteCable(ctx context.Context, id int64) error {
-	_, err := s.write.ExecContext(ctx, `DELETE FROM cables WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("delete cable %d: %w", id, err)
-	}
-	return nil
-}
-
 // DeleteCableInRack removes cableID only if it belongs to rackID.
 func (s *Store) DeleteCableInRack(ctx context.Context, rackID, cableID int64) error {
 	res, err := s.write.ExecContext(ctx, `DELETE FROM cables WHERE id = ? AND rack_id = ?`, cableID, rackID)

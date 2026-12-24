@@ -973,9 +973,6 @@ func TestBrowser(t *testing.T) {
 	t.Run("graceful shutdown with an open SSE stream", func(t *testing.T) {
 		env.open(t, "/racks/1")
 		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
-		if env.broker.SubscriberCount() == 0 {
-			t.Fatal("expected an open SSE subscriber")
-		}
 		start := time.Now()
 		env.broker.Close() // as main does: end SSE streams before Shutdown
 		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
