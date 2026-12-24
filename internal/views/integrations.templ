@@ -367,6 +367,9 @@ templ deviceFacts(ld store.LiveDevice) {
 		if ld.PoEWattsKnown && ld.PoETotalW > 0 {
 			<span>{ fmt.Sprintf("Gives %.1f W over Ethernet", ld.PoETotalW) }</span>
 		}
+		if ld.LoadKnown {
+			<span>{ fmt.Sprintf("%.1f W plugged in", ld.LoadW) }</span>
+		}
 	</p>
 }
 

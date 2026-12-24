@@ -55,6 +55,18 @@ func NewLiveStore() *LiveStore {
 func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.SnapshotPayload) (prev *IntegrationSnapshot, next IntegrationSnapshot) {
 	now := time.Now().UTC()
 
+	outletsByDev := make(map[string][]store.LiveOutlet)
+	for _, o := range payload.Outlets {
+		o.IntegrationID = integrationID
+		if o.UpdatedAt.IsZero() {
+			o.UpdatedAt = now
+		}
+		outletsByDev[o.DeviceExternalID] = append(outletsByDev[o.DeviceExternalID], o)
+	}
+	for devExt := range outletsByDev {
+		slices.SortFunc(outletsByDev[devExt], func(a, b store.LiveOutlet) int { return a.Index - b.Index })
+	}
+
 	devs := make([]store.LiveDevice, len(payload.Devices))
 	devsByExt := make(map[string]store.LiveDevice, len(payload.Devices))
 	for i, d := range payload.Devices {
@@ -64,6 +76,12 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 		d.Stale = false
 		if d.UpdatedAt.IsZero() {
 			d.UpdatedAt = now
+		}
+		for _, o := range outletsByDev[d.ExternalID] {
+			if o.HasMetering {
+				d.LoadKnown = true
+				d.LoadW += o.PowerW
+			}
 		}
 		devs[i] = d
 		devsByExt[d.ExternalID] = d
@@ -126,18 +144,6 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 			pl.UpdatedAt = now
 		}
 		pools[i] = pl
-	}
-
-	outletsByDev := make(map[string][]store.LiveOutlet)
-	for _, o := range payload.Outlets {
-		o.IntegrationID = integrationID
-		if o.UpdatedAt.IsZero() {
-			o.UpdatedAt = now
-		}
-		outletsByDev[o.DeviceExternalID] = append(outletsByDev[o.DeviceExternalID], o)
-	}
-	for devExt := range outletsByDev {
-		slices.SortFunc(outletsByDev[devExt], func(a, b store.LiveOutlet) int { return a.Index - b.Index })
 	}
 
 	radiosByDev := make(map[string][]store.LiveRadio)

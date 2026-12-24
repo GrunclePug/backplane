@@ -584,7 +584,7 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 
 	// 7. Best-effort UPS-MIB.
 	var upsModel string
-	var upsPowerW float64
+	var upsLoadW float64
 	if upsVBs, uerr := cli.Get(ctx, oidUPSIdentModel, oidUPSOutputPower); uerr == nil {
 		for _, vb := range upsVBs {
 			if vb.isEndOrMissing() {
@@ -594,7 +594,7 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 			case oidUPSIdentModel:
 				upsModel = cleanSNMPText(vb.Str)
 			case oidUPSOutputPower:
-				upsPowerW = float64(vb.Uint)
+				upsLoadW = float64(vb.Uint)
 			}
 		}
 	}
@@ -735,10 +735,6 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 	if entFirmware == "" {
 		entFirmware = extractFirmwareFromSysDescr(sysDescr)
 	}
-	if upsPowerW > 0 && !poeKnown {
-		poeTotalW = upsPowerW
-		poeKnown = true
-	}
 
 	ipAddr := ""
 	if net.ParseIP(hostOnly) != nil {
@@ -783,6 +779,8 @@ func (p *SNMPProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integ
 				TempC:         math.Round(tempC*10) / 10,
 				PoETotalW:     math.Round(poeTotalW*10) / 10,
 				PoEWattsKnown: poeKnown,
+				LoadW:         upsLoadW,
+				LoadKnown:     upsLoadW > 0, // some answer 0 because they can't measure it
 				UplinkRxBps:   totalRxBps,
 				UplinkTxBps:   totalTxBps,
 			},

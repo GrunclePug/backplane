@@ -341,6 +341,8 @@ type RackSummary struct {
 	RatedWatts      int
 	LivePoEWatts    float64
 	PoEWattsKnown   bool
+	LoadWatts       float64 // measured by the PDUs, plugs or UPSes of the rack
+	LoadKnown       bool
 	TotalWeight     float64
 	OnlineCount     int
 	OfflineCount    int
@@ -393,6 +395,8 @@ type LiveDevice struct {
 	ClientsCount    int
 	PoETotalW       float64
 	PoEWattsKnown   bool
+	LoadW           float64 // what the things plugged into a PDU, plug or UPS draw from it
+	LoadKnown       bool
 	UplinkTxBps     int64
 	UplinkRxBps     int64
 	Capabilities    []string
