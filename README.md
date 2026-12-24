@@ -24,6 +24,7 @@ Keeps your homelab machines up to date, and shows your racks, network and servic
 * **Unified Clients explorer (`/clients`)**: searchable wired and wireless client inventory across all network integrations with SSID, signal dBm, throughput, audited Reconnect/Block controls, and one-click jump links directly to the rack switch port.
 * **Proxmox VE & TrueNAS (25.10+)**: cluster-aware Proxmox VE `/cluster/resources` discovery, guest IP lookup, verified UPID task polling for VM/LXC start, graceful shutdown, force stop, and reboot; pure-Go stdlib WebSocket JSON-RPC 2.0 (`wss:///api/current`) for TrueNAS 25.04+/25.10+ ZFS pools, alerts and the containers of its apps; plus subnet-aware Wake-on-LAN.
 * **Prometheus `/metrics` (`node_exporter` / Telegraf) & SNMP (`v2c` / `v3`)**: zero-dependency pure-Go OpenMetrics `/metrics` scraper (CPU, RAM, hwmon temperatures, physical NIC speeds/bps/MACs, mounted disks) and pure-Go SNMPv2c & SNMPv3 USM (`MD5`/`SHA1`/`SHA224`/`SHA256`/`SHA384`/`SHA512` + `AES128`/`AES192`/`AES256`/`DES`) poller for non-UniFi switches, routers/firewalls, UPSes, PDUs, and `snmpd` hosts (`IF-MIB`/`ifXTable`, `POWER-ETHERNET-MIB`, `LLDP-MIB`, `HOST-RESOURCES-MIB`, `UCD-SNMP-MIB`, `LM-SENSORS-MIB`, `UPS-MIB`).
+* **Containers**: which containers run on your Docker machines and in the apps of TrueNAS, with their health, image and published ports, on the page of the machine, in the rack and as a dashboard tile.
 * **Opt-in live simulator**: pass `-demo` (or set `BACKPLANE_DEMO_SEED=true`) on an empty database to seed a sample 24U rack and simulated live telemetry using RFC 5737 documentation addresses.
 * **Site-scoped IPAM & VLANs**: numeric IPv4/IPv6 sorting, one-click next free address that skips those in use, in-place editing, live conflict detection without overwriting static/reserved allocations, and site-scoped reconciliation from live inventory.
 * **Health probes & incident alerting**: hybrid ICMP, TCP, and HTTP monitors with optional self-signed TLS skip, consecutive-failure flap damping, device-linked health badges in the rack elevation, and incidents for failed probes, unreachable integrations, offline devices, unhealthy storage pools, and TrueNAS's own warnings. The navigation shows how many are open. Discord or generic JSON webhooks are queued on disk and retried for up to a day, so an outage or restart doesn't lose them.
@@ -212,7 +213,7 @@ This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` (in `/
 | Account | a system user `backplane` with the home `/var/lib/backplane` | none, it uses the login that ran `sudo` |
 | SSH | one line for Backplane's key in `authorized_keys`, marked `restrict` | the same |
 | `tend` | `/usr/local/bin/tend`, in the version this Backplane was built for | none, it comes from its package |
-| sudo | `/etc/sudoers.d/zz-backplane`: the normal package upgrade | the same file: also AUR packages and setup changes by `arcus` |
+| sudo | `/etc/sudoers.d/zz-backplane`: the normal package upgrade and the list of Docker's containers | the same file: also AUR packages and setup changes by `arcus` |
 
 At the end it prints how to undo this. To read it first, open `/join` in a browser.
 
@@ -220,9 +221,18 @@ At the end it prints how to undo this. To read it first, open `/join` in a brows
 
 Backplane signs in at the address the machine had when it was added, which you can change in its settings. It doesn't read `~/.ssh/config`, so `ProxyJump` and host aliases don't work. It only accepts the host key it has saved for that machine. `BACKPLANE_SSH_KNOWN_HOSTS` is for machines you added before Backplane saved host keys. Keep that file as long as you may go back to an older version, which needs it and can't reach machines that were added later.
 
+### Containers
+
+Backplane lists the containers of every machine where Docker runs, with their state, image, published ports and Compose project. You find them on the page of the machine, on its device in the rack, on the Proxmox VE node that runs it as a guest, and on a dashboard tile. They are read every five minutes, unless `BACKPLANE_FLEET_POLL_INTERVAL` is `0`: then only after a check.
+
+* It runs one fixed `docker ps` over SSH, through a sudo rule that allows exactly this command. The account doesn't join the group `docker`, because that would let it do anything on the machine, and Docker needs no open port.
+* It never starts Docker. If Docker or the machine stops, its last containers show as not seen lately.
+* Machines you added before this existed say so on their page until you **Connect again**.
+* Podman and rootless Docker aren't read.
+
 ### Security
 
-* **Trust**: on Arch with `arcus`, the sudo rules let Backplane do anything root can. On Debian and Ubuntu, they only let it start the normal package upgrade.
+* **Trust**: on Arch with `arcus`, the sudo rules let Backplane do anything root can. On Debian and Ubuntu, they only let it start the normal package upgrade and list Docker's containers.
 * **Adding machines**: making a code needs the same permission as any other change. The code is the only secret in the line. A new line for one machine can't change another one.
 * **Changes**: every change needs HTTPS (`BACKPLANE_SECURE_COOKIES=true`), remote apply for that machine, and an unlocked session, plus a 2FA code if you turned that on. Nightly updates have no session: they rest on the machine's switch and can do nothing but update. All changes are in the audit log.
 * **Setup changes**: applying a preview runs exactly the plan you saw, once. If the machine or its dotfiles changed since, you need a new preview.
@@ -255,7 +265,7 @@ Configure, edit, and test integrations under **Settings**, **Integrations**:
 
 ## Dashboards on a Wall
 
-A dashboard is a page of tiles you choose under **Dashboards**. At first, only you can see it. Turn on **Show it without signing in** to open it at `/d/<slug>` on a rack monitor, a wall display or in an iframe. If you set an access token, the address needs `?token=<value>`. A public dashboard only shows things and never has a control. A tile with containers gives their names, projects and states, and which host they're on if it shows several, but not their images or ports. It updates live, and closes at once when you make it private again or change its token.
+A dashboard is a page of tiles you choose under **Dashboards**. At first, only you can see it. Turn on **Show it without signing in** to open it at `/d/<slug>` on a rack monitor, a wall display or in an iframe. If you set an access token, the address needs `?token=<value>`. A public dashboard only shows things and never has a control. A tile with containers gives their names, projects and states, and which device or machine they're on if it shows several, but not their images or ports. Without a device, a tile shows those of every machine too, also ones that are in no rack. It updates live, and closes at once when you make it private again or change its token.
 
 ## Development
 

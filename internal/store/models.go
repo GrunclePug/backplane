@@ -606,7 +606,8 @@ type LiveContainer struct {
 	Name             string
 	Project          string // the app or Compose project it belongs to
 	Image            string
-	State            string   // running, starting (not healthy yet), created, exited, crashed
+	State            string   // running, starting (not healthy yet), unhealthy, paused, restarting, created, exited, killed, crashed
+	Since            string   // how long it has been running or stopped, like "3 days", if known
 	Ports            []string // published on the host, ready to show: "443", "8080 → 80", "53/udp"
 	Stale            bool
 }

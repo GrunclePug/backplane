@@ -59,3 +59,45 @@ func TestContainersTile(t *testing.T) {
 		t.Errorf("two hosts can't be told apart: %s", page)
 	}
 }
+
+func TestContainerListNamesAnotherHost(t *testing.T) {
+	web := store.LiveContainer{Host: "apps-01", Name: "web", State: "running"}
+	db := store.LiveContainer{Host: "apps-02", Name: "db", State: "running"}
+	for _, tt := range []struct {
+		place string
+		cs    []store.LiveContainer
+		want  string
+	}{
+		{"Apps-01", []store.LiveContainer{web}, ""},
+		{"pve-01", []store.LiveContainer{web}, "1 running on apps-01"},
+		{"pve-01", []store.LiveContainer{web, db}, "on apps-02"},
+	} {
+		var b strings.Builder
+		if err := containerList(tt.cs, tt.place).Render(t.Context(), &b); err != nil {
+			t.Fatal(err)
+		}
+		page := strings.Join(strings.Fields(b.String()), " ")
+		if tt.want == "" && strings.Contains(page, "on apps") || !strings.Contains(page, tt.want) {
+			t.Errorf("%d containers on %s: want %q in %s", len(tt.cs), tt.place, tt.want, page)
+		}
+	}
+}
+
+func TestContainerAge(t *testing.T) {
+	for want, c := range map[string]store.LiveContainer{
+		"":                                 {State: "running"},
+		"Up about an hour":                 {State: "running", Since: "About an hour"},
+		"Not healthy":                      {State: "unhealthy", Since: "2 days"},
+		"Stopped 2 days ago":               {State: "exited", Since: "2 days"},
+		"Stopped with an error 2 days ago": {State: "crashed", Since: "2 days"},
+		"Stopped":                          {State: "exited"},
+		"Was killed 2 days ago":            {State: "killed", Since: "2 days"},
+		"Keeps restarting":                 {State: "restarting"},
+		"Paused":                           {State: "paused"},
+		"Not seen lately":                  {State: "running", Since: "2 days", Stale: true},
+	} {
+		if got := containerAge(c); got != want {
+			t.Errorf("%+v: %q, want %q", c, got, want)
+		}
+	}
+}

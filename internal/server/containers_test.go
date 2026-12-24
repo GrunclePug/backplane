@@ -1,13 +1,19 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/grunclepug/backplane/internal/config"
+	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
 )
 
@@ -83,5 +89,132 @@ func TestContainersOfAHost(t *testing.T) {
 	}
 	if n := strings.Count(get("/d/wall"), "syncthing"); n != 1 {
 		t.Errorf("%d tiles show the container of a blueprint's device, want only the one of every host", n)
+	}
+}
+
+// The containers of a machine show up wherever the machine does.
+func TestContainersOfAMachine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dialer := &stubDialer{fn: func(_ context.Context, target bpssh.Target, cmd string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {
+			if !strings.Contains(cmd, "/usr/bin/docker ps") {
+				return bpssh.ExecResult{}, fmt.Errorf("unexpected command %q", cmd)
+			}
+			if target.Address == "new.invalid" {
+				return bpssh.ExecResult{ExitCode: 1, Stderr: "sudo: a password is required"}, errors.New("exit status 1")
+			}
+			name, _, _ := strings.Cut(target.Address, ".")
+			return bpssh.ExecResult{Stdout: fmt.Sprintf(`"%s-app""private/image""running""Up 3 days""0.0.0.0:4711->80/tcp"""`, name)}, nil
+		}}
+		e := newHomeEnvWith(t, config.Config{SecureCookies: true, FleetPollInterval: 24 * time.Hour}, dialer)
+		site, err := e.st.CreateSite(t.Context(), "Lab", "lab", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rack, err := e.st.CreateRack(t.Context(), store.Rack{SiteID: site.ID, Name: "Rack", UHeight: 12})
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := e.st.CreateRack(t.Context(), store.Rack{SiteID: site.ID, Name: "Plan", UHeight: 12, Mode: "blueprint"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		device := func(rackID int64, name string, u int) store.Device {
+			d, err := e.st.CreateDevice(t.Context(), store.Device{RackID: rackID, Name: name, Category: "server", UPosition: u, UHeight: 1, Face: "front"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return d
+		}
+		linked, named, other, planned := device(rack.ID, "Tower", 1), device(rack.ID, "Named", 2), device(rack.ID, "other", 3), device(plan.ID, "named", 1)
+		machine := func(name string, deviceID *int64) store.ManagedHost {
+			return e.add(store.ManagedHostWithStatus{
+				Host:     store.ManagedHost{Name: name, Address: name + ".invalid", SSHUser: "ops", Enabled: true, DeviceID: deviceID},
+				Snapshot: &store.ManagedHostSnapshot{Reachable: true},
+			})
+		}
+		first := machine("linked", &linked.ID)
+		machine("named", nil)
+		machine("guest", nil)
+		refused := machine("new", nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go e.srv.fleet.Start(ctx)
+		time.Sleep(61 * time.Second)
+		synctest.Wait()
+
+		apps := func(page string) string {
+			var out []string
+			for _, name := range []string{"linked", "named", "guest"} {
+				if strings.Contains(page, name+"-app") {
+					out = append(out, name)
+				}
+			}
+			return strings.Join(out, " ")
+		}
+		get := func(path string) string {
+			t.Helper()
+			rec := e.do(http.MethodGet, path, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s: %d %s", path, rec.Code, rec.Body)
+			}
+			return rec.Body.String()
+		}
+		for d, want := range map[*store.Device]string{&linked: "linked", &named: "named", &other: "", &planned: ""} {
+			if got := apps(get(fmt.Sprintf("/racks/%d/devices/%d/inspector", d.RackID, d.ID))); got != want {
+				t.Errorf("%s in rack %d has the containers of %q, want %q", d.Name, d.RackID, got, want)
+			}
+		}
+		page := get(fmt.Sprintf("/machines/%d", first.ID))
+		for _, want := range []string{"linked-app", "private/image", "Published: 4711 → 80", "Up 3 days"} {
+			if !strings.Contains(page, want) {
+				t.Errorf("the page of the machine lacks %q", want)
+			}
+		}
+		if page := get(fmt.Sprintf("/machines/%d", refused.ID)); !strings.Contains(page, "connect the machine again under Settings") {
+			t.Error("a machine that refuses doesn't say what to do")
+		}
+
+		dash, err := e.st.CreateDashboard(t.Context(), store.Dashboard{Name: "Wall", IsPublic: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.CreateDashboardWidget(t.Context(), store.DashboardWidget{DashboardID: dash.ID, Title: "Containers", Kind: "containers"}); err != nil {
+			t.Fatal(err)
+		}
+		e.cookie = nil
+		wall := get("/d/wall")
+		if got := apps(wall); got != "linked named guest" {
+			t.Errorf("the wall shows the containers of %q", got)
+		}
+		if strings.Contains(wall, "private/image") || strings.Contains(wall, "4711") || strings.Contains(wall, "invalid") {
+			t.Error("the wall shows an image, a port or an address")
+		}
+	})
+}
+
+func TestMachinesOn(t *testing.T) {
+	one, two := int64(1), int64(2)
+	hosts := []store.ManagedHost{{Name: "linked", DeviceID: &one}, {Name: "Tower"}, {Name: "elsewhere", DeviceID: &two}, {Name: "apps"}}
+	guests := []store.LiveGuest{{Name: "Apps", Status: "running"}, {Name: "elsewhere", Status: "running"}}
+	for _, tt := range []struct {
+		name   string
+		device store.Device
+		guests []store.LiveGuest
+		want   string
+	}{
+		{"a link counts more than the name", store.Device{ID: 1, Name: "tower"}, nil, "linked"},
+		{"the same name", store.Device{ID: 3, Name: "tower"}, nil, "Tower"},
+		{"the name of a machine linked to another device", store.Device{ID: 3, Name: "elsewhere"}, nil, ""},
+		{"guests", store.Device{ID: 3, Name: "node"}, guests, "apps"},
+		{"guests of a linked machine", store.Device{ID: 1, Name: "node"}, guests, "linked apps"},
+		{"a stopped copy", store.Device{ID: 3, Name: "node"}, []store.LiveGuest{{Name: "apps", Status: "stopped"}}, ""},
+	} {
+		var got []string
+		for _, h := range machinesOn(tt.device, tt.guests, hosts) {
+			got = append(got, h.Name)
+		}
+		if strings.Join(got, " ") != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }

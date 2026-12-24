@@ -162,7 +162,7 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 		containers[c.DeviceExternalID] = append(containers[c.DeviceExternalID], c)
 	}
 	for _, cs := range containers {
-		sortContainers(cs)
+		SortContainers(cs)
 	}
 
 	wlans := make([]store.LiveWLAN, len(payload.WLANs))
@@ -442,7 +442,7 @@ func (ls *LiveStore) ListContainers() []store.LiveContainer {
 			out = append(out, cs...)
 		}
 	}
-	sortContainers(out)
+	SortContainers(out)
 	return out
 }
 

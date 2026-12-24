@@ -96,6 +96,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		item.SetActiveJob(*activeJob)
 	}
 	verdict := fleet.EvaluateHost(item, approvedAUR, s.fleet.LiveStageForHost(host.ID))
+	containers, dockerProblem := s.fleet.Docker(host)
 
 	return &views.FleetHostViewData{
 		Host:                host,
@@ -113,6 +114,8 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		ApplySSHCommand:     applySSH,
 		DoctorFixSSHCommand: fleet.BuildDoctorFixSSHCommand(host),
 		DirtyDotSSHCommand:  verdict.DirtySSHCommand,
+		Containers:          containers,
+		DockerProblem:       dockerProblem,
 		FleetConfigured:     s.fleet.Configured(),
 		TransportAllowed:    s.cfg.FleetMutationTransportAllowed(),
 		Require2FAOnFleet:   sess.Effective2FAOnFleet(),

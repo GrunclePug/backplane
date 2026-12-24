@@ -34,6 +34,8 @@ type FleetHostViewData struct {
 	ApplySSHCommand     string
 	DoctorFixSSHCommand string
 	DirtyDotSSHCommand  string
+	Containers          []store.LiveContainer
+	DockerProblem       string // why the containers aren't current
 	FleetConfigured     bool
 	TransportAllowed    bool
 	Require2FAOnFleet   bool
@@ -253,6 +255,17 @@ templ machineOverview(data FleetHostViewData) {
 				</section>
 			}
 			@machineLater(data)
+			if len(data.Containers) > 0 || data.DockerProblem != "" {
+				<section>
+					<h2 class="fleet-heading">Containers</h2>
+					if data.DockerProblem != "" {
+						<p class="mb-3 text-mute break-words">{ data.DockerProblem }</p>
+					}
+					if len(data.Containers) > 0 {
+						@containerList(data.Containers, data.Host.Name)
+					}
+				</section>
+			}
 			if len(log) > 0 {
 				<section>
 					<h2 class="fleet-heading">Lately</h2>

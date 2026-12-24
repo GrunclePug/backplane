@@ -2097,7 +2097,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 				if len(data.Containers) > 0 {
 					<div>
 						<h3 class="insp-heading">Containers</h3>
-						@containerList(data.Containers)
+						@containerList(data.Containers, data.Device.Name)
 					</div>
 				}
 				if len(data.Pools) > 0 {

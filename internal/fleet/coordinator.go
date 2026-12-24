@@ -90,6 +90,7 @@ type Coordinator struct {
 	runEnded          chan struct{} // a batch of updates is done, so its problems show at once
 	reconcileWatching map[int64]bool
 	wakeRetryAt       map[int64]time.Time // when a host whose last wake check failed may be tried again
+	docker            map[int64]dockerHost
 
 	answers func(ctx context.Context, h store.ManagedHost) bool // whether the SSH port accepts a connection
 
@@ -128,6 +129,7 @@ func NewCoordinator(cfg config.Config, st *store.Store, dialer bpssh.Dialer, bro
 		runEnded:          make(chan struct{}, 1),
 		reconcileWatching: make(map[int64]bool),
 		wakeRetryAt:       make(map[int64]time.Time),
+		docker:            make(map[int64]dockerHost),
 		answers:           answersTCP,
 		bgCtx:             bgCtx,
 		bgCancel:          bgCancel,
