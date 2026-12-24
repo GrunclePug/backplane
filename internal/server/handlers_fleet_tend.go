@@ -97,12 +97,15 @@ func (s *Server) handleFleetUpdate(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			// A bound preview applies its whole plan, review-class steps included, so it is
+			// attached only when the form names the one the operator just confirmed.
 			if rawPID := strings.TrimSpace(r.FormValue("preview_job_id")); rawPID != "" {
-				if id, pErr := parseID(rawPID); pErr == nil && id > 0 {
-					previewJobID = id
+				id, pErr := parseID(rawPID)
+				if pErr != nil || id <= 0 {
+					fleetActionReply(w, r, dest, "err", "Invalid preview")
+					return
 				}
-			} else if dotRev != "" {
-				previewJobID = matchingPlainPreviewID(item, dotRev)
+				previewJobID = id
 			}
 		}
 		targets = append(targets, fleet.FleetUpdateTarget{
@@ -123,10 +126,9 @@ func (s *Server) handleFleetUpdate(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			targets = append(targets, fleet.FleetUpdateTarget{
-				HostID:       item.Host.ID,
-				Mode:         "full",
-				DotRev:       v.PinnedDotRev,
-				PreviewJobID: matchingPlainPreviewID(item, v.PinnedDotRev),
+				HostID: item.Host.ID,
+				Mode:   "full",
+				DotRev: v.PinnedDotRev,
 			})
 		}
 		if len(targets) == 0 {
@@ -165,24 +167,6 @@ func (s *Server) handleFleetUpdate(w http.ResponseWriter, r *http.Request) {
 		msg += fmt.Sprintf(" (%d skipped)", totalSkipped)
 	}
 	fleetActionReply(w, r, dest, "ok", msg)
-}
-
-func matchingPlainPreviewID(item store.ManagedHostWithStatus, dotRev string) int64 {
-	if item.LatestPreview == nil || dotRev == "" {
-		return 0
-	}
-	pj := item.LatestPreview
-	if pj.HostConfigVersion != item.Host.ConfigVersion || pj.HostMutationSeq != item.Host.MutationSeq {
-		return 0
-	}
-	if !((pj.Action == "" || pj.Action == "apply") && pj.TargetRef == "" && !pj.ForceFlag || pj.Kind == "merge_plan") {
-		return 0
-	}
-	p, err := fleet.ParseArcusPreview(pj.PlanJSON)
-	if err != nil || p.RequiresInteractive || !p.Dot.Tracked || p.Dot.Dirty || p.Dot.Commit != dotRev {
-		return 0
-	}
-	return pj.ID
 }
 
 func (s *Server) handleFleetTendRestartService(w http.ResponseWriter, r *http.Request) {

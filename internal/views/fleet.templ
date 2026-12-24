@@ -422,14 +422,21 @@ templ FleetUpdateModalBody(data FleetPageData) {
 			<div class="space-y-1.5 max-h-56 overflow-auto">
 				for _, item := range data.EligibleHosts {
 					<input type="hidden" name="host_ids" value={ strconv.FormatInt(item.Host.ID, 10) }/>
-					<div class="rounded border border-line bg-well/60 px-3 py-2 flex items-center justify-between gap-2">
-						<div class="min-w-0">
-							<span class="font-medium text-ink">{ item.Host.Name }</span>
-							if item.Verdict.PinnedDotRev != "" {
-								<span class="ml-1.5 font-mono text-[10px] text-faint">dot:{ shortHex(item.Verdict.PinnedDotRev, 7) }</span>
-							}
+					<div class="rounded border border-line bg-well/60 px-3 py-2 space-y-1">
+						<div class="flex items-center justify-between gap-2">
+							<div class="min-w-0">
+								<span class="font-medium text-ink">{ item.Host.Name }</span>
+								if item.Verdict.PinnedDotRev != "" {
+									<span class="ml-1.5 font-mono text-[10px] text-faint">dot:{ shortHex(item.Verdict.PinnedDotRev, 7) }</span>
+								}
+							</div>
+							<span class="font-mono text-[11px] text-accent truncate">{ item.Verdict.PlanSummaryText }</span>
 						</div>
-						<span class="font-mono text-[11px] text-accent truncate">{ item.Verdict.PlanSummaryText }</span>
+						if item.Verdict.ArcusHasReview {
+							<div class="text-[11px] text-amber-200" data-fleet-update-held>
+								Not applied: { strconv.Itoa(item.Verdict.ArcusSteps) } arcus { stepNoun(item.Verdict.ArcusSteps) } waiting for your review
+							</div>
+						}
 					</div>
 				}
 			</div>

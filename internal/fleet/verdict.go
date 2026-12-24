@@ -262,12 +262,6 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 		}
 	}
 
-	// Check if host has an unconsumed valid plain-apply preview matching current state.
-	hasReadyPreview := item.LatestPreview != nil &&
-		item.LatestPreview.HostConfigVersion == h.ConfigVersion &&
-		item.LatestPreview.HostMutationSeq == h.MutationSeq &&
-		item.LatestPreview.ResultPlanHash != ""
-
 	// Evaluate execution eligibility.
 	busy := item.ActiveJob != nil || (snap != nil && (snap.Busy || snap.TendLockHeld))
 	baseMutable := h.AllowRemoteApply && !h.NeedsReconcile && snap != nil && snap.Reachable && !busy
@@ -301,7 +295,7 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 			}
 			planParts = append(planParts, cStr)
 		}
-		if v.Features.Arcus && v.ArcusSteps > 0 && !v.ArcusHasReview && (v.TendSafeArcusCapable || hasReadyPreview) && !dotBlocked {
+		if v.Features.Arcus && v.ArcusSteps > 0 && !v.ArcusHasReview && v.TendSafeArcusCapable && !dotBlocked {
 			sStr := fmt.Sprintf("%d safe arcus step", v.ArcusSteps)
 			if v.ArcusSteps != 1 {
 				sStr += "s"

@@ -720,7 +720,7 @@ templ FleetHostTendSection(data FleetHostViewData) {
 				<div class="text-[11px] text-mute">
 					if v.Features.Arcus {
 						if data.TendBoundPreviewID > 0 {
-							Applies reviewed preview <code class="font-mono text-ink">#{ strconv.FormatInt(data.TendBoundPreviewID, 10) }</code>.
+							Applies every step of preview <code class="font-mono text-ink">#{ strconv.FormatInt(data.TendBoundPreviewID, 10) }</code>, including changes marked for review.
 						} else if v.TendSafeArcusCapable {
 							Applies routine <code class="font-mono text-ink">arcus</code> steps &amp; own-builds automatically; holds review-class plans.
 						} else {
@@ -809,11 +809,31 @@ func tendHostUpdateConfirmText(d FleetHostViewData) string {
 		b.WriteString("\n\nNo pending updates were detected in the last check; runs a full tend pass anyway.")
 	}
 	if hasBoundPreview {
-		fmt.Fprintf(&b, "\n• arcus: applies reviewed preview #%d.", d.TendBoundPreviewID)
+		b.WriteString(boundPreviewConfirmText(d))
 	} else if v.Features.Arcus && v.TendSafeArcusCapable {
 		b.WriteString("\n• arcus: applies routine steps & own-builds automatically; holds sensitive changes for review.")
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// boundPreviewConfirmText names what a bound preview will change, because binding it
+// also applies the steps that an unattended update would hold for review.
+func boundPreviewConfirmText(d FleetHostViewData) string {
+	var b strings.Builder
+	p := d.LatestPreviewPlan
+	if p == nil {
+		fmt.Fprintf(&b, "\n• arcus: applies all of preview #%d.", d.TendBoundPreviewID)
+		return b.String()
+	}
+	fmt.Fprintf(&b, "\n• arcus: applies all %d step(s) of preview #%d.", len(p.Steps), d.TendBoundPreviewID)
+	if len(p.ReviewReasons) == 0 {
+		return b.String()
+	}
+	b.WriteString("\n\nThis includes changes marked for review:")
+	for _, reason := range limitSlice(p.ReviewReasons, 8) {
+		fmt.Fprintf(&b, "\n  - %s", reason)
+	}
+	return b.String()
 }
 
 func tendUpdateDisabledReason(d FleetHostViewData) string {
