@@ -903,7 +903,7 @@ type FleetJob struct {
 	HostID            int64
 	HostName          string
 	BatchID           string
-	Kind              string // status, fetch, merge_plan, preview, apply, on, off, rollback, tend_run, tend_approve_aur, tend_restart_service, tend_restart_t3
+	Kind              string // status, fetch, merge_plan, preview, apply, on, off, rollback, tend_run, tend_approve_aur, tend_restart_service
 	Actor             string
 	SessionTokenHash  string
 	Status            string // queued, running, succeeded, failed, cancelled, outcome_unknown
@@ -950,7 +950,7 @@ type AURAICacheEntry struct {
 // IsMutationKind reports whether a fleet job kind mutates remote host state.
 func IsMutationKind(kind string) bool {
 	switch kind {
-	case "merge_plan", "apply", "on", "off", "rollback", "tend_run", "tend_approve_aur", "tend_restart_service", "tend_restart_t3":
+	case "merge_plan", "apply", "on", "off", "rollback", "tend_run", "tend_approve_aur", "tend_restart_service":
 		return true
 	default:
 		return false

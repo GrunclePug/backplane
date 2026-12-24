@@ -196,8 +196,8 @@ func TestScheduledBatchOnlyRunsUpdates(t *testing.T) {
 	if _, err := st.CreateTendActionJob(ctx, a.ID, "tend_restart_service", ActorSchedule, "", "restart_service", "demo", false); err == nil {
 		t.Error("restarted a service without a session")
 	}
-	if _, err := st.CreateMergePlanJob(ctx, a.ID, ActorSchedule, "", batch.ID, nightlySHA); err == nil {
-		t.Error("queued a merge in a scheduled batch")
+	if _, err := st.CreateMergePlanJob(ctx, a.ID, ActorSchedule, "", nightlySHA); err == nil {
+		t.Error("queued a merge without a session")
 	}
 
 	job, err := update(a, batch.ID, "r4")

@@ -382,14 +382,14 @@ func (s *Store) SetQueuedRunPlan(ctx context.Context, jobID int64, mode, dotRev 
 }
 
 // CreateTendActionJob atomically validates session + host opt-in invariants and inserts a
-// queued tend_approve_aur, tend_restart_service, or tend_restart_t3 mutation job.
+// queued tend_approve_aur or tend_restart_service mutation job.
 func (s *Store) CreateTendActionJob(
 	ctx context.Context,
 	hostID int64,
 	kind, actor, sessionTokenHash, action, targetRef string,
 	forceFlag bool,
 ) (FleetJob, error) {
-	if kind != "tend_approve_aur" && kind != "tend_restart_service" && kind != "tend_restart_t3" {
+	if kind != "tend_approve_aur" && kind != "tend_restart_service" {
 		return FleetJob{}, fmt.Errorf("unsupported tend action job kind %q", kind)
 	}
 	tx, err := s.write.BeginTx(ctx, nil)
@@ -621,8 +621,7 @@ func verifyMutationAuthTx(ctx context.Context, tx *sql.Tx, batchID, sessionToken
 		`SELECT expires_at, scheduled FROM fleet_batches WHERE id = ?`, batchID,
 	).Scan(&expiresAt, &scheduled)
 	if errors.Is(err, sql.ErrNoRows) {
-		// A batch_id that isn't in fleet_batches only groups jobs.
-		return false, verifyUnlockedSessionTx(ctx, tx, sessionTokenHash, now)
+		return false, fmt.Errorf("%w: nothing is known about update batch %s; start a new update", ErrConflict, batchID)
 	}
 	if err != nil {
 		return false, fmt.Errorf("load fleet batch %s: %w", batchID, err)

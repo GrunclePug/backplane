@@ -952,7 +952,7 @@ func (s *Store) CreateFleetJob(ctx context.Context, j FleetJob) (FleetJob, error
 func (s *Store) ClaimPreviewForApply(
 	ctx context.Context,
 	previewJobID int64,
-	actor, sessionTokenHash, batchID string,
+	actor, sessionTokenHash string,
 	validatePreview func(host ManagedHost, snap ManagedHostSnapshot, preview FleetJob) error,
 ) (FleetJob, error) {
 	tx, err := s.write.BeginTx(ctx, nil)
@@ -1068,11 +1068,11 @@ func (s *Store) ClaimPreviewForApply(
 	}
 	insRes, err := tx.ExecContext(ctx,
 		`INSERT INTO fleet_jobs (
-			host_id, batch_id, kind, actor, session_token_hash, status,
+			host_id, kind, actor, session_token_hash, status,
 			action, target_ref, force_flag, preview_job_id,
 			host_config_version, host_mutation_seq, expected_plan_hash, dot_commit_before
-		) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
-		host.ID, batchID, action, actor, sessionTokenHash,
+		) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
+		host.ID, action, actor, sessionTokenHash,
 		action, targetRef, boolToInt(forceFlag), preview.ID,
 		host.ConfigVersion, host.MutationSeq, preview.ResultPlanHash, snap.DotCommit,
 	)
@@ -1252,7 +1252,7 @@ func (s *Store) listLatestUnknownByHost(ctx context.Context) (map[int64]FleetJob
 func (s *Store) CreateMergePlanJob(
 	ctx context.Context,
 	hostID int64,
-	actor, sessionTokenHash, batchID, pinnedSHA string,
+	actor, sessionTokenHash, pinnedSHA string,
 ) (FleetJob, error) {
 	if err := ValidateHexSHA(pinnedSHA, 40); err != nil {
 		return FleetJob{}, fmt.Errorf("invalid pinned commit SHA: %w", err)
@@ -1296,11 +1296,11 @@ func (s *Store) CreateMergePlanJob(
 
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO fleet_jobs (
-			host_id, batch_id, kind, actor, session_token_hash, status,
+			host_id, kind, actor, session_token_hash, status,
 			action, target_ref, force_flag,
 			host_config_version, host_mutation_seq, dot_commit_before, plan_json
-		) VALUES (?, ?, 'merge_plan', ?, ?, 'queued', 'apply', ?, 0, ?, ?, ?, ?)`,
-		host.ID, batchID, actor, sessionTokenHash,
+		) VALUES (?, 'merge_plan', ?, ?, 'queued', 'apply', ?, 0, ?, ?, ?, ?)`,
+		host.ID, actor, sessionTokenHash,
 		pinnedSHA, host.ConfigVersion, host.MutationSeq, snap.DotCommit, string(metaJSON),
 	)
 	if err != nil {
@@ -1416,7 +1416,7 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 				return failTx(fmt.Errorf("%w: host %s has %d unpushed local dot commit(s)", ErrConflict, host.Name, snap.DotAhead))
 			}
 		}
-	case "tend_approve_aur", "tend_restart_service", "tend_restart_t3":
+	case "tend_approve_aur", "tend_restart_service":
 		if snapErr != nil || strings.TrimSpace(snap.TendVersion) == "" {
 			return failTx(fmt.Errorf("%w: host %s has no detected tend binary; check it first", ErrConflict, host.Name))
 		}

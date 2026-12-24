@@ -114,7 +114,7 @@ func (l *lab) add(name string, set func(*machine)) *machine {
 	if err := l.st.SetHostAutoUpdate(ctx, h.ID, true); err != nil {
 		l.t.Fatal(err)
 	}
-	j, err := l.c.EnqueueRefresh(ctx, h.ID, "admin", "", true)
+	j, err := l.c.EnqueueRefresh(ctx, h.ID, "admin", true)
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -643,7 +643,7 @@ func TestMachineWithoutArcus(t *testing.T) {
 	t.Parallel()
 	check := func(l *lab, m *machine) (store.FleetJob, store.ManagedHostSnapshot) {
 		l.t.Helper()
-		j, err := l.c.EnqueueRefresh(l.t.Context(), m.id, "admin", "", true)
+		j, err := l.c.EnqueueRefresh(l.t.Context(), m.id, "admin", true)
 		if err != nil {
 			l.t.Fatal(err)
 		}
@@ -716,7 +716,7 @@ func TestCheckSavesHostKey(t *testing.T) {
 	}
 	for _, want := range []string{"", key} {
 		asked = nil
-		j, err := c.EnqueueRefresh(t.Context(), h.ID, "admin", "", false)
+		j, err := c.EnqueueRefresh(t.Context(), h.ID, "admin", false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -884,7 +884,7 @@ func TestUpdateByClick(t *testing.T) {
 		night(t, "while the machine is being checked, "+name, func(l *lab) {
 			m := l.add("a", nil)
 			l.change(m, func(m *machine) { tt.change(m); m.checkTakes = 10 * time.Second })
-			if _, err := l.c.EnqueueRefresh(l.t.Context(), m.id, store.ActorPoller, "", false); err != nil {
+			if _, err := l.c.EnqueueRefresh(l.t.Context(), m.id, store.ActorPoller, false); err != nil {
 				l.t.Fatal(err)
 			}
 			time.Sleep(5 * time.Second)
@@ -957,7 +957,7 @@ func TestUpdateByClick(t *testing.T) {
 		time.Sleep(5 * time.Minute)
 		refused("after a check that found it running")
 		l.change(own, func(m *machine) { m.checkTakes = 30 * time.Second })
-		if _, err := l.c.EnqueueRefresh(l.t.Context(), own.id, store.ActorPoller, "", false); err != nil {
+		if _, err := l.c.EnqueueRefresh(l.t.Context(), own.id, store.ActorPoller, false); err != nil {
 			l.t.Fatal(err)
 		}
 		time.Sleep(10 * time.Second)
@@ -991,7 +991,7 @@ func TestUpdateByClick(t *testing.T) {
 	night(t, "while the machine is being checked", func(l *lab) {
 		a := l.add("a", nil)
 		l.change(a, func(m *machine) { m.checkTakes = 30 * time.Second })
-		if _, err := l.c.EnqueueRefresh(l.t.Context(), a.id, store.ActorPoller, "", false); err != nil {
+		if _, err := l.c.EnqueueRefresh(l.t.Context(), a.id, store.ActorPoller, false); err != nil {
 			l.t.Fatal(err)
 		}
 		begin := time.Now()
@@ -1049,7 +1049,7 @@ func TestBackgroundChecks(t *testing.T) {
 		b := l.add("b", nil)
 		off := l.add("off", nil)
 		l.change(off, func(m *machine) { m.off = true })
-		j, err := l.c.EnqueueRefresh(l.t.Context(), off.id, "admin", "", false)
+		j, err := l.c.EnqueueRefresh(l.t.Context(), off.id, "admin", false)
 		if err != nil {
 			l.t.Fatal(err)
 		}

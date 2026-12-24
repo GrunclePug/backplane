@@ -240,7 +240,7 @@ func TestTendRefreshReconcileAndAURCache(t *testing.T) {
 	}
 
 	// 1. Refresh populates both arcus AND tend snapshot columns!
-	job, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	job, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatalf("EnqueueRefresh: %v", err)
 	}
@@ -320,7 +320,7 @@ func TestTendRefreshReconcileAndAURCache(t *testing.T) {
 	mu.Lock()
 	reconcileRunID = gotTJob.RunID
 	mu.Unlock()
-	rJob, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	rJob, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatalf("reconcile refresh: %v", err)
 	}
@@ -394,7 +394,7 @@ func TestFailedTendCheckMarksLockHeldAndApproveErrorSurfacesPushFailure(t *testi
 	}
 
 	// 1. Initial refresh succeeds with lock_held=false.
-	r1, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	r1, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestFailedTendCheckMarksLockHeldAndApproveErrorSurfacesPushFailure(t *testi
 	mu.Lock()
 	tendCheckBadJSON = true
 	mu.Unlock()
-	r2, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", false)
+	r2, err := coord.EnqueueRefresh(ctx, host.ID, "admin", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +563,7 @@ func TestTendV2PackageBinaryAndGenericServiceRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rJob, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	rJob, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -118,7 +118,7 @@ func (s *Server) handleHomeRefresh(w http.ResponseWriter, r *http.Request) {
 		if !h.Host.Enabled || h.Host.RackMode == "blueprint" || h.ActiveJob != nil {
 			continue
 		}
-		if _, err := s.fleet.EnqueueRefresh(r.Context(), h.Host.ID, currentSession(r).Username, "", h.Host.AllowRemoteApply); err != nil {
+		if _, err := s.fleet.EnqueueRefresh(r.Context(), h.Host.ID, currentSession(r).Username, h.Host.AllowRemoteApply); err != nil {
 			failed = err
 		}
 	}

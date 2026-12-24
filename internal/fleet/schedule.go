@@ -100,7 +100,7 @@ func managedLive(hosts []store.ManagedHostWithStatus) []store.ManagedHostWithSta
 }
 
 func (c *Coordinator) refreshInBackground(ctx context.Context, h store.ManagedHost) {
-	if _, err := c.EnqueueRefresh(ctx, h.ID, store.ActorPoller, "", false); err != nil && !errors.Is(err, ErrShuttingDown) {
+	if _, err := c.EnqueueRefresh(ctx, h.ID, store.ActorPoller, false); err != nil && !errors.Is(err, ErrShuttingDown) {
 		c.logger.Warn("background check", "host", h.Name, "err", err)
 	}
 }

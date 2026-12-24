@@ -476,7 +476,7 @@ func TestFleetDeviceDeleteTriggersAndPreviewConsumption(t *testing.T) {
 		t.Fatalf("CompleteFleetJob preview: %v", err)
 	}
 
-	applyJob, err := st.ClaimPreviewForApply(ctx, prevJob.ID, "admin", sess3.TokenHash, "", nil)
+	applyJob, err := st.ClaimPreviewForApply(ctx, prevJob.ID, "admin", sess3.TokenHash, nil)
 	if err != nil {
 		t.Fatalf("ClaimPreviewForApply: %v", err)
 	}
@@ -485,7 +485,7 @@ func TestFleetDeviceDeleteTriggersAndPreviewConsumption(t *testing.T) {
 	if _, err := st.write.ExecContext(ctx, `DELETE FROM fleet_jobs WHERE id = ?`, applyJob.ID); err != nil {
 		t.Fatalf("delete apply job: %v", err)
 	}
-	if _, err := st.ClaimPreviewForApply(ctx, prevJob.ID, "admin", sess3.TokenHash, "", nil); !errors.Is(err, ErrConflict) {
+	if _, err := st.ClaimPreviewForApply(ctx, prevJob.ID, "admin", sess3.TokenHash, nil); !errors.Is(err, ErrConflict) {
 		t.Fatalf("expected already-consumed preview to remain unclaimable even after apply row deleted, got %v", err)
 	}
 }

@@ -419,7 +419,7 @@ func jobDoing(j store.FleetJob, v fleet.HostVerdict) string {
 		return "Updating"
 	case "tend_approve_aur":
 		return "Approving " + aurJobPackage(j)
-	case "tend_restart_service", "tend_restart_t3":
+	case "tend_restart_service":
 		return "Restarting " + cmp.Or(j.TargetRef, "a service")
 	case "merge_plan":
 		return "Getting the latest dotfiles"
@@ -465,7 +465,7 @@ func jobTitle(j store.FleetJob) string {
 		}
 	case "tend_approve_aur":
 		done, noun = "Approved "+aurJobPackage(j), "Approval of "+aurJobPackage(j)
-	case "tend_restart_service", "tend_restart_t3":
+	case "tend_restart_service":
 		svc := cmp.Or(j.TargetRef, "a service")
 		done, noun = "Restarted "+svc, "Restart of "+svc
 	}

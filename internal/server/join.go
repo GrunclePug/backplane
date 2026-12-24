@@ -269,7 +269,7 @@ func (s *Server) join(ctx context.Context, jc joinCode, form url.Values, save bo
 		fmt.Sprintf("%s@%s:%d %s", m.SSHUser, m.Address, m.SSHPort, bpssh.Fingerprint(m.HostKey)), "ok")
 	s.broker.Publish("fleet", fmt.Sprintf("host:%d:joined", m.ID))
 	answer = fmt.Sprintf(verb, m.Name)
-	if _, err := s.fleet.EnqueueRefresh(ctx, m.ID, jc.actor, "", true); err != nil {
+	if _, err := s.fleet.EnqueueRefresh(ctx, m.ID, jc.actor, true); err != nil {
 		s.logger.Warn("check machine after it joined", "host", m.Name, "err", err)
 		return http.StatusOK, answer
 	}

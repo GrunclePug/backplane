@@ -359,7 +359,7 @@ func (c *Coordinator) scheduleReconcileWatch(hostID int64) {
 				return
 			}
 			if !c.isHostBusy(hostID) {
-				if _, err := c.EnqueueRefresh(c.bgCtx, hostID, "reconciler", "", false); err != nil {
+				if _, err := c.EnqueueRefresh(c.bgCtx, hostID, "reconciler", false); err != nil {
 					if errors.Is(err, ErrShuttingDown) {
 						return
 					}
@@ -372,7 +372,7 @@ func (c *Coordinator) scheduleReconcileWatch(hostID int64) {
 // EnqueueRefresh schedules a full read-only check of a host: `arcus status`, a `git fetch` when it
 // has a tracked dot repository, and `tend check`. probeSudo also tests the sudo rules of hosts that
 // allow remote apply, which only checks someone asked for do, and one that finds arcus in another place.
-func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor, batchID string, probeSudo bool) (store.FleetJob, error) {
+func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor string, probeSudo bool) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
@@ -395,7 +395,6 @@ func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor, b
 	}
 	job, err := c.store.CreateFleetJob(ctx, store.FleetJob{
 		HostID:            host.ID,
-		BatchID:           batchID,
 		Kind:              "status",
 		Actor:             actor,
 		Status:            "queued",
@@ -412,7 +411,7 @@ func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor, b
 }
 
 // EnqueuePreview schedules a read-only `arcus apply|on|off|rollback -n -json` preview.
-func (c *Coordinator) EnqueuePreview(ctx context.Context, hostID int64, actor, batchID, action, target string, force bool) (store.FleetJob, error) {
+func (c *Coordinator) EnqueuePreview(ctx context.Context, hostID int64, actor, action, target string, force bool) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
@@ -434,7 +433,6 @@ func (c *Coordinator) EnqueuePreview(ctx context.Context, hostID int64, actor, b
 	}
 	job, err := c.store.CreateFleetJob(ctx, store.FleetJob{
 		HostID:            host.ID,
-		BatchID:           batchID,
 		Kind:              "preview",
 		Actor:             actor,
 		Status:            "queued",
@@ -454,7 +452,7 @@ func (c *Coordinator) EnqueuePreview(ctx context.Context, hostID int64, actor, b
 
 // EnqueueMergePlan atomically verifies all shared mutation preconditions and that pinnedSHA matches
 // this host's latest succeeded fetch, then schedules `git merge --ff-only <pinnedSHA>` + `arcus apply -n -json`.
-func (c *Coordinator) EnqueueMergePlan(ctx context.Context, hostID int64, actor, sessionTokenHash, batchID, pinnedSHA string) (store.FleetJob, error) {
+func (c *Coordinator) EnqueueMergePlan(ctx context.Context, hostID int64, actor, sessionTokenHash, pinnedSHA string) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
@@ -467,7 +465,7 @@ func (c *Coordinator) EnqueueMergePlan(ctx context.Context, hostID int64, actor,
 	if err := c.reserveSlot(); err != nil {
 		return store.FleetJob{}, err
 	}
-	job, err := c.store.CreateMergePlanJob(ctx, hostID, actor, sessionTokenHash, batchID, pinnedSHA)
+	job, err := c.store.CreateMergePlanJob(ctx, hostID, actor, sessionTokenHash, pinnedSHA)
 	if err != nil {
 		c.releaseSlot()
 		return store.FleetJob{}, err
@@ -478,7 +476,7 @@ func (c *Coordinator) EnqueueMergePlan(ctx context.Context, hostID int64, actor,
 
 // EnqueueApplyPreview atomically claims a reviewed preview/merge_plan job row and schedules its
 // non-interactive `-plan-hash`-bound execution.
-func (c *Coordinator) EnqueueApplyPreview(ctx context.Context, previewJobID int64, actor, sessionTokenHash, batchID string) (store.FleetJob, error) {
+func (c *Coordinator) EnqueueApplyPreview(ctx context.Context, previewJobID int64, actor, sessionTokenHash string) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
@@ -488,7 +486,7 @@ func (c *Coordinator) EnqueueApplyPreview(ctx context.Context, previewJobID int6
 	if err := c.reserveSlot(); err != nil {
 		return store.FleetJob{}, err
 	}
-	job, err := c.store.ClaimPreviewForApply(ctx, previewJobID, actor, sessionTokenHash, batchID, func(host store.ManagedHost, snap store.ManagedHostSnapshot, preview store.FleetJob) error {
+	job, err := c.store.ClaimPreviewForApply(ctx, previewJobID, actor, sessionTokenHash, func(host store.ManagedHost, snap store.ManagedHostSnapshot, preview store.FleetJob) error {
 		if c.isHostBlocked(host.ID) {
 			return fmt.Errorf("%w: host mutations are blocked after a database finalization failure; restart backplane to reconcile", store.ErrConflict)
 		}
@@ -734,7 +732,7 @@ func (c *Coordinator) runJob(job store.FleetJob) {
 		c.execTendRun(context.Background(), host, job, handle)
 	case "tend_approve_aur":
 		c.execTendApproveAUR(context.Background(), host, job, handle)
-	case "tend_restart_service", "tend_restart_t3":
+	case "tend_restart_service":
 		c.execTendRestartService(context.Background(), host, job, handle)
 	default:
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
