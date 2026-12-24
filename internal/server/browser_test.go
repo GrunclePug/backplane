@@ -589,6 +589,40 @@ func TestBrowser(t *testing.T) {
 	const status = `document.querySelector('[data-machine="%s"] [data-machine-status]').textContent`
 	const focusOn = `(() => { const el = document.querySelector(%q); el.focus(); return el === document.activeElement; })()`
 
+	t.Run("a rack can be saved as a picture", func(t *testing.T) {
+		env.open(t, "/racks/1?face=split")
+		env.exec(t, `document.querySelector('button[hx-get*="/settings/inspector"]').click()`)
+		env.waitJS(t, `document.querySelector('#inspector-panel form[action$="/picture.svg"]')`, "the form for a picture")
+		env.exec(t, `(() => {
+			const form = document.querySelector('#inspector-panel form[action$="/picture.svg"]');
+			const options = new URLSearchParams(new FormData(form)).toString();
+			const img = new Image();
+			img.onload = () => { window.__picture = options + " " + img.naturalWidth + "x" + img.naturalHeight; };
+			img.onerror = () => { window.__picture = "no image"; };
+			img.src = form.action + "?" + options;
+		})()`)
+		env.waitJS(t, `window.__picture`, "the picture")
+		if got, want := eval[string](t, env, `window.__picture`), "face=split&cables=1 1480x1164"; got != want {
+			t.Errorf("picture = %q, want %q", got, want)
+		}
+
+		// A download looks like leaving the page to the browser, but the page stays and must stay live.
+		env.exec(t, `(() => {
+			window.__left = 0;
+			window.__swaps = 0;
+			window.addEventListener("beforeunload", () => window.__left++);
+			document.addEventListener("htmx:after:swap", (e) => {
+				if (e.detail?.ctx?.target?.id === "rack-elevations-live") window.__swaps++;
+			});
+			document.querySelector('#inspector-panel form[action$="/picture.svg"] button').click();
+		})()`)
+		env.waitJS(t, `window.__left > 0`, "the download")
+		env.waitJS(t, `window.__swaps > 0`, "a refresh with the connection that is back")
+		before := eval[int](t, env, `window.__swaps`)
+		env.broker.Publish("live", "")
+		env.waitJS(t, fmt.Sprintf(`window.__swaps > %d`, before), "a live refresh after the download")
+	})
+
 	t.Run("a refresh leaves what is open on the home page alone", func(t *testing.T) {
 		env.open(t, "/")
 		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")

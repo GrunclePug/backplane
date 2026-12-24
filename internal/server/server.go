@@ -184,6 +184,7 @@ func (s *Server) routes() {
 	auth("POST /racks", s.handleCreateRack)
 	auth("GET /racks/{id}", s.handleRackDetail)
 	auth("GET /racks/{id}/fragment", s.handleRackFragment)
+	auth("GET /racks/{id}/picture.svg", s.handleRackPicture)
 	auth("GET /racks/{id}/overview/inspector", s.handleRackOverviewInspector)
 	auth("GET /racks/{id}/settings/inspector", s.handleRackSettingsInspector)
 	auth("GET /racks/{id}/slot/{u}", s.handleSlotPicker)

@@ -1638,6 +1638,19 @@ templ RackSettingsFragment(data RackSettingsData) {
 			</form>
 		</section>
 		<section class="pt-4">
+			<h3 class="insp-heading !mb-1">Save a picture</h3>
+			<p class="mb-3 text-xs text-mute">A drawing for documents or for printing. It has no live data and no addresses in it.</p>
+			<form method="GET" action={ templ.SafeURL(fmt.Sprintf("/racks/%d/picture.svg", data.Rack.ID)) } class="space-y-1 text-xs">
+				<select name="face" aria-label="Side" class="field">
+					<option value="front" selected?={ data.Face == "front" }>Front</option>
+					<option value="rear" selected?={ data.Face == "rear" }>Rear</option>
+					<option value="split" selected?={ data.Face == "split" }>Front and rear</option>
+				</select>
+				@listCheckbox("cables", "With cables", true)
+				<button type="submit" class="btn w-full">Download SVG</button>
+			</form>
+		</section>
+		<section class="pt-4">
 			<h3 class="insp-heading">Keyboard</h3>
 			<dl class="facts">
 				<dt><kbd class="font-mono text-ink">F</kbd> <kbd class="font-mono text-ink">R</kbd> <kbd class="font-mono text-ink">S</kbd></dt>
