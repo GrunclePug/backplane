@@ -213,6 +213,16 @@ func newBrowserEnv(t *testing.T) *browserEnv {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// Helium has uBlock Origin built in, and only the profile turns it off. While it starts, it holds back requests
+	// and then reloads the tab, which cuts off a page that is opening.
+	profile := filepath.Join(dir, "profile")
+	if err := os.MkdirAll(filepath.Join(profile, "Default"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const noUBlock = `{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"disable_reasons":[1]}}}}`
+	if err := os.WriteFile(filepath.Join(profile, "Default", "Preferences"), []byte(noUBlock), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.ExecPath(findBrowser(t)),
 		chromedp.Flag("headless", "new"),
@@ -221,7 +231,7 @@ func newBrowserEnv(t *testing.T) *browserEnv {
 		chromedp.Flag("disable-sync", true),
 		chromedp.Flag("no-sandbox", os.Getenv("CI") != ""),
 		chromedp.WindowSize(1600, 1000),
-		chromedp.UserDataDir(filepath.Join(dir, "profile")),
+		chromedp.UserDataDir(profile),
 		chromedp.NoInheritEnv,
 		chromedp.Env(
 			"PATH="+os.Getenv("PATH"),
