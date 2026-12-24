@@ -164,7 +164,7 @@ func TestTendRefreshReconcileAndAURCache(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
-			case strings.HasPrefix(cmd, ArcusBinary+" status"):
+			case strings.HasPrefix(cmd, ArcusBinaryLocal+" status"):
 				return bpssh.ExecResult{Stdout: `{"schema_version":1,"arcus_version":"0.4.0","os_backend":"arch","sudo_probed":true,"sudo_ready":true,"state_dir":"/home/tester/.local/state/arcus","dot":{"tracked":true,"repo_root":"/home/tester/builds/dot","branch":"master","commit":"` + dotSHA + `","dirty":false},"plan":{"steps":[]},"doctor":{"issues":0}}`}, nil
 			case strings.HasPrefix(cmd, "/bin/sh -s"):
 				return bpssh.ExecResult{Stdout: "BRANCH=master\nLOCAL=" + dotSHA + "\nUPSTREAM=" + dotSHA + "\nDIRTY=0\nAHEAD=0\nBEHIND=0\n---LOG---\n"}, nil
@@ -355,7 +355,7 @@ func TestFailedTendCheckMarksLockHeldAndApproveErrorSurfacesPushFailure(t *testi
 	dialer := &fakeDialer{
 		fn: func(_ context.Context, _ bpssh.Target, command string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {
 			switch {
-			case strings.HasPrefix(command, ArcusBinary+" status"):
+			case strings.HasPrefix(command, ArcusBinaryLocal+" status"):
 				return bpssh.ExecResult{Stdout: `{"schema_version":1,"arcus_version":"0.4.0","os_backend":"arch","sudo_probed":true,"sudo_ready":true,"state_dir":"/home/tester/.local/state/arcus","dot":{"tracked":true,"repo_root":"/home/tester/builds/dot","branch":"master","commit":"` + dotSHA + `","dirty":false},"plan":{"steps":[]},"doctor":{"issues":0}}`}, nil
 			case strings.HasPrefix(command, "/bin/sh -s"):
 				return bpssh.ExecResult{Stdout: "BRANCH=master\nLOCAL=" + dotSHA + "\nUPSTREAM=" + dotSHA + "\nDIRTY=0\nAHEAD=0\nBEHIND=0\n---LOG---\n"}, nil
@@ -536,7 +536,7 @@ func TestTendV2PackageBinaryAndGenericServiceRestart(t *testing.T) {
 			cmds = append(cmds, command)
 			mu.Unlock()
 			switch {
-			case strings.HasPrefix(command, ArcusBinary+" status"):
+			case strings.HasPrefix(command, ArcusBinaryLocal+" status"):
 				return bpssh.ExecResult{Stdout: `{"schema_version":1,"arcus_version":"0.21.0","os_backend":"arch","sudo_probed":true,"sudo_ready":true,"state_dir":"/home/tester/.local/state/arcus","dot":{"tracked":true,"repo_root":"/home/tester/builds/dot","branch":"master","commit":"` + dotSHA + `","dirty":false},"plan":{"steps":[]},"doctor":{"issues":0}}`}, nil
 			case strings.HasPrefix(command, "/bin/sh -s"):
 				return bpssh.ExecResult{Stdout: "BRANCH=master\nLOCAL=" + dotSHA + "\nUPSTREAM=" + dotSHA + "\nDIRTY=0\nAHEAD=0\nBEHIND=0\n---LOG---\n"}, nil

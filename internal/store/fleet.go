@@ -514,7 +514,7 @@ func (s *Store) ClearHostReconcile(ctx context.Context, hostID int64) error {
 }
 
 const selectSnapshotCols = `
-	host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
+	host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, arcus_bin, os_backend, state_dir,
 	dot_tracked, dot_repo_root, dot_branch, dot_commit, dot_dirty, dot_dirty_files,
 	dot_upstream_commit, dot_behind, dot_ahead, dot_fetched_at, dot_fetch_error, dot_incoming_json,
 	pending_steps, pending_plan_hash,
@@ -541,7 +541,8 @@ func (s *Store) GetManagedHostSnapshot(ctx context.Context, hostID int64) (Manag
 }
 
 // UpsertManagedHostSnapshot writes the latest status snapshot.
-// When snap.SudoProbed is false, previously cached (sudo_probed, sudo_ready) values are preserved.
+// When snap.SudoProbed is false, previously cached (sudo_probed, sudo_ready) values are preserved,
+// unless arcus is at another path now: sudo rules name it.
 // Upstream dot fetch metadata is preserved when dot_commit is unchanged, reconciled to 0 behind/ahead
 // when dot_commit catches up to dot_upstream_commit, and cleared when dot_commit moves to another commit.
 // When expectedConfigVersion > 0, the write is silently skipped if the host was deleted or retargeted
@@ -579,17 +580,26 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO managed_host_snapshots (
-			host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
+			host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, arcus_bin, os_backend, state_dir,
 			dot_tracked, dot_repo_root, dot_branch, dot_commit, dot_dirty, dot_dirty_files,
 			pending_steps, pending_plan_hash,
 			requires_interactive, doctor_issues, doctor_repairable, last_error, status_json, unreachable_since, answered
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(host_id) DO UPDATE SET
 			checked_at = excluded.checked_at,
 			reachable = excluded.reachable,
 			busy = excluded.busy,
-			sudo_probed = CASE WHEN excluded.sudo_probed != 0 THEN excluded.sudo_probed ELSE managed_host_snapshots.sudo_probed END,
-			sudo_ready = CASE WHEN excluded.sudo_probed != 0 THEN excluded.sudo_ready ELSE managed_host_snapshots.sudo_ready END,
+			sudo_probed = CASE
+				WHEN excluded.sudo_probed != 0 THEN excluded.sudo_probed
+				WHEN excluded.busy = 0 AND excluded.arcus_bin <> '' AND excluded.arcus_bin <> managed_host_snapshots.arcus_bin THEN 0
+				ELSE managed_host_snapshots.sudo_probed
+			END,
+			sudo_ready = CASE
+				WHEN excluded.sudo_probed != 0 THEN excluded.sudo_ready
+				WHEN excluded.busy = 0 AND excluded.arcus_bin <> '' AND excluded.arcus_bin <> managed_host_snapshots.arcus_bin THEN 0
+				ELSE managed_host_snapshots.sudo_ready
+			END,
+			arcus_bin = CASE WHEN excluded.busy = 0 AND excluded.arcus_bin <> '' THEN excluded.arcus_bin ELSE managed_host_snapshots.arcus_bin END,
 			arcus_version = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.arcus_version ELSE managed_host_snapshots.arcus_version END,
 			os_backend = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.os_backend ELSE managed_host_snapshots.os_backend END,
 			state_dir = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.state_dir ELSE managed_host_snapshots.state_dir END,
@@ -652,7 +662,7 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 				ELSE COALESCE(managed_host_snapshots.unreachable_since, excluded.checked_at)
 			END`,
 		snap.HostID, snap.CheckedAt.UTC(), boolToInt(snap.Reachable), boolToInt(snap.Busy),
-		boolToInt(snap.SudoProbed), boolToInt(snap.SudoReady), snap.ArcusVersion, snap.OSBackend, snap.StateDir,
+		boolToInt(snap.SudoProbed), boolToInt(snap.SudoReady), snap.ArcusVersion, snap.ArcusBin, snap.OSBackend, snap.StateDir,
 		boolToInt(snap.DotTracked), snap.DotRepoRoot, snap.DotBranch, snap.DotCommit, boolToInt(snap.DotDirty), snap.DotDirtyFiles,
 		snap.PendingSteps, snap.PendingPlanHash, boolToInt(snap.RequiresInteractive),
 		snap.DoctorIssues, snap.DoctorRepairable, snap.LastError, snap.StatusJSON, unreachableSince, boolToInt(snap.Reachable || snap.Answered),
@@ -1830,7 +1840,7 @@ func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot,
 	var dotFetchedAt, completeAt, unreachableSince, tendSilentSince sql.NullTime
 	if err := scanner.Scan(
 		&snap.HostID, &snap.CheckedAt, &reachable, &busy, &sudoProbed, &sudoReady,
-		&snap.ArcusVersion, &snap.OSBackend, &snap.StateDir,
+		&snap.ArcusVersion, &snap.ArcusBin, &snap.OSBackend, &snap.StateDir,
 		&dotTracked, &snap.DotRepoRoot, &snap.DotBranch, &snap.DotCommit, &dotDirty, &snap.DotDirtyFiles,
 		&snap.DotUpstreamCommit, &snap.DotBehind, &snap.DotAhead, &dotFetchedAt, &snap.DotFetchError, &snap.DotIncomingJSON,
 		&snap.PendingSteps, &snap.PendingPlanHash, &reqInt,

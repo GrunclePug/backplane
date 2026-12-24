@@ -25,6 +25,14 @@ die() {
 	exit 1
 }
 
+# find_arcus leaves the places where arcus is in $arcus. A package puts it in the first one.
+find_arcus() {
+	arcus=
+	for bin in /usr/bin/arcus /usr/local/bin/arcus; do
+		[ ! -e "$bin" ] || arcus="$arcus $bin"
+	done
+}
+
 # check_machine finds out what kind of machine this is and which account Backplane uses on it.
 check_machine() {
 	[ "$(id -u)" = 0 ] || die "run this with sudo"
@@ -37,7 +45,8 @@ check_machine() {
 	! command -v midclt >/dev/null || die "TrueNAS can't be connected this way"
 
 	system=$(. /etc/os-release && echo "$ID")
-	[ ! -e /usr/local/bin/arcus ] || system="$system with arcus"
+	find_arcus
+	[ -z "$arcus" ] || system="$system with arcus"
 	case $system in
 	debian | ubuntu)
 		user=backplane
@@ -134,7 +143,9 @@ rules() {
 		allow "$tend exec-system -proto 1 -op pacman-deps -- *"
 		allow "$tend exec-system -proto 1 -op pacman-install-aur -- *"
 		allow "$tend exec-system -proto 1 -op pacman-remove -- *"
-		allow "/usr/local/bin/arcus exec-system --proto 1 --op stage -- *"
+		for bin in $arcus; do # tend starts the one PATH has first, Backplane the packaged one
+			allow "$bin exec-system --proto 1 --op stage -- *"
+		done
 	fi
 }
 

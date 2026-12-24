@@ -311,14 +311,14 @@ func TestHTTPFleetHTTPSGuardAndRackArcusTab(t *testing.T) {
 	commitSHA := "4444444444444444444444444444444444444444"
 
 	dialer := &stubDialer{fn: func(_ context.Context, _ bpssh.Target, cmd string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {
-		if strings.HasPrefix(cmd, fleet.ArcusBinary+" status -json") {
+		if strings.HasPrefix(cmd, fleet.ArcusBinaryPackage+" status -json") {
 			b, _ := json.Marshal(fleet.ArcusStatus{
 				SchemaVersion: 1, ArcusVersion: "0.21.0", OSBackend: "pacman", SudoProbed: true, SudoReady: true,
 				Dot: fleet.DotStatus{Tracked: true, RepoRoot: "/home/ops/dot", Branch: "master", Commit: commitSHA},
 			})
 			return bpssh.ExecResult{Stdout: string(b)}, nil
 		}
-		if strings.HasPrefix(cmd, fleet.ArcusBinary+" apply -n -json") {
+		if strings.HasPrefix(cmd, fleet.ArcusBinaryPackage+" apply -n -json") {
 			b, _ := json.Marshal(fleet.ArcusPreview{
 				SchemaVersion: 1, Action: "apply", PlanHash: planHash, StepsHash: planHash,
 				Dot: fleet.DotStatus{Tracked: true, Commit: commitSHA},

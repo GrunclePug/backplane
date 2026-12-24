@@ -175,7 +175,7 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 	case see.off || isRun && see.dropsRun:
 	case isRun:
 		m.runs, m.cmds = append(m.runs, time.Now()), append(m.cmds, cmd)
-	case strings.HasPrefix(cmd, ArcusBinary+" status"):
+	case strings.HasPrefix(cmd, ArcusBinaryLocal+" status"):
 		m.checks = append(m.checks, time.Now())
 	}
 	l.mu.Unlock()
@@ -206,13 +206,13 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 			l.change(m, func(m *machine) { m.packages = 0 })
 		}
 		return reply(rep)
-	case strings.HasPrefix(cmd, ArcusBinary+" status"):
+	case strings.HasPrefix(cmd, ArcusBinaryLocal+" status"):
 		time.Sleep(see.checkTakes)
 		if see.noArcus {
 			return fail("arcus: bad config")
 		}
 		if see.bare {
-			return bpssh.ExecResult{ExitCode: 127, Stderr: "sh: 1: " + ArcusBinary + ": not found"}, errors.New("exit status 127")
+			return bpssh.ExecResult{ExitCode: 127, Stderr: "sh: 1: " + ArcusBinaryLocal + ": not found"}, errors.New("exit status 127")
 		}
 		return reply(ArcusStatus{SchemaVersion: 1, ArcusVersion: "0.22.0", Busy: see.arcusBusy,
 			Dot: DotStatus{Tracked: true, RepoRoot: "/opt/dot", Branch: "master", Commit: testSHA, Dirty: see.dirty}})

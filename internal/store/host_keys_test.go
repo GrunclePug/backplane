@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -86,5 +87,48 @@ func TestExportIncludesHostKeys(t *testing.T) {
 	bundle.ManagedHosts[0].HostKey = "ssh-ed25519 nonsense"
 	if _, err := to.ImportConfig(ctx, bundle, ImportModeReplace); err == nil {
 		t.Error("a broken host key was imported")
+	}
+}
+
+// Until this upgrade, Backplane started arcus from /usr/local/bin only, so that's where it was.
+func TestUpgradeToArcusPath(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "bp.db")
+	st, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]int64{} // by the version of arcus
+	for i, version := range []string{"", "0.23.4"} {
+		h, err := st.CreateManagedHost(ctx, ManagedHost{Name: "host" + version, Address: fmt.Sprintf("192.0.2.%d", i+1), SSHUser: "ops", Enabled: true, AllowRemoteApply: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[version] = h.ID
+		if err := st.UpsertManagedHostSnapshot(ctx, ManagedHostSnapshot{HostID: h.ID, Reachable: true, ArcusVersion: version, SudoProbed: version != "", SudoReady: version != ""}, h.ConfigVersion); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stepBack(t, st, 16)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if st, err = Open(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	for version, want := range map[string]string{"": "", "0.23.4": "/usr/local/bin/arcus"} {
+		s, err := st.GetManagedHostSnapshot(ctx, ids[version])
+		if err != nil || s.ArcusBin != want || s.SudoReady != (version != "") {
+			t.Errorf("with arcus %q: it is at %q, sudo ready %v, %v", version, s.ArcusBin, s.SudoReady, err)
+		}
+	}
+	// The next check finds it there, and what is known about its sudo rule stays.
+	if err := st.UpsertManagedHostSnapshot(ctx, ManagedHostSnapshot{HostID: ids["0.23.4"], Reachable: true, ArcusVersion: "0.23.4", ArcusBin: "/usr/local/bin/arcus"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := st.GetManagedHostSnapshot(ctx, ids["0.23.4"]); !s.SudoProbed || !s.SudoReady {
+		t.Errorf("the check after the upgrade forgot the sudo rule: %+v", s)
 	}
 }

@@ -204,7 +204,7 @@ func TestEnqueueFleetUpdateParallelAndControllerLast(t *testing.T) {
 				}
 				return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.3.0","run_id":"ok","status":"completed","stages":[{"stage":"packages","outcome":"ok"}]}`}, nil
 			}
-			if strings.HasPrefix(cmd, ArcusBinary+" status") {
+			if strings.HasPrefix(cmd, ArcusBinaryLocal+" status") {
 				return bpssh.ExecResult{Stdout: `{"schema_version":1,"arcus_version":"0.22.0","os_backend":"arch","dot":{"tracked":true,"repo_root":"/opt/dot","branch":"master","commit":"` + sha + `","dirty":false},"plan":{"steps":[]},"doctor":{"issues":0}}`}, nil
 			}
 			if strings.HasPrefix(cmd, "/bin/sh -s") {

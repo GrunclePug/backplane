@@ -204,7 +204,7 @@ curl -fsS https://backplane.example/join | sudo sh -s -- https://backplane.examp
 
 The code works once, for 15 minutes. A fresh Debian may need `apt install curl sudo` first. The machine then shows up on the home page with its first check running. Nightly updates stay off until you turn them on.
 
-This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` and a package of `tend`, on x86_64. The script asks Backplane whether the machine may join, and then changes four things:
+This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` (in `/usr/bin` or `/usr/local/bin`) and a package of `tend`, on x86_64. The script asks Backplane whether the machine may join, and then changes four things:
 
 | | Debian and Ubuntu | Arch with `arcus` |
 | --- | --- | --- |
@@ -215,7 +215,7 @@ This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` and a 
 
 At the end it prints how to undo this. To read it first, open `/join` in a browser.
 
-**Connect again** in the settings of a machine shows such a line for a machine Backplane already knows. Use it after you reinstalled the machine, to update `tend` on Debian and Ubuntu, or to repair any of the four things. The machine keeps its name, history and settings.
+**Connect again** in the settings of a machine shows such a line for a machine Backplane already knows. Use it after you reinstalled the machine, to update `tend` on Debian and Ubuntu, or to repair any of the four things. Use it too when `arcus` has moved from `/usr/local/bin` to `/usr/bin`, where its package puts it: Backplane finds it there, but the sudo rule still names the old path. The machine keeps its name, history and settings.
 
 Backplane signs in at the address the machine had when it was added, which you can change in its settings. It doesn't read `~/.ssh/config`, so `ProxyJump` and host aliases don't work. It only accepts the host key it has saved for that machine. `BACKPLANE_SSH_KNOWN_HOSTS` is for machines you added before Backplane saved host keys. Keep that file as long as you may go back to an older version, which needs it and can't reach machines that were added later.
 

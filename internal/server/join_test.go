@@ -27,6 +27,7 @@ import (
 	xssh "golang.org/x/crypto/ssh"
 
 	"github.com/grunclepug/backplane/internal/config"
+	"github.com/grunclepug/backplane/internal/fleet"
 	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
 )
@@ -594,6 +595,37 @@ func TestJoinCodeNeedsPermission(t *testing.T) {
 	}
 	if rec := plain.do(http.MethodGet, "/join", nil); rec.Code != http.StatusNotFound {
 		t.Errorf("the script without HTTPS: %d", rec.Code)
+	}
+}
+
+// The script allows arcus where it finds it.
+func TestJoinScriptFindsArcus(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh here")
+	}
+	rec := newJoinEnv(t).do(http.MethodGet, "/join", nil)
+	functions, _, ok := strings.Cut(rec.Body.String(), "\nmain \"$@\"")
+	if !ok {
+		t.Fatal("the script doesn't end with main")
+	}
+	const pkg, local = fleet.ArcusBinaryPackage, fleet.ArcusBinaryLocal
+	for _, at := range [][]string{{pkg}, {local}, {pkg, local}, nil} {
+		root := t.TempDir()
+		want := ""
+		for _, bin := range at {
+			if err := errors.Join(os.MkdirAll(filepath.Join(root, filepath.Dir(bin)), 0o755), os.WriteFile(filepath.Join(root, bin), nil, 0o755)); err != nil {
+				t.Fatal(err)
+			}
+			want += "ops ALL=(root) NOPASSWD: " + bin + " exec-system --proto 1 --op stage -- *\n"
+		}
+		script := strings.Replace(functions, "for bin in "+pkg+" "+local+";", "for bin in "+root+pkg+" "+root+local+";", 1)
+		cmd := exec.Command(sh, "-s")
+		cmd.Stdin = strings.NewReader(script + "\nuser=ops tend=/usr/bin/tend system='arch with arcus'\nfind_arcus\nrules | grep arcus || true\n")
+		out, err := cmd.CombinedOutput()
+		if got := strings.ReplaceAll(string(out), root, ""); err != nil || got != want {
+			t.Errorf("arcus in %v: %v, rules\n%swant\n%s", at, err, got, want)
+		}
 	}
 }
 

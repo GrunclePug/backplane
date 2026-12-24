@@ -853,6 +853,7 @@ type ManagedHostSnapshot struct {
 	SudoProbed          bool
 	SudoReady           bool
 	ArcusVersion        string
+	ArcusBin            string // where arcus was found last; empty before that
 	OSBackend           string
 	StateDir            string
 	DotTracked          bool
