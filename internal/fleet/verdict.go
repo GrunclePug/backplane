@@ -147,8 +147,6 @@ type HostVerdict struct {
 	RebootReason          string
 	DoctorIssues          int
 	DoctorRepairable      int
-	PacnewCount           int
-	RebuildCount          int
 
 	// UpdateMode is the update that can run now, asked for or nightly: "full", "os_only", or ""
 	// when none can. UpdateBlocked says why it isn't a full one.
@@ -218,8 +216,6 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 					v.Features = chk.Features
 					v.ServicesPending = chk.Advisories.ServicesPending
 					v.RebootReason = chk.Advisories.RebootReason
-					v.PacnewCount = len(chk.Advisories.PacnewFiles)
-					v.RebuildCount = len(chk.Advisories.RebuildPackages)
 					for _, pkg := range chk.AUROutdated {
 						if store.ValidateAURPkgBase(pkg.PkgBase) != nil || store.ValidateHexSHA(pkg.AURCommit, 40) != nil {
 							continue
