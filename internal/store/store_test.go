@@ -199,8 +199,8 @@ func TestIPAMSiteScopedSortingNextFreeAndConflicts(t *testing.T) {
 	}
 
 	// Insert out-of-order IPs to test numeric sorting (192.0.2.2 must precede 192.0.2.10).
-	_ = st.UpsertIPAllocation(ctx, IPAllocation{NetworkID: netA.ID, IP: "192.0.2.10", Hostname: "nas", MAC: "02:00:5e:00:00:10", Status: "static"})
-	_ = st.UpsertIPAllocation(ctx, IPAllocation{NetworkID: netA.ID, IP: "192.0.2.2", Hostname: "sw", MAC: "02:00:5e:00:00:02", Status: "static"})
+	_ = st.CreateIPAllocation(ctx, IPAllocation{NetworkID: netA.ID, IP: "192.0.2.10", Hostname: "nas", MAC: "02:00:5e:00:00:10", Status: "static"})
+	_ = st.CreateIPAllocation(ctx, IPAllocation{NetworkID: netA.ID, IP: "192.0.2.2", Hostname: "sw", MAC: "02:00:5e:00:00:02", Status: "static"})
 
 	allocs, err := st.ListIPAllocations(ctx, netA.ID)
 	if err != nil || len(allocs) != 2 || allocs[0].IP != "192.0.2.2" || allocs[1].IP != "192.0.2.10" {
@@ -208,7 +208,7 @@ func TestIPAMSiteScopedSortingNextFreeAndConflicts(t *testing.T) {
 	}
 
 	// NextFreeIP skips gateway (.1) and allocated (.2) -> returns .3.
-	nextIP, err := st.NextFreeIP(ctx, netA.ID)
+	nextIP, err := st.NextFreeIP(ctx, netA.ID, nil, nil, nil)
 	if err != nil || nextIP != "192.0.2.3" {
 		t.Fatalf("expected next free IP 192.0.2.3, got %q err=%v", nextIP, err)
 	}
@@ -1404,7 +1404,7 @@ func TestBlueprintModeDuplicateAndBatchPortsDrives(t *testing.T) {
 	_ = st.DeleteDevice(ctx, legacyDev.ID)
 
 	// Manual "reserved" IP linked to a planned Blueprint switch MUST stay protected & flag conflicts!
-	if err := st.UpsertIPAllocation(ctx, IPAllocation{
+	if err := st.CreateIPAllocation(ctx, IPAllocation{
 		NetworkID: netA.ID, IP: "192.0.2.50", Hostname: "planned-sw", MAC: "02:00:5e:00:00:50", Status: "reserved", DeviceID: &clonedSW.ID,
 	}); err != nil {
 		t.Fatalf("create reserved blueprint allocation: %v", err)

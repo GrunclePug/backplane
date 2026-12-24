@@ -87,7 +87,13 @@ func (s *Server) handleNextFreeIP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	ip, err := s.store.NextFreeIP(r.Context(), netID)
+	ip, err := s.store.NextFreeIP(
+		r.Context(),
+		netID,
+		s.ints.Live().ListDevices(0),
+		s.ints.Live().ListClients(),
+		s.ints.Live().ListGuests(0, ""),
+	)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
@@ -96,7 +102,7 @@ func (s *Server) handleNextFreeIP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"ip": ip})
 }
 
-func (s *Server) handleUpsertAllocation(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCreateAllocation(w http.ResponseWriter, r *http.Request) {
 	netID, err := parseID(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
@@ -112,7 +118,7 @@ func (s *Server) handleUpsertAllocation(w http.ResponseWriter, r *http.Request) 
 			devID = &id
 		}
 	}
-	err = s.store.UpsertIPAllocation(r.Context(), store.IPAllocation{
+	err = s.store.CreateIPAllocation(r.Context(), store.IPAllocation{
 		NetworkID: netID,
 		IP:        r.FormValue("ip"),
 		Hostname:  r.FormValue("hostname"),

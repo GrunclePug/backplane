@@ -252,7 +252,7 @@ func (s *Server) routes() {
 	auth("POST /ipam/networks", s.handleCreateNetwork)
 	auth("POST /ipam/networks/{id}/delete", s.handleDeleteNetwork)
 	auth("GET /ipam/networks/{id}/next-ip", s.handleNextFreeIP)
-	auth("POST /ipam/networks/{id}/allocations", s.handleUpsertAllocation)
+	auth("POST /ipam/networks/{id}/allocations", s.handleCreateAllocation)
 	auth("POST /ipam/allocations/{id}/update", s.handleUpdateAllocation)
 	auth("POST /ipam/allocations/{id}/clear-conflict", s.handleClearIPConflict)
 	auth("POST /ipam/allocations/{id}/delete", s.handleDeleteAllocation)

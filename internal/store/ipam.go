@@ -180,8 +180,9 @@ func (s *Store) GetIPAllocation(ctx context.Context, id int64) (IPAllocation, er
 	return a, nil
 }
 
-// UpsertIPAllocation creates or updates an IP entry inside a network after validating IP containment.
-func (s *Store) UpsertIPAllocation(ctx context.Context, a IPAllocation) error {
+// CreateIPAllocation adds an address to a network it belongs to. One that is already in the list
+// stays as it is, and is an error.
+func (s *Store) CreateIPAllocation(ctx context.Context, a IPAllocation) error {
 	netw, err := s.GetNetwork(ctx, a.NetworkID)
 	if err != nil {
 		return err
@@ -199,23 +200,18 @@ func (s *Store) UpsertIPAllocation(ctx context.Context, a IPAllocation) error {
 	default:
 		a.Status = "static"
 	}
-	_, err = s.write.ExecContext(ctx,
-		`INSERT INTO ip_allocations (network_id, ip, hostname, mac, status, device_id, notes, conflict_mac, conflict_hostname, last_seen_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?)
-		 ON CONFLICT(network_id, ip) DO UPDATE SET
-			hostname = excluded.hostname,
-			mac = excluded.mac,
-			status = excluded.status,
-			device_id = excluded.device_id,
-			notes = excluded.notes,
-			conflict_mac = '',
-			conflict_hostname = '',
-			last_seen_at = COALESCE(excluded.last_seen_at, ip_allocations.last_seen_at)`,
+	res, err := s.write.ExecContext(ctx,
+		`INSERT INTO ip_allocations (network_id, ip, hostname, mac, status, device_id, notes, last_seen_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(network_id, ip) DO NOTHING`,
 		a.NetworkID, addr.String(), strings.TrimSpace(a.Hostname), strings.ToLower(strings.TrimSpace(a.MAC)),
 		a.Status, a.DeviceID, strings.TrimSpace(a.Notes), a.LastSeenAt,
 	)
 	if err != nil {
-		return fmt.Errorf("upsert ip allocation: %w", err)
+		return fmt.Errorf("create ip allocation: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%s is already in the list. Open it there to change it", addr)
 	}
 	return nil
 }
@@ -266,8 +262,11 @@ func (s *Store) DeleteIPAllocation(ctx context.Context, id int64) error {
 	return err
 }
 
-// NextFreeIP returns the lowest unallocated usable IP address in networkID (supports IPv4 and IPv6).
-func (s *Store) NextFreeIP(ctx context.Context, networkID int64) (string, error) {
+// NextFreeIP returns the lowest usable address of a network, IPv4 or IPv6, that nobody has. Besides
+// the addresses in the list, the gateway and the DNS servers, it passes over those of devices in a
+// rack and of everything live at the network's site, and over those of connected machines, which
+// have no site.
+func (s *Store) NextFreeIP(ctx context.Context, networkID int64, liveDevs []LiveDevice, liveClients []LiveClient, liveGuests []LiveGuest) (string, error) {
 	netw, err := s.GetNetwork(ctx, networkID)
 	if err != nil {
 		return "", err
@@ -282,13 +281,44 @@ func (s *Store) NextFreeIP(ctx context.Context, networkID int64) (string, error)
 		return "", err
 	}
 	used := make(map[netip.Addr]struct{}, len(allocs)+2)
-	for _, a := range allocs {
-		if ip, err := netip.ParseAddr(a.IP); err == nil {
+	use := func(siteID int64, raw string) {
+		if ip, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil && siteID == netw.SiteID {
 			used[ip] = struct{}{}
 		}
 	}
-	if gw, err := netip.ParseAddr(strings.TrimSpace(netw.Gateway)); err == nil {
-		used[gw] = struct{}{}
+	use(netw.SiteID, netw.Gateway)
+	for ip := range strings.SplitSeq(netw.DNS, ",") {
+		use(netw.SiteID, ip)
+	}
+	for _, a := range allocs {
+		use(netw.SiteID, a.IP)
+	}
+	for _, d := range liveDevs {
+		use(d.SiteID, d.IP)
+	}
+	for _, c := range liveClients {
+		use(c.SiteID, c.IP)
+	}
+	for _, g := range liveGuests {
+		use(g.SiteID, g.IP)
+	}
+	rows, err := s.read.QueryContext(ctx,
+		`SELECT d.mgmt_ip FROM devices d JOIN racks r ON r.id = d.rack_id
+		 WHERE d.mgmt_ip != '' AND r.site_id = ?
+		 UNION SELECT address FROM managed_hosts`, netw.SiteID)
+	if err != nil {
+		return "", fmt.Errorf("query device addresses: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var ip string
+		if err := rows.Scan(&ip); err != nil {
+			return "", fmt.Errorf("scan device address: %w", err)
+		}
+		use(netw.SiteID, ip)
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("query device addresses: %w", err)
 	}
 
 	var bcast netip.Addr

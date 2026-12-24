@@ -600,7 +600,7 @@ func (s *Store) SeedDemoData(ctx context.Context) error {
 			{NetworkID: mgmtNet.ID, IP: "192.0.2.11", Hostname: "pve-01", MAC: "02:00:5e:10:00:11", Status: "static", DeviceID: &pve.ID},
 			{NetworkID: mgmtNet.ID, IP: "192.0.2.12", Hostname: "compute-01", MAC: "02:00:5e:10:00:12", Status: "static", DeviceID: &appSrv.ID},
 		} {
-			_ = s.UpsertIPAllocation(ctx, a)
+			_ = s.CreateIPAllocation(ctx, a)
 		}
 	}
 	_, _ = s.CreateNetwork(ctx, Network{
