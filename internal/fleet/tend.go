@@ -21,8 +21,6 @@ const (
 	TendBinaryPackage = store.TendBinaryPackage
 	// TendBinaryLocal is the standalone release remote tend path (e.g., Debian/Ubuntu).
 	TendBinaryLocal = store.TendBinaryLocal
-	// TendBinary is kept as the legacy default path alias for /usr/local/bin/tend.
-	TendBinary = TendBinaryLocal
 	// DefaultAdviseTimeout bounds on-demand AI second-opinion execution (150s per spec).
 	DefaultAdviseTimeout = 150 * time.Second
 )
