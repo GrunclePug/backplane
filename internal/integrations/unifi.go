@@ -498,6 +498,7 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 		dev          store.LiveDevice
 		ports        []store.LivePort
 		radios       []store.LiveRadio
+		uplink       string // ID of the device it is connected through
 		partialError string
 	}
 	results := make([]devFetchResult, len(devices))
@@ -521,6 +522,16 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 			_, detErr := u.doJSON(ctx, client, cfg, apiBase, http.MethodGet, "/sites/"+escSite+"/devices/"+escDev, nil, &detail)
 			if detErr != nil {
 				errs = append(errs, fmt.Sprintf("device %s detail: %v", d.Name, detErr))
+			}
+			uplink := ""
+			if detErr == nil && detail.Uplink != nil {
+				uplink = detail.Uplink.DeviceID
+			} else if detErr != nil && prev != nil {
+				for _, lk := range prev.Links {
+					if lk.DeviceAExtID == d.ID && lk.Source == "uplink" && lk.PortAIdx == 0 {
+						uplink = lk.DeviceBExtID
+					}
+				}
 			}
 
 			var stats unifiStats
@@ -651,6 +662,7 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 				},
 				ports:        ports,
 				radios:       radios,
+				uplink:       uplink,
 				partialError: partialMsg,
 			}
 		}(i, d)
@@ -664,6 +676,12 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 		snap.Devices = append(snap.Devices, r.dev)
 		snap.Ports = append(snap.Ports, r.ports...)
 		snap.Radios = append(snap.Radios, r.radios...)
+		if r.uplink != "" {
+			// The API names the device but not the ports. Those come with a local account, below.
+			snap.Links = append(snap.Links, store.DiscoveredLink{
+				IntegrationID: cfg.ID, DeviceAExtID: r.dev.ExternalID, DeviceBExtID: r.uplink, Source: "uplink",
+			})
+		}
 		if r.partialError != "" {
 			snap.PartialErrors = append(snap.PartialErrors, r.partialError)
 		}

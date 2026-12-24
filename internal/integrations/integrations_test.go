@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -111,7 +112,7 @@ func TestUniFiV1PaginationSFPPlusPartialErrorsAndClassicEnrichment(t *testing.T)
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/integration/v1/sites/11111111-2222-3333-4444-555555555555/devices/dev-1":
 			// Real v1 response: SFPPLUS connector enum, NO powerWatts field!
-			_, _ = w.Write([]byte(`{"id":"dev-1","interfaces":{"ports":[
+			_, _ = w.Write([]byte(`{"id":"dev-1","uplink":{"deviceId":"dev-0"},"interfaces":{"ports":[
 				{"idx":1,"state":"UP","connector":"RJ45","speedMbps":2500,"maxSpeedMbps":2500,"poe":{"standard":"802.3at","enabled":true,"state":"UP"}},
 				{"idx":25,"state":"UP","connector":"SFPPLUS","speedMbps":10000,"maxSpeedMbps":10000}
 			]}}`))
@@ -151,11 +152,19 @@ func TestUniFiV1PaginationSFPPlusPartialErrorsAndClassicEnrichment(t *testing.T)
 		PortsByDev: map[string]map[int]store.LivePort{
 			"dev-fail": {1: {DeviceExternalID: "dev-fail", PortIdx: 1, Name: "Cached Port 1", State: "UP"}},
 		},
+		Links: []store.DiscoveredLink{{DeviceAExtID: "dev-fail", DeviceBExtID: "dev-1", Source: "uplink"}},
 	}
 	cfgV1 := store.Integration{ID: 1, SiteID: 1, Kind: "unifi", BaseURL: srv.URL, SiteRef: "default", APIKey: "test-key"}
 	snap, err := prov.Poll(context.Background(), client, cfgV1, prev)
 	if err != nil {
 		t.Fatalf("unifi v1 poll: %v", err)
+	}
+	uplinks := map[string]string{}
+	for _, lk := range snap.Links {
+		uplinks[lk.DeviceAExtID] = lk.DeviceBExtID
+	}
+	if want := map[string]string{"dev-1": "dev-0", "dev-fail": "dev-1"}; !maps.Equal(uplinks, want) {
+		t.Errorf("uplinks = %v, want %v", uplinks, want)
 	}
 	if !sawDevicePage2 || len(snap.Devices) != 201 {
 		t.Fatalf("expected 201 paginated devices (sawPage2=%v), got %d", sawDevicePage2, len(snap.Devices))
