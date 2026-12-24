@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/grunclepug/backplane/internal/events"
-	"github.com/grunclepug/backplane/internal/integrations"
 	"github.com/grunclepug/backplane/internal/store"
 )
 
@@ -145,8 +144,10 @@ func TestFlapDampingIncidentsAndWebhookRetries(t *testing.T) {
 		t.Fatalf("expected 0 incidents after 1st failure, got %+v", alerts)
 	}
 
-	// 2nd consecutive failure: crosses threshold -> opens 1 incident & fires webhook (retrying past the initial 500).
+	// 2nd consecutive failure: crosses threshold -> opens 1 incident & queues its webhook (retried past the initial 500).
 	runner.CheckOne(ctx, p)
+	runner.deliverDue(ctx, time.Now())
+	runner.deliverDue(ctx, time.Now().Add(time.Minute))
 	if hookSuccesses.Load() != 1 || hookAttempts.Load() < 2 {
 		t.Fatalf("expected 1 delivered webhook after retry, got attempts=%d successes=%d", hookAttempts.Load(), hookSuccesses.Load())
 	}
@@ -157,6 +158,7 @@ func TestFlapDampingIncidentsAndWebhookRetries(t *testing.T) {
 
 	// 3rd consecutive failure: incident stays open without duplicate webhook!
 	runner.CheckOne(ctx, p)
+	runner.deliverDue(ctx, time.Now())
 	if hookSuccesses.Load() != 1 {
 		t.Fatalf("expected no duplicate webhook while incident is already open, got %d", hookSuccesses.Load())
 	}
@@ -164,50 +166,12 @@ func TestFlapDampingIncidentsAndWebhookRetries(t *testing.T) {
 	// Recovery: resolves incident and fires 1 recovery webhook.
 	targetStatus.Store(http.StatusOK)
 	runner.CheckOne(ctx, p)
+	runner.deliverDue(ctx, time.Now())
 	if hookSuccesses.Load() != 2 {
 		t.Fatalf("expected recovery webhook delivered, got %d successes", hookSuccesses.Load())
 	}
 	alerts, _ = st.ListAlerts(ctx, 10)
 	if len(alerts) != 1 || alerts[0].ResolvedAt == nil {
 		t.Fatalf("expected incident marked resolved, got %+v", alerts)
-	}
-}
-
-func TestIntegrationStateChangeAlertsIgnoreColdStart(t *testing.T) {
-	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "intmon.db"))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	defer func() { _ = st.Close() }()
-
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	runner := NewRunner(st, events.NewBroker(), logger, 30*time.Second, 24*time.Hour)
-	it := store.Integration{ID: 1, Name: "Core"}
-
-	// Cold start (prev.WarmedUp == false) must NOT open alerts.
-	runner.HandleIntegrationStateChange(ctx, it, &integrations.IntegrationSnapshot{WarmedUp: false}, integrations.IntegrationSnapshot{
-		WarmedUp: true,
-		Devices:  []store.LiveDevice{{ExternalID: "sw1", Name: "sw-core", State: "offline"}},
-	})
-	alerts, _ := st.ListAlerts(ctx, 10)
-	if len(alerts) != 0 {
-		t.Fatalf("expected 0 alerts on cold start, got %+v", alerts)
-	}
-
-	// Post-warmup online -> offline & ZFS pool degraded opens alerts.
-	prev := &integrations.IntegrationSnapshot{
-		WarmedUp:     true,
-		DevicesByExt: map[string]store.LiveDevice{"sw1": {ExternalID: "sw1", Name: "sw-core", State: "online"}},
-	}
-	next := integrations.IntegrationSnapshot{
-		WarmedUp: true,
-		Devices:  []store.LiveDevice{{ExternalID: "sw1", Name: "sw-core", State: "offline"}},
-		Pools:    []store.LivePool{{PoolName: "tank", Status: "DEGRADED", Healthy: false}},
-	}
-	runner.HandleIntegrationStateChange(ctx, it, prev, next)
-	alerts, _ = st.ListAlerts(ctx, 10)
-	if len(alerts) != 2 {
-		t.Fatalf("expected 2 open incidents (device offline + pool degraded), got %+v", alerts)
 	}
 }

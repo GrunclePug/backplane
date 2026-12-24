@@ -472,8 +472,8 @@ func (d *DemoProvider) Poll(_ context.Context, _ *http.Client, cfg store.Integra
 	}
 
 	snap.Pools = []store.LivePool{
-		{IntegrationID: cfg.ID, PoolName: "tank", Status: "ONLINE", Healthy: true, UsedBytes: 18_400_000_000_000, TotalBytes: 32_000_000_000_000, AlertsCount: 0},
-		{IntegrationID: cfg.ID, PoolName: "nvme-fast", Status: "ONLINE", Healthy: true, UsedBytes: 620_000_000_000, TotalBytes: 2_000_000_000_000, AlertsCount: 0},
+		{IntegrationID: cfg.ID, PoolName: "tank", Status: "ONLINE", Healthy: true, UsedBytes: 18_400_000_000_000, TotalBytes: 32_000_000_000_000},
+		{IntegrationID: cfg.ID, PoolName: "nvme-fast", Status: "ONLINE", Healthy: true, UsedBytes: 620_000_000_000, TotalBytes: 2_000_000_000_000},
 	}
 
 	snap.Drives = []store.LiveDrive{

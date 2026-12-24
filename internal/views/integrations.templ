@@ -353,7 +353,7 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 									<td class="py-2.5 px-3 font-mono text-mute tabular">{ ld.IP }</td>
 									<td class="py-2.5 px-3">
 										<span class="inline-flex items-center gap-1.5 font-mono text-[11px]">
-											<span class={ liveStateDotClass(ld.State) }></span>
+											<span class={ liveStateDotClass(ld.ShownState()) }></span>
 											<span>{ ld.State }</span>
 											if ld.Stale {
 												<span class="text-warn">(stale)</span>
@@ -413,7 +413,7 @@ templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, in
 										<td class="py-2 px-3 font-mono text-mute tabular">{ ld.IP }</td>
 										<td class="py-2 px-3">
 											<span class="inline-flex items-center gap-1.5 font-mono text-[11px]">
-												<span class={ liveStateDotClass(ld.State) }></span>
+												<span class={ liveStateDotClass(ld.ShownState()) }></span>
 												<span>{ ld.State }</span>
 											</span>
 										</td>

@@ -239,19 +239,23 @@ func (s *Store) UpdateProbe(ctx context.Context, p Probe) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return s.ResolveOrphanIncidents(ctx)
 }
 
 // ToggleProbe flips enabled status for a probe.
 func (s *Store) ToggleProbe(ctx context.Context, id int64, enabled bool) error {
-	_, err := s.write.ExecContext(ctx, `UPDATE probes SET enabled = ? WHERE id = ?`, boolToInt(enabled), id)
-	return err
+	if _, err := s.write.ExecContext(ctx, `UPDATE probes SET enabled = ? WHERE id = ?`, boolToInt(enabled), id); err != nil {
+		return err
+	}
+	return s.ResolveOrphanIncidents(ctx)
 }
 
 // DeleteProbe removes a probe and its historical results.
 func (s *Store) DeleteProbe(ctx context.Context, id int64) error {
-	_, err := s.write.ExecContext(ctx, `DELETE FROM probes WHERE id = ?`, id)
-	return err
+	if _, err := s.write.ExecContext(ctx, `DELETE FROM probes WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return s.ResolveOrphanIncidents(ctx)
 }
 
 // RecordProbeResult saves a probe execution sample and updates the probe's latest state and consecutive failure count.
@@ -319,7 +323,10 @@ func (s *Store) PruneProbeResults(ctx context.Context, retention time.Duration) 
 
 // ListAlertWebhooks returns all outbound alert webhooks.
 func (s *Store) ListAlertWebhooks(ctx context.Context) ([]AlertWebhook, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT id, name, kind, url, enabled, created_at FROM alert_webhooks ORDER BY id`)
+	rows, err := s.read.QueryContext(ctx,
+		`SELECT w.id, w.name, w.kind, w.url, w.enabled, w.created_at, w.last_error,
+		        (SELECT COUNT(*) FROM alert_deliveries d WHERE d.webhook_id = w.id)
+		 FROM alert_webhooks w ORDER BY w.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list webhooks: %w", err)
 	}
@@ -329,7 +336,7 @@ func (s *Store) ListAlertWebhooks(ctx context.Context) ([]AlertWebhook, error) {
 	for rows.Next() {
 		var w AlertWebhook
 		var en int
-		if err := rows.Scan(&w.ID, &w.Name, &w.Kind, &w.URL, &en, &w.CreatedAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.Name, &w.Kind, &w.URL, &en, &w.CreatedAt, &w.LastError, &w.Pending); err != nil {
 			return nil, err
 		}
 		w.Enabled = en != 0
@@ -396,73 +403,6 @@ func (s *Store) RecordAlert(ctx context.Context, severity, source, title, messag
 	}
 	id, _ := res.LastInsertId()
 	return id, nil
-}
-
-// OpenOrUpdateIncident opens a tracked incident for sourceKey if none is currently unresolved,
-// otherwise updates the active incident message without duplicating alerts. Returns created=true
-// only when a brand-new incident was opened (so webhooks fire once per outage).
-func (s *Store) OpenOrUpdateIncident(ctx context.Context, sourceKey, severity, source, title, message string) (bool, int64, error) {
-	if severity == "" {
-		severity = "critical"
-	}
-	sourceKey = strings.TrimSpace(sourceKey)
-	if sourceKey != "" {
-		var existingID int64
-		err := s.read.QueryRowContext(ctx,
-			`SELECT id FROM alert_events WHERE source_key = ? AND resolved_at IS NULL ORDER BY id DESC LIMIT 1`,
-			sourceKey,
-		).Scan(&existingID)
-		if err == nil {
-			_, err = s.write.ExecContext(ctx,
-				`UPDATE alert_events SET severity = ?, title = ?, message = ? WHERE id = ?`,
-				severity, title, message, existingID,
-			)
-			return false, existingID, err
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return false, 0, fmt.Errorf("lookup open incident %q: %w", sourceKey, err)
-		}
-	}
-
-	res, err := s.write.ExecContext(ctx,
-		`INSERT INTO alert_events (source_key, severity, source, title, message) VALUES (?, ?, ?, ?, ?)`,
-		sourceKey, severity, source, title, message,
-	)
-	if err != nil {
-		return false, 0, fmt.Errorf("open incident %q: %w", sourceKey, err)
-	}
-	id, _ := res.LastInsertId()
-	return true, id, nil
-}
-
-// ResolveIncident marks any open alert_events for sourceKey as resolved. Returns resolved=true
-// if at least one active incident transitioned to resolved.
-func (s *Store) ResolveIncident(ctx context.Context, sourceKey, resolutionMsg string) (bool, error) {
-	sourceKey = strings.TrimSpace(sourceKey)
-	if sourceKey == "" {
-		return false, nil
-	}
-	now := time.Now().UTC()
-	var res sql.Result
-	var err error
-	if strings.TrimSpace(resolutionMsg) != "" {
-		res, err = s.write.ExecContext(ctx,
-			`UPDATE alert_events
-			 SET resolved_at = ?, message = CASE WHEN message = '' THEN ? ELSE message || ' — ' || ? END
-			 WHERE source_key = ? AND resolved_at IS NULL`,
-			now, resolutionMsg, resolutionMsg, sourceKey,
-		)
-	} else {
-		res, err = s.write.ExecContext(ctx,
-			`UPDATE alert_events SET resolved_at = ? WHERE source_key = ? AND resolved_at IS NULL`,
-			now, sourceKey,
-		)
-	}
-	if err != nil {
-		return false, fmt.Errorf("resolve incident %q: %w", sourceKey, err)
-	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
 }
 
 // ListAlerts returns recent alert events (open and resolved).

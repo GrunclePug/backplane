@@ -134,6 +134,21 @@ body {
   background: var(--color-accent);
 }
 
+.bp-rail-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--color-bad);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+}
+
 .bp-rail-item[data-tooltip]::after {
   content: attr(data-tooltip);
   position: absolute;

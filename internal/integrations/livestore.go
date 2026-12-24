@@ -26,9 +26,11 @@ type IntegrationSnapshot struct {
 	Clients       []store.LiveClient
 	Guests        []store.LiveGuest
 	Pools         []store.LivePool
+	Alerts        []store.LiveAlert
 	LastAttemptAt time.Time
 	LastSuccessAt time.Time
 	LastError     string
+	Failures      int // consecutive failed polls
 	PartialErrors []string
 	Capabilities  []string
 	WarmedUp      bool
@@ -194,6 +196,7 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 		Clients:       clients,
 		Guests:        guests,
 		Pools:         pools,
+		Alerts:        slices.Clone(payload.Alerts),
 		LastAttemptAt: now,
 		LastSuccessAt: now,
 		LastError:     "",
@@ -213,37 +216,33 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 	return prev, next
 }
 
-// MarkFailure records a failed poll attempt while preserving the previous snapshot marked Stale.
-func (ls *LiveStore) MarkFailure(integrationID, siteID int64, pollErr error) {
-	now := time.Now().UTC()
-	errText := ""
-	if pollErr != nil {
-		errText = pollErr.Error()
-	}
-
+// MarkFailure records a failed poll attempt while preserving the previous snapshot marked
+// Stale, and returns the result.
+func (ls *LiveStore) MarkFailure(integrationID, siteID int64, pollErr error) IntegrationSnapshot {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 
-	existing, ok := ls.snaps[integrationID]
+	snap, ok := ls.snaps[integrationID]
 	if !ok {
-		ls.snaps[integrationID] = &IntegrationSnapshot{
+		snap = &IntegrationSnapshot{
 			IntegrationID: integrationID,
 			SiteID:        siteID,
 			DevicesByExt:  make(map[string]store.LiveDevice),
 			PortsByDev:    make(map[string]map[int]store.LivePort),
-			LastAttemptAt: now,
-			LastError:     errText,
-			WarmedUp:      false,
 		}
-		return
+		ls.snaps[integrationID] = snap
 	}
-
-	existing.LastAttemptAt = now
-	existing.LastError = errText
-	for i := range existing.Devices {
-		existing.Devices[i].Stale = true
-		existing.DevicesByExt[existing.Devices[i].ExternalID] = existing.Devices[i]
+	snap.LastAttemptAt = time.Now().UTC()
+	snap.LastError = ""
+	if pollErr != nil {
+		snap.LastError = pollErr.Error()
 	}
+	snap.Failures++
+	for i := range snap.Devices {
+		snap.Devices[i].Stale = true
+		snap.DevicesByExt[snap.Devices[i].ExternalID] = snap.Devices[i]
+	}
+	return cloneSnapshot(snap)
 }
 
 // Delete removes all live telemetry for integrationID.
@@ -648,9 +647,11 @@ func cloneSnapshot(src *IntegrationSnapshot) IntegrationSnapshot {
 		Clients:       slices.Clone(src.Clients),
 		Guests:        slices.Clone(src.Guests),
 		Pools:         slices.Clone(src.Pools),
+		Alerts:        slices.Clone(src.Alerts),
 		LastAttemptAt: src.LastAttemptAt,
 		LastSuccessAt: src.LastSuccessAt,
 		LastError:     src.LastError,
+		Failures:      src.Failures,
 		PartialErrors: slices.Clone(src.PartialErrors),
 		Capabilities:  slices.Clone(src.Capabilities),
 		WarmedUp:      src.WarmedUp,

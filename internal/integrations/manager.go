@@ -15,9 +15,10 @@ import (
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-// StateChangeFunc is called after a warmed-up integration poll commits a fresh snapshot,
-// letting the monitor fire or resolve device/pool incidents.
-type StateChangeFunc func(ctx context.Context, integration store.Integration, prev *IntegrationSnapshot, next IntegrationSnapshot)
+// PollFunc is called after every poll, failed ones included, with the snapshot it left
+// behind, letting the monitor open and resolve incidents. snap.Failures is 0 after a
+// successful poll.
+type PollFunc func(ctx context.Context, integration store.Integration, snap IntegrationSnapshot)
 
 type integrationWorker struct {
 	id         int64
@@ -38,13 +39,13 @@ type Manager struct {
 	interval  time.Duration
 	providers map[string]Provider
 
-	mu            sync.Mutex
-	runCtx        context.Context
-	nextGen       uint64
-	workers       map[int64]*integrationWorker
-	hwSigByDev    map[int64]string
-	wg            sync.WaitGroup
-	onStateChange StateChangeFunc
+	mu         sync.Mutex
+	runCtx     context.Context
+	nextGen    uint64
+	workers    map[int64]*integrationWorker
+	hwSigByDev map[int64]string
+	wg         sync.WaitGroup
+	onPoll     PollFunc
 }
 
 // NewManager constructs an integration Manager backed by an in-memory LiveStore.
@@ -79,11 +80,20 @@ func (m *Manager) Live() *LiveStore {
 	return m.live
 }
 
-// SetStateChangeHandler registers a post-warmup state transition observer for alerting.
-func (m *Manager) SetStateChangeHandler(fn StateChangeFunc) {
+// SetPollHandler registers the observer that turns poll results into alerts.
+func (m *Manager) SetPollHandler(fn PollFunc) {
 	m.mu.Lock()
-	m.onStateChange = fn
+	m.onPoll = fn
 	m.mu.Unlock()
+}
+
+func (m *Manager) reportPoll(ctx context.Context, it store.Integration, snap IntegrationSnapshot) {
+	m.mu.Lock()
+	handler := m.onPoll
+	m.mu.Unlock()
+	if handler != nil {
+		handler(ctx, it, snap)
+	}
 }
 
 // Start launches supervised workers for all enabled integrations and blocks until ctx is canceled
@@ -271,8 +281,9 @@ func (m *Manager) syncWorkerOnce(ctx context.Context, w *integrationWorker) erro
 	prov, ok := m.providers[w.cfg.Kind]
 	if !ok {
 		err := fmt.Errorf("unknown provider %q", w.cfg.Kind)
-		m.live.MarkFailure(w.cfg.ID, w.cfg.SiteID, err)
+		snap := m.live.MarkFailure(w.cfg.ID, w.cfg.SiteID, err)
 		_ = m.store.SetIntegrationSyncStatus(ctx, w.cfg.ID, err.Error())
+		m.reportPoll(ctx, w.cfg, snap)
 		return err
 	}
 
@@ -289,15 +300,16 @@ func (m *Manager) syncWorkerOnce(ctx context.Context, w *integrationWorker) erro
 		return nil // stale worker replaced or deleted mid-poll
 	}
 	if err != nil {
-		m.live.MarkFailure(w.cfg.ID, w.cfg.SiteID, err)
+		snap := m.live.MarkFailure(w.cfg.ID, w.cfg.SiteID, err)
 		_ = m.store.SetIntegrationSyncStatus(ctx, w.cfg.ID, err.Error())
+		m.reportPoll(ctx, w.cfg, snap)
 		if m.broker != nil {
 			m.broker.Publish("live", fmt.Sprintf("integration:%d", w.cfg.ID))
 		}
 		return err
 	}
 
-	prev, next := m.live.ReplaceSuccess(w.cfg.ID, w.cfg.SiteID, payload)
+	_, next := m.live.ReplaceSuccess(w.cfg.ID, w.cfg.SiteID, payload)
 	m.reconcileIntegrationHardware(ctx, w.cfg.ID, next)
 	syncStatusErr := ""
 	if len(payload.PartialErrors) > 0 {
@@ -308,12 +320,7 @@ func (m *Manager) syncWorkerOnce(ctx context.Context, w *integrationWorker) erro
 	}
 	_ = m.store.SetIntegrationSyncStatus(ctx, w.cfg.ID, syncStatusErr)
 
-	m.mu.Lock()
-	handler := m.onStateChange
-	m.mu.Unlock()
-	if handler != nil && prev != nil && prev.WarmedUp {
-		handler(ctx, w.cfg, prev, next)
-	}
+	m.reportPoll(ctx, w.cfg, next)
 
 	if m.broker != nil {
 		m.broker.Publish("live", fmt.Sprintf("integration:%d", w.cfg.ID))
@@ -355,8 +362,9 @@ func (m *Manager) SyncOne(ctx context.Context, it store.Integration) error {
 	prov, ok := m.providers[it.Kind]
 	if !ok {
 		err := fmt.Errorf("unknown provider %q", it.Kind)
-		m.live.MarkFailure(it.ID, it.SiteID, err)
+		snap := m.live.MarkFailure(it.ID, it.SiteID, err)
 		_ = m.store.SetIntegrationSyncStatus(ctx, it.ID, err.Error())
+		m.reportPoll(ctx, it, snap)
 		return err
 	}
 
@@ -371,11 +379,12 @@ func (m *Manager) SyncOne(ctx context.Context, it store.Integration) error {
 
 	payload, err := prov.Poll(pollCtx, client, it, prevPtr)
 	if err != nil {
-		m.live.MarkFailure(it.ID, it.SiteID, err)
+		snap := m.live.MarkFailure(it.ID, it.SiteID, err)
 		_ = m.store.SetIntegrationSyncStatus(ctx, it.ID, err.Error())
+		m.reportPoll(ctx, it, snap)
 		return err
 	}
-	prev, next := m.live.ReplaceSuccess(it.ID, it.SiteID, payload)
+	_, next := m.live.ReplaceSuccess(it.ID, it.SiteID, payload)
 	m.reconcileIntegrationHardware(ctx, it.ID, next)
 	syncErr := ""
 	if len(payload.PartialErrors) > 0 {
@@ -383,12 +392,7 @@ func (m *Manager) SyncOne(ctx context.Context, it store.Integration) error {
 	}
 	_ = m.store.SetIntegrationSyncStatus(ctx, it.ID, syncErr)
 
-	m.mu.Lock()
-	handler := m.onStateChange
-	m.mu.Unlock()
-	if handler != nil && prev != nil && prev.WarmedUp {
-		handler(ctx, it, prev, next)
-	}
+	m.reportPoll(ctx, it, next)
 	if m.broker != nil {
 		m.broker.Publish("live", fmt.Sprintf("integration:%d", it.ID))
 	}

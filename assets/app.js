@@ -2851,6 +2851,7 @@
         if (label) label.textContent = "Live";
         // Refresh from SQLite only on actual SSE reconnects, never on initial page open.
         if (hasConnectedOnce) {
+          document.body.dispatchEvent(new CustomEvent("backplane:alerts"));
           if (document.getElementById("fleet-page")) {
             scheduleFleetLiveRefresh();
           } else if (document.getElementById("rack-studio")) {
@@ -2864,6 +2865,7 @@
 
       const handleUpdate = (topic) => {
         if (isLockOverlayOpen()) return;
+        if (topic === "alerts") document.body.dispatchEvent(new CustomEvent("backplane:alerts"));
         if (topic === "fleet") {
           if (document.getElementById("fleet-page")) {
             scheduleFleetLiveRefresh();

@@ -264,6 +264,7 @@ func (s *Server) routes() {
 	auth("POST /alerts/webhooks", s.handleCreateWebhook)
 	auth("POST /alerts/webhooks/{id}/test", s.handleTestWebhook)
 	auth("POST /alerts/webhooks/{id}/delete", s.handleDeleteWebhook)
+	auth("GET /alerts/badge", s.handleAlertBadge)
 	auth("POST /alerts/{id}/ack", s.handleAckAlert)
 
 	// Dashboards.
@@ -391,6 +392,18 @@ func sessionFromContext(ctx context.Context) store.Session {
 	return store.Session{}
 }
 
+func (s *Server) openAlerts(r *http.Request) int {
+	n, err := s.store.CountOpenIncidents(r.Context())
+	if err != nil {
+		s.logger.Warn("count open alerts", "err", err)
+	}
+	return n
+}
+
+func (s *Server) handleAlertBadge(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, http.StatusOK, views.AlertBadge(s.openAlerts(r)))
+}
+
 func (s *Server) pageMeta(r *http.Request, title, active string) views.PageMeta {
 	sess := currentSession(r)
 	return views.PageMeta{
@@ -401,6 +414,7 @@ func (s *Server) pageMeta(r *http.Request, title, active string) views.PageMeta 
 		SSEURL:              "/events",
 		Flash:               r.URL.Query().Get("ok"),
 		FlashErr:            r.URL.Query().Get("err"),
+		OpenAlerts:          s.openAlerts(r),
 		TOTPConfigured:      sess.TOTPConfigured,
 		TOTPEnabled:         sess.TOTPEnabled,
 		TOTPOnLogin:         sess.TOTPOnLogin,

@@ -525,6 +525,23 @@ func TestBrowser(t *testing.T) {
 		}
 	})
 
+	t.Run("a new incident shows up in the navigation without a reload", func(t *testing.T) {
+		env.open(t, "/racks/1")
+		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
+		before := eval[string](t, env, `document.getElementById("bp-alert-badge").textContent.trim()`)
+		inc := store.Incident{Key: "test:badge", Severity: "critical", Source: "test", Title: "Broken"}
+		if _, err := env.st.OpenIncident(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		env.broker.Publish("alerts", inc.Key)
+		env.waitJS(t, `document.querySelector("#bp-alert-badge.bp-rail-badge")?.textContent.includes("open alerts") && document.getElementById("bp-alert-badge").textContent.trim() !== "`+before+`"`, "badge counts the incident")
+		if _, err := env.st.ResolveIncident(ctx, inc.Key, "Fixed", ""); err != nil {
+			t.Fatal(err)
+		}
+		env.broker.Publish("alerts", inc.Key)
+		env.waitJS(t, `document.getElementById("bp-alert-badge").textContent.trim() === "`+before+`"`, "badge drops the resolved incident")
+	})
+
 	t.Run("graceful shutdown with an open SSE stream", func(t *testing.T) {
 		env.open(t, "/racks/1")
 		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")

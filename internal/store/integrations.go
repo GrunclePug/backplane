@@ -159,7 +159,7 @@ func (s *Store) UpdateIntegration(ctx context.Context, it Integration) error {
 	if err != nil {
 		return fmt.Errorf("update integration %d: %w", it.ID, err)
 	}
-	return nil
+	return s.ResolveOrphanIncidents(ctx)
 }
 
 // DeleteIntegration deletes an integration.
@@ -168,7 +168,7 @@ func (s *Store) DeleteIntegration(ctx context.Context, id int64) error {
 	if err != nil {
 		return fmt.Errorf("delete integration %d: %w", id, err)
 	}
-	return nil
+	return s.ResolveOrphanIncidents(ctx)
 }
 
 // SetIntegrationSyncStatus records the timestamp and optional error of the most recent sync.
@@ -193,6 +193,7 @@ type SnapshotPayload struct {
 	Links         []DiscoveredLink
 	Clients       []LiveClient
 	Guests        []LiveGuest
+	Alerts        []LiveAlert
 	Pools         []LivePool
 	PartialErrors []string
 	Capabilities  []string

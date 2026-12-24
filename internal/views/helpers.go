@@ -22,6 +22,7 @@ type PageMeta struct {
 	SSEURL              string
 	Flash               string
 	FlashErr            string
+	OpenAlerts          int
 	FullBleed           bool
 	TOTPConfigured      bool
 	TOTPEnabled         bool

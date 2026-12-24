@@ -401,6 +401,15 @@ type LiveDevice struct {
 	UpdatedAt       time.Time
 }
 
+// ShownState is the state to display. Once the source stops answering, the last known
+// state is history, not status.
+func (d LiveDevice) ShownState() string {
+	if d.Stale {
+		return "stale"
+	}
+	return d.State
+}
+
 // HasCapability reports whether d advertises the named vendor-neutral capability.
 func (d LiveDevice) HasCapability(capName string) bool {
 	for _, c := range d.Capabilities {
@@ -592,8 +601,29 @@ type LivePool struct {
 	Healthy       bool
 	UsedBytes     int64
 	TotalBytes    int64
-	AlertsCount   int
+	Detail        string // the source's own explanation of the pool's state
 	UpdatedAt     time.Time
+}
+
+// OK reports whether the pool is both online and free of errors.
+func (p LivePool) OK() bool {
+	return p.Healthy && strings.EqualFold(p.Status, "ONLINE")
+}
+
+// Label is the state to show for the pool. ZFS keeps reporting ONLINE for a pool whose
+// data is damaged, so that case needs its own word.
+func (p LivePool) Label() string {
+	if !p.Healthy && strings.EqualFold(p.Status, "ONLINE") {
+		return "ERRORS"
+	}
+	return p.Status
+}
+
+// LiveAlert is an active alert raised by the monitored system itself.
+type LiveAlert struct {
+	ID       string // stable across polls while the alert is active
+	Severity string // warning, critical
+	Text     string
 }
 
 // LiveDrive is a normalized live snapshot of a physical storage drive on a server or NAS.
@@ -692,6 +722,8 @@ type AlertWebhook struct {
 	URL       string
 	Enabled   bool
 	CreatedAt time.Time
+	LastError string // why the latest delivery failed, empty once one succeeds
+	Pending   int    // notifications still waiting to be delivered
 }
 
 // AlertEvent is an alert notification recorded by probes or integrations.

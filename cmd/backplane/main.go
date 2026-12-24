@@ -140,7 +140,7 @@ func run(parent context.Context, args []string, stdout, stderr io.Writer) int {
 	live := integrations.NewLiveStore()
 	intMgr := integrations.NewManager(st, live, broker, logger, cfg.PollInterval)
 	probeRunner := monitor.NewRunner(st, broker, logger, cfg.ProbeInterval, cfg.HistoryRetention)
-	intMgr.SetStateChangeHandler(probeRunner.HandleIntegrationStateChange)
+	intMgr.SetPollHandler(probeRunner.HandleIntegrationPoll)
 
 	var sshDialer bpssh.Dialer
 	if cfg.FleetConfigured() {

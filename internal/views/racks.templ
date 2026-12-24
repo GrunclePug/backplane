@@ -855,7 +855,7 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 					<div class="flex items-center justify-between gap-2 h-full min-w-0">
 						<div class="flex items-center gap-2 min-w-0 shrink-0 max-w-[38%]">
 							if hasLive {
-								<span data-tele-dot class={ liveStateDotClass(ld.State) } title={ "State: " + ld.State }></span>
+								<span data-tele-dot class={ liveStateDotClass(ld.ShownState()) } title={ "State: " + ld.ShownState() }></span>
 							} else {
 								<span data-tele-dot class="h-1.5 w-1.5 rounded-full bg-sky-400/80 shadow-[0_0_5px_#38bdf8] shrink-0"></span>
 							}
@@ -884,7 +884,7 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 					<div class="flex items-center justify-between gap-2 shrink-0">
 						<div class="flex items-center gap-2 min-w-0">
 							if hasLive {
-								<span data-tele-dot class={ liveStateDotClass(ld.State) } title={ "State: " + ld.State }></span>
+								<span data-tele-dot class={ liveStateDotClass(ld.ShownState()) } title={ "State: " + ld.ShownState() }></span>
 							} else {
 								<span data-tele-dot class="h-1.5 w-1.5 rounded-full bg-sky-400/90 shadow-[0_0_6px_#38bdf8] shrink-0"></span>
 							}
@@ -1038,7 +1038,7 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 					<div class="unifi-lcm" data-tele-lcm aria-hidden="true">
 						if hasLive && ld.PoEWattsKnown && ld.PoETotalW > 0 {
 							<span class="text-amber-300 font-medium">{ fmt.Sprintf("%.0fW", ld.PoETotalW) }</span>
-						} else if hasLive && ld.State == "online" {
+						} else if hasLive && ld.ShownState() == "online" {
 							<span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
 							<span>UP</span>
 						} else {
@@ -1046,7 +1046,7 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 						}
 					</div>
 				} else if hasLive {
-					<span data-tele-dot class={ liveStateDotClass(ld.State) } title={ "State: " + ld.State }></span>
+					<span data-tele-dot class={ liveStateDotClass(ld.ShownState()) } title={ "State: " + ld.ShownState() }></span>
 				} else {
 					<span data-tele-dot class="h-2 w-2 rounded-full bg-faint/60 shrink-0"></span>
 				}
@@ -1168,9 +1168,7 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 									</span>
 								}
 								if len(pools) > 0 && dev.Category == "nas" {
-									<span class="rounded border border-line-strong bg-well/90 px-1.5 py-0.5 text-[10px] text-good">
-										{ fmt.Sprintf("%d pools", len(pools)) }
-									</span>
+									@poolCountPill(pools)
 								}
 							</div>
 						}
@@ -1191,11 +1189,34 @@ templ RackDeviceUnit(data RackViewData, dev store.Device, face string, rearMirro
 	}
 }
 
+templ poolCountPill(pools []store.LivePool) {
+	{{ bad := countBadPools(pools) }}
+	if bad > 0 {
+		<span class="rounded border border-bad/45 bg-bad/15 px-1.5 py-0.5 text-[10px] text-bad">
+			{ fmt.Sprintf("%d of %d pools unhealthy", bad, len(pools)) }
+		</span>
+	} else {
+		<span class="rounded border border-line-strong bg-well/90 px-1.5 py-0.5 text-[10px] text-good">
+			{ fmt.Sprintf("%d pools", len(pools)) }
+		</span>
+	}
+}
+
+func countBadPools(pools []store.LivePool) int {
+	n := 0
+	for _, pl := range pools {
+		if !pl.OK() {
+			n++
+		}
+	}
+	return n
+}
+
 templ UniFiLCMDisplay(hasLive bool, ld store.LiveDevice, mini bool) {
 	<div class={ unifiLCMClass(mini) } data-tele-lcm aria-hidden="true">
 		if hasLive && ld.PoEWattsKnown && ld.PoETotalW > 0 {
 			<span class="text-amber-300 font-medium">{ fmt.Sprintf("%.0fW", ld.PoETotalW) }</span>
-		} else if hasLive && ld.State == "online" {
+		} else if hasLive && ld.ShownState() == "online" {
 			<span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
 			<span>UP</span>
 		} else {
@@ -1452,9 +1473,9 @@ templ UniFiDeviceUnit(data RackViewData, dev store.Device, fp *UniFiFaceplate, f
 					} else if fp.ShowMiniLCM {
 						@UniFiLCMDisplay(hasLive, ld, true)
 					} else if fp.ShowAPRing {
-						<span class={ unifiAPRingClass(hasLive, ld.State) } data-tele-dot title={ dev.Model } aria-hidden="true"></span>
+						<span class={ unifiAPRingClass(hasLive, ld.ShownState()) } data-tele-dot title={ dev.Model } aria-hidden="true"></span>
 					} else if hasLive {
-						<span data-tele-dot class={ liveStateDotClass(ld.State) } title={ "State: " + ld.State }></span>
+						<span data-tele-dot class={ liveStateDotClass(ld.ShownState()) } title={ "State: " + ld.ShownState() }></span>
 					} else if fp.ShowLED {
 						<span data-tele-dot class="h-2 w-2 rounded-full bg-accent/80 shadow-[0_0_5px_rgba(47,124,246,0.6)] shrink-0"></span>
 					} else {
@@ -1530,7 +1551,7 @@ templ HostedChildCard(data RackViewData, parent store.Device, child store.Device
 	>
 		<div class="flex items-center gap-1.5 min-w-0">
 			if hasLive {
-				<span data-tele-dot class={ liveStateDotClass(ld.State) } title={ "State: " + ld.State }></span>
+				<span data-tele-dot class={ liveStateDotClass(ld.ShownState()) } title={ "State: " + ld.ShownState() }></span>
 			} else {
 				<span data-tele-dot class="h-1.5 w-1.5 rounded-full bg-faint/70 shrink-0"></span>
 			}
@@ -1758,7 +1779,7 @@ templ RackOverviewInspector(data RackViewData) {
 								>
 									<div class="flex items-center gap-2 min-w-0">
 										if !data.Rack.IsBlueprint() && hasLive {
-											<span class={ liveStateDotClass(ld.State) }></span>
+											<span class={ liveStateDotClass(ld.ShownState()) }></span>
 										} else if d.Category == "monitor" {
 											<span class="h-1.5 w-1.5 rounded-full bg-sky-400 shrink-0"></span>
 										} else {
@@ -1785,7 +1806,7 @@ templ RackOverviewInspector(data RackViewData) {
 										<div class="flex items-center gap-1.5 min-w-0">
 											<span class="font-mono text-[10px] text-faint">↳</span>
 											if !data.Rack.IsBlueprint() && hasChildLive {
-												<span class={ liveStateDotClass(cld.State) }></span>
+												<span class={ liveStateDotClass(cld.ShownState()) }></span>
 											} else {
 												<span class="h-1.5 w-1.5 rounded-full bg-faint shrink-0"></span>
 											}
@@ -2203,7 +2224,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 					<div class="bp-card p-3 space-y-3">
 						<div class="flex items-center justify-between text-xs">
 							<span class="inline-flex items-center gap-1.5 font-medium text-ink">
-								<span class={ liveStateDotClass(data.LiveDevice.State) }></span>
+								<span class={ liveStateDotClass(data.LiveDevice.ShownState()) }></span>
 								{ formatStateTitle(data.LiveDevice.State) }
 								if data.LiveDevice.Stale {
 									<span class="rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-[10px] text-warn">Stale</span>
@@ -2435,8 +2456,11 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 								<div class="bp-card p-2.5 text-xs">
 									<div class="flex items-center justify-between mb-1.5">
 										<span class="font-mono font-medium text-ink">{ pl.PoolName }</span>
-										<span class={ poolBadgeClass(pl.Healthy) }>{ pl.Status }</span>
+										<span class={ poolBadgeClass(pl.OK()) }>{ pl.Label() }</span>
 									</div>
+									if !pl.OK() && pl.Detail != "" {
+										<p class="mb-1.5 text-[11px] text-bad">{ pl.Detail }</p>
+									}
 									<div class="h-1.5 rounded-full bg-raised overflow-hidden mb-1.5">
 										<div class="h-full bg-accent" style={ fmt.Sprintf("width:%d%%", Pct(float64(pl.UsedBytes), float64(pl.TotalBytes))) }></div>
 									</div>
@@ -2483,7 +2507,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 									class="flex items-center gap-2 min-w-0 text-left hover:text-accent cursor-pointer"
 								>
 									if !data.Rack.IsBlueprint() && hasCL {
-										<span class={ liveStateDotClass(cld.State) }></span>
+										<span class={ liveStateDotClass(cld.ShownState()) }></span>
 									} else {
 										<span class="h-1.5 w-1.5 rounded-full bg-faint shrink-0"></span>
 									}
@@ -4083,7 +4107,7 @@ func liveStateDotClass(state string) string {
 	switch state {
 	case "online":
 		return "h-2 w-2 rounded-full bg-good shadow-[0_0_6px_#22c55e] shrink-0"
-	case "degraded", "adopting":
+	case "degraded", "adopting", "stale":
 		return "h-2 w-2 rounded-full bg-warn shadow-[0_0_6px_#f59e0b] shrink-0"
 	default:
 		return "h-2 w-2 rounded-full bg-bad shadow-[0_0_6px_#ef4444] shrink-0"

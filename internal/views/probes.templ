@@ -82,9 +82,18 @@ templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, 
 					<div class="divide-y divide-line rounded border border-line bg-well/60 mb-3 text-xs">
 						for _, w := range webhooks {
 							<div class="flex items-center justify-between gap-2 px-2.5 py-2">
-								<div class="truncate">
+								<div class="min-w-0 truncate">
 									<span class="font-medium text-ink">{ w.Name }</span>
 									<span class="font-mono text-[10px] text-mute ml-2">{ w.Kind }</span>
+									if w.LastError != "" {
+										<div class="text-[11px] text-bad truncate" title={ w.LastError }>
+											if w.Pending > 0 {
+												Not delivered, retrying ({ strconv.Itoa(w.Pending) } waiting): { w.LastError }
+											} else {
+												Last notification failed: { w.LastError }
+											}
+										</div>
+									}
 								</div>
 								<div class="flex items-center gap-1.5 shrink-0">
 									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/webhooks/%d/test", w.ID)) }>

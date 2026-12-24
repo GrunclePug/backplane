@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -425,9 +426,15 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 				_ = rw.Flush()
 				continue
 			case "pool.query":
-				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[{"name":"tank","status":"ONLINE","healthy":true,"allocated":1000,"size":4000}]}`, req.ID)
+				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[
+					{"name":"tank","status":"ONLINE","status_detail":null,"healthy":true,"allocated":1000,"size":4000},
+					{"name":"apps","status":"ONLINE","status_detail":"One or more devices has experienced an error resulting in data corruption.","healthy":false,"allocated":10,"size":40}]}`, req.ID)
 			case "alert.list":
-				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[{"level":"WARNING","dismissed":false}]}`, req.ID)
+				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[
+					{"uuid":"a1","klass":"SMART","level":"CRITICAL","dismissed":false,"formatted":"Device: /dev/sda,<br> 3 unreadable &amp; pending sectors"},
+					{"uuid":"a2","klass":"VolumeStatus","level":"CRITICAL","dismissed":false,"formatted":"Pool apps state is ONLINE"},
+					{"uuid":"a3","klass":"HasUpdate","level":"INFO","dismissed":false,"formatted":"An update is available"},
+					{"uuid":"a4","klass":"CertificateIsExpiring","level":"WARNING","dismissed":true,"formatted":"Certificate expires"}]}`, req.ID)
 			case "disk.query":
 				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[
 					{"name":"nvme0n1","type":"SSD","bus":"NVME","subsystem":"nvme","size":1000204886016,"model":"WD SN700","serial":"N1","rotationrate":null,"pool":"boot-pool"},
@@ -465,8 +472,11 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 	if len(snap.Devices) != 1 || snap.Devices[0].ExternalID != "nas-01" || snap.Devices[0].CPUPct != 20.0 {
 		t.Fatalf("unexpected truenas device: %+v", snap.Devices)
 	}
-	if len(snap.Pools) != 1 || snap.Pools[0].PoolName != "tank" || snap.Pools[0].AlertsCount != 1 {
+	if len(snap.Pools) != 2 || !snap.Pools[0].OK() || snap.Pools[1].OK() || snap.Pools[1].Label() != "ERRORS" || !strings.Contains(snap.Pools[1].Detail, "data corruption") {
 		t.Fatalf("unexpected truenas pools: %+v", snap.Pools)
+	}
+	if want := []store.LiveAlert{{ID: "a1", Severity: "critical", Text: "Device: /dev/sda, 3 unreadable & pending sectors"}}; !slices.Equal(snap.Alerts, want) {
+		t.Fatalf("truenas alerts = %+v, want %+v", snap.Alerts, want)
 	}
 	if len(snap.Drives) != 3 || snap.Drives[0].DriveType != "nvme" || snap.Drives[1].DriveType != "hdd" || snap.Drives[1].RPM != 7200 || snap.Drives[1].Pool != "tank" {
 		t.Fatalf("expected 3 TrueNAS drives (1 nvme + 2 hdd), got %+v", snap.Drives)

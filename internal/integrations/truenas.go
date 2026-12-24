@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -133,18 +135,55 @@ type tnSystemInfo struct {
 }
 
 type tnPool struct {
-	Name      string `json:"name"`
-	Status    string `json:"status"`
-	Healthy   bool   `json:"healthy"`
-	Allocated int64  `json:"allocated"`
-	Size      int64  `json:"size"`
-	Free      int64  `json:"free"`
+	Name         string `json:"name"`
+	Status       string `json:"status"`
+	StatusDetail string `json:"status_detail"`
+	Healthy      bool   `json:"healthy"`
+	Allocated    int64  `json:"allocated"`
+	Size         int64  `json:"size"`
+	Free         int64  `json:"free"`
 }
 
 type tnAlert struct {
+	UUID      string `json:"uuid"`
+	Klass     string `json:"klass"`
 	Level     string `json:"level"`
 	Dismissed bool   `json:"dismissed"`
 	Formatted string `json:"formatted"`
+}
+
+// liveAlerts keeps the active alerts that need attention. Pool state is left out because
+// the pool itself already reports it.
+func liveAlerts(alerts []tnAlert) []store.LiveAlert {
+	var out []store.LiveAlert
+	for _, a := range alerts {
+		if a.Dismissed || a.UUID == "" || a.Klass == "VolumeStatus" {
+			continue
+		}
+		severity := ""
+		switch strings.ToUpper(a.Level) {
+		case "WARNING":
+			severity = "warning"
+		case "ERROR", "CRITICAL", "ALERT", "EMERGENCY":
+			severity = "critical"
+		default:
+			continue
+		}
+		text := plainText(a.Formatted)
+		if text == "" {
+			text = a.Klass
+		}
+		out = append(out, store.LiveAlert{ID: a.UUID, Severity: severity, Text: text})
+	}
+	return out
+}
+
+var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
+
+// plainText reduces TrueNAS's HTML alert text to one line of plain text.
+func plainText(s string) string {
+	s = html.UnescapeString(htmlTagRe.ReplaceAllString(s, " "))
+	return strings.Join(strings.Fields(s), " ")
 }
 
 type tnDisk struct {
@@ -224,6 +263,11 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 	reqID++
 	if err := truenasRPCCall(ctx, ws, reqID, "alert.list", []any{}, &alerts); err != nil {
 		snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("alert.list: %v", err))
+		if prev != nil {
+			snap.Alerts = append(snap.Alerts, prev.Alerts...)
+		}
+	} else {
+		snap.Alerts = liveAlerts(alerts)
 	}
 
 	hostID := strings.TrimSpace(sys.Hostname)
@@ -353,13 +397,6 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 		}
 	}
 
-	activeAlerts := 0
-	for _, a := range alerts {
-		if !a.Dismissed {
-			activeAlerts++
-		}
-	}
-
 	cpuPct := 0.0
 	if sys.Cores > 0 && len(sys.LoadAvg) > 0 {
 		cpuPct = math.Min(100, math.Max(0, (sys.LoadAvg[0]/float64(sys.Cores))*100.0))
@@ -406,7 +443,7 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 				Healthy:       pl.Healthy,
 				UsedBytes:     used,
 				TotalBytes:    pl.Size,
-				AlertsCount:   activeAlerts,
+				Detail:        plainText(pl.StatusDetail),
 			})
 		}
 	}
