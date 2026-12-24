@@ -31,17 +31,23 @@ var emptyDatabase = sync.OnceValues(func() (_ []byte, err error) {
 	return os.ReadFile(path)
 })
 
-func openTestStore(t *testing.T) *Store {
+// migratedDB writes an empty, migrated database for this test and returns its path.
+func migratedDB(t *testing.T) string {
 	t.Helper()
 	db, err := emptyDatabase()
 	if err != nil {
 		t.Fatalf("create test database: %v", err)
 	}
-	dbPath := filepath.Join(t.TempDir(), "test.db")
-	if err := os.WriteFile(dbPath, db, 0o600); err != nil {
+	path := filepath.Join(t.TempDir(), "test.db")
+	if err := os.WriteFile(path, db, 0o600); err != nil {
 		t.Fatalf("create test database: %v", err)
 	}
-	st, err := Open(context.Background(), dbPath)
+	return path
+}
+
+func openTestStore(t *testing.T) *Store {
+	t.Helper()
+	st, err := Open(context.Background(), migratedDB(t))
 	if err != nil {
 		t.Fatalf("open test store: %v", err)
 	}
@@ -53,6 +59,7 @@ func openTestStore(t *testing.T) *Store {
 }
 
 func TestPasswordSessionsAndInitialSetupRace(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -101,6 +108,7 @@ func TestPasswordSessionsAndInitialSetupRace(t *testing.T) {
 }
 
 func TestRackCollisionsShrinkAndOneCablePerPort(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -175,6 +183,7 @@ func TestRackCollisionsShrinkAndOneCablePerPort(t *testing.T) {
 }
 
 func TestIPAMSiteScopedSortingNextFreeAndConflicts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -262,6 +271,7 @@ func TestIPAMSiteScopedSortingNextFreeAndConflicts(t *testing.T) {
 }
 
 func TestDashboardWidgetResizePreservesRowSpanAndSortOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -285,6 +295,7 @@ func TestDashboardWidgetResizePreservesRowSpanAndSortOrder(t *testing.T) {
 }
 
 func TestDemoSeedIdempotentAndSafe(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -320,6 +331,7 @@ func TestDemoSeedIdempotentAndSafe(t *testing.T) {
 }
 
 func TestSmartRackSwapAndReflow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -410,6 +422,7 @@ func TestSmartRackSwapAndReflow(t *testing.T) {
 }
 
 func TestSmartRackResizeReflow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -502,6 +515,7 @@ func TestSmartRackResizeReflow(t *testing.T) {
 }
 
 func TestRackMonitorsShelvesAndHostedDevices(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -683,6 +697,7 @@ func TestRackMonitorsShelvesAndHostedDevices(t *testing.T) {
 }
 
 func TestUpdateCableAndPortOccupancy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -784,6 +799,7 @@ func TestUpdateCableAndPortOccupancy(t *testing.T) {
 }
 
 func TestPatchPanelFrontAndRearAndPortSides(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -903,8 +919,9 @@ func TestPatchPanelFrontAndRearAndPortSides(t *testing.T) {
 }
 
 func TestSyncDeviceHardwareFromLivePortsAndDrives(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := Open(ctx, filepath.Join(t.TempDir(), "hw.db"))
+	st, err := Open(ctx, migratedDB(t))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -1003,6 +1020,7 @@ func TestSyncDeviceHardwareFromLivePortsAndDrives(t *testing.T) {
 }
 
 func TestSeedBuiltinsRefreshesBuiltinTemplatesWithoutTouchingCustom(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -1059,6 +1077,7 @@ func TestSeedBuiltinsRefreshesBuiltinTemplatesWithoutTouchingCustom(t *testing.T
 }
 
 func TestBlueprintModeDuplicateAndBatchPortsDrives(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 

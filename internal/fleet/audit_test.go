@@ -16,6 +16,7 @@ import (
 
 // A change nobody could trace later must not reach the machine.
 func TestNoRemoteChangeWithoutAuditEntry(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "audit.db")
 	storetest.Create(t, path)

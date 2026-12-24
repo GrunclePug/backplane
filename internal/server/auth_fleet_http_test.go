@@ -237,6 +237,7 @@ func TestHTTP2FALoginFlowRateLimitAndSSESessionRevocation(t *testing.T) {
 }
 
 func TestPasswordChangeDoesNotResetTOTPLimiter(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
 	u, err := st.CreateInitialUser(ctx, "admin", "password123")
@@ -306,6 +307,7 @@ func TestPasswordChangeDoesNotResetTOTPLimiter(t *testing.T) {
 }
 
 func TestHTTPFleetHTTPSGuardAndRackArcusTab(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	planHash := "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 	commitSHA := "4444444444444444444444444444444444444444"
@@ -407,6 +409,7 @@ func TestSafeRelativeNextAndRedirectFragmentOrder(t *testing.T) {
 }
 
 func TestClientIPTrustedProxiesHardening(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newConfiguredTestServer(t, config.Config{
 		TrustedProxies: []netip.Prefix{
 			netip.MustParsePrefix("127.0.0.1/32"),
@@ -450,6 +453,7 @@ func TestClientIPTrustedProxiesHardening(t *testing.T) {
 }
 
 func TestInspectorHidesStalePreviewAfterHostRetarget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
 	u, _ := st.CreateInitialUser(ctx, "admin", "password123")
@@ -504,6 +508,7 @@ func TestInspectorHidesStalePreviewAfterHostRetarget(t *testing.T) {
 }
 
 func TestInspectorHidesStaleFetchLogAfterDotCommitAdvances(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
 	u, _ := st.CreateInitialUser(ctx, "admin", "password123")
@@ -553,6 +558,7 @@ func TestInspectorHidesStaleFetchLogAfterDotCommitAdvances(t *testing.T) {
 }
 
 func TestHTTPIdleLockPINUnlockAndPublicDashboardExemption(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
 	u, _ := st.CreateInitialUser(ctx, "admin", "password123")

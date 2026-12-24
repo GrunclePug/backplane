@@ -12,6 +12,7 @@ import (
 )
 
 func TestContainersOfAHost(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := newTestServer(t)
 	cookie := setupAdminCookie(t, srv)
 	get := func(path string, cookies ...*http.Cookie) string {

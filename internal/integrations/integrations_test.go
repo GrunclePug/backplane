@@ -24,6 +24,7 @@ import (
 
 	"github.com/grunclepug/backplane/internal/events"
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/store/storetest"
 )
 
 func TestUniFiV1PaginationSFPPlusPartialErrorsAndClassicEnrichment(t *testing.T) {
@@ -613,7 +614,9 @@ func writeServerWSFrame(w *bufio.Writer, fin bool, op byte, payload []byte) erro
 
 func TestManagerLiveStoreAuditIntentAndDemoActions(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "mgr.db"))
+	path := filepath.Join(t.TempDir(), "mgr.db")
+	storetest.Create(t, path)
+	st, err := store.Open(ctx, path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

@@ -76,8 +76,8 @@ func openFleetTestEnv(t *testing.T, dialer bpssh.Dialer) (*store.Store, *Coordin
 
 func waitJobTerminal(t *testing.T, st *store.Store, jobID int64) store.FleetJob {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.Now().Add(30 * time.Second)
+	for wait := time.Millisecond; time.Now().Before(deadline); wait = min(2*wait, 100*time.Millisecond) {
 		j, err := st.GetFleetJob(context.Background(), jobID)
 		if err != nil {
 			t.Fatalf("GetFleetJob: %v", err)
@@ -85,7 +85,7 @@ func waitJobTerminal(t *testing.T, st *store.Store, jobID int64) store.FleetJob 
 		if !j.IsActiveStatus() {
 			return j
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(wait)
 	}
 	t.Fatalf("timed out waiting for job %d", jobID)
 	return store.FleetJob{}
@@ -434,6 +434,7 @@ func TestFetchAndMergeScriptsRealPOSIXShellExecution(t *testing.T) {
 }
 
 func TestMergePlanFailsClosedWithoutBranchMetadata(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	sshCalled := false
 	dialer := &fakeDialer{fn: func(_ context.Context, _ bpssh.Target, _ string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {
@@ -475,6 +476,7 @@ func TestMergePlanFailsClosedWithoutBranchMetadata(t *testing.T) {
 }
 
 func TestInterruptedStartCancelsRealJobID(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "shutdown-lock.db")
 	storetest.Create(t, dbPath)

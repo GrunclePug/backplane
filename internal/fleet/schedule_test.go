@@ -350,6 +350,7 @@ func nightAt(t *testing.T, name string, at time.Duration, fn func(l *lab)) {
 }
 
 func TestNightlyUpdate(t *testing.T) {
+	t.Parallel()
 	night(t, "once a night, also with nothing to install", func(l *lab) {
 		a := l.add("a", nil)
 		b := l.add("b", func(m *machine) { m.packages = 0 }) // tend has steps of its own
@@ -639,6 +640,7 @@ func TestNightlyUpdate(t *testing.T) {
 
 // Only tend can be asked on a machine without arcus, so everything hangs on its answer.
 func TestMachineWithoutArcus(t *testing.T) {
+	t.Parallel()
 	check := func(l *lab, m *machine) (store.FleetJob, store.ManagedHostSnapshot) {
 		l.t.Helper()
 		j, err := l.c.EnqueueRefresh(l.t.Context(), m.id, "admin", "", true)
@@ -729,6 +731,7 @@ func TestCheckSavesHostKey(t *testing.T) {
 }
 
 func TestNightlyUpdateAfterRestart(t *testing.T) {
+	t.Parallel()
 	night(t, "a finished run isn't repeated", func(l *lab) {
 		a := l.add("a", nil)
 		stop := l.start()
@@ -791,6 +794,7 @@ func TestNightlyUpdateAfterRestart(t *testing.T) {
 
 // The machine Backplane runs on may restart it, which would cut off every other update.
 func TestOwnMachineUpdatesAlone(t *testing.T) {
+	t.Parallel()
 	night(t, "while others are checked, wake up or update", func(l *lab) {
 		own := l.add("own", nil)
 		h, err := l.st.GetManagedHost(l.t.Context(), own.id)
@@ -846,6 +850,7 @@ func TestOwnMachineUpdatesAlone(t *testing.T) {
 }
 
 func TestUpdateByClick(t *testing.T) {
+	t.Parallel()
 	night(t, "of a machine that has just been turned off", func(l *lab) {
 		a := l.add("a", nil)
 		if err := l.st.SetHostAutoUpdate(l.t.Context(), a.id, false); err != nil {
@@ -1010,6 +1015,7 @@ func TestUpdateByClick(t *testing.T) {
 }
 
 func TestBackgroundChecks(t *testing.T) {
+	t.Parallel()
 	night(t, "every hour, and soon after a machine wakes up", func(l *lab) {
 		a := l.add("a", nil)
 		pc := l.add("pc", nil)
@@ -1064,6 +1070,7 @@ func TestBackgroundChecks(t *testing.T) {
 }
 
 func TestProblems(t *testing.T) {
+	t.Parallel()
 	night(t, "a missed window is reported until an update has run", func(l *lab) {
 		a := l.add("a", nil)
 		l.change(a, func(m *machine) { m.off = true })

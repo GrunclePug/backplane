@@ -175,6 +175,7 @@ func TestEnqueueFleetUpdateParallelAndControllerLast(t *testing.T) {
 	var startedOrder []string
 	var finishedNonCtrl atomic.Int32
 	var ctrlSawNonCtrlDone bool
+	bothRun := make(chan struct{})
 
 	dialer := &fakeDialer{
 		fn: func(_ context.Context, target bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
@@ -198,6 +199,13 @@ func TestEnqueueFleetUpdateParallelAndControllerLast(t *testing.T) {
 					mu.Lock()
 					startedOrder = append(startedOrder, target.Address)
 					mu.Unlock()
+					if cur == 2 {
+						close(bothRun)
+					}
+					select { // however slowly the other one starts
+					case <-bothRun:
+					case <-time.After(10 * time.Second):
+					}
 					time.Sleep(80 * time.Millisecond)
 					inFlight.Add(-1)
 					finishedNonCtrl.Add(1)

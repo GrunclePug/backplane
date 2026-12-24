@@ -39,6 +39,7 @@ func TestCableMismatch(t *testing.T) {
 }
 
 func TestCablesRefusePowerToData(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 

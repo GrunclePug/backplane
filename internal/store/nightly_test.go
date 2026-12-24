@@ -64,6 +64,7 @@ func addJob(t *testing.T, st *Store, j FleetJob, status string, started bool) in
 }
 
 func TestNightlySwitch(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := openTestStore(t)
 	h := nightlyHost(t, st, "a")
@@ -163,6 +164,7 @@ func TestNightlySwitch(t *testing.T) {
 
 // Nothing but the host's own switch stands behind a scheduled batch.
 func TestScheduledBatchOnlyRunsUpdates(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := openTestStore(t)
 	a := nightlyHost(t, st, "a")
@@ -236,6 +238,7 @@ func TestScheduledBatchOnlyRunsUpdates(t *testing.T) {
 }
 
 func TestHostRunsAndLatestActions(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := openTestStore(t)
 	a, b := nightlyHost(t, st, "a"), nightlyHost(t, st, "b")
@@ -285,6 +288,7 @@ func TestHostRunsAndLatestActions(t *testing.T) {
 }
 
 func TestActiveJobOfHostWithSeveral(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := openTestStore(t)
 	h := nightlyHost(t, st, "a")
@@ -330,6 +334,7 @@ func TestActiveJobOfHostWithSeveral(t *testing.T) {
 }
 
 func TestOpenIncidentsOrder(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := openTestStore(t)
 	for _, inc := range []Incident{
@@ -363,6 +368,7 @@ func TestOpenIncidentsOrder(t *testing.T) {
 }
 
 func TestPruneKeepsWhatTheHomePageNeeds(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := openTestStore(t)
 	a, b := nightlyHost(t, st, "a"), nightlyHost(t, st, "b")
@@ -423,6 +429,7 @@ func TestPruneKeepsWhatTheHomePageNeeds(t *testing.T) {
 }
 
 func TestUpgradeToNightlyUpdates(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "bp.db")
 	st, err := Open(ctx, path)
@@ -478,6 +485,7 @@ func TestUpgradeToNightlyUpdates(t *testing.T) {
 }
 
 func TestTendSilentSince(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := openTestStore(t)
 	h := nightlyHost(t, st, "a")
@@ -540,6 +548,7 @@ func TestTendSilentSince(t *testing.T) {
 }
 
 func TestJobListLeavesOutBackgroundChecks(t *testing.T) {
+	t.Parallel()
 	st := openTestStore(t)
 	h := nightlyHost(t, st, "a")
 	byHand := addJob(t, st, FleetJob{HostID: h.ID, Kind: "status", Actor: "admin"}, "failed", true)

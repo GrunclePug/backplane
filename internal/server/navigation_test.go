@@ -20,6 +20,7 @@ var (
 )
 
 func TestNavigationHasOnlyPagesInUse(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
 	u, err := st.CreateInitialUser(ctx, "admin", "password123")

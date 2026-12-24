@@ -381,6 +381,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 }
 
 func TestFleetOverviewResidualsClearedAfterFreshRefresh(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dialer := &stubTendDialer{}
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, dialer)
@@ -488,6 +489,7 @@ func TestFleetOverviewResidualsClearedAfterFreshRefresh(t *testing.T) {
 }
 
 func TestFleetAURDiffDrawerShowsCleanBumpReasonAndSnapshotFallback(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	commit := strings.Repeat("c", 40)
 	dialer := &funcTendDialer{fn: func(_ context.Context, _ bpssh.Target, cmd string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {

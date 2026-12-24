@@ -7,6 +7,7 @@ import (
 )
 
 func TestOpenSplitsReadAndWritePools(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// Characters that are special in a URI must be escaped in the DSN.
 	dir := filepath.Join(t.TempDir(), "a dir#with?odd&chars%")
@@ -45,6 +46,7 @@ func TestOpenSplitsReadAndWritePools(t *testing.T) {
 }
 
 func TestOpenRejectsNonFilePaths(t *testing.T) {
+	t.Parallel()
 	for _, p := range []string{"", ":memory:", "file::memory:?cache=shared", "file:x.db"} {
 		if st, err := Open(context.Background(), p); err == nil {
 			_ = st.Close()

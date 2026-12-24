@@ -91,6 +91,7 @@ func setupAdminCookie(t *testing.T, srv *Server) *http.Cookie {
 }
 
 func TestSecurityHeadersKioskFramingAndRateLimiting(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := newTestServer(t)
 	ctx := context.Background()
 
@@ -154,6 +155,7 @@ func TestSecurityHeadersKioskFramingAndRateLimiting(t *testing.T) {
 }
 
 func TestTypedActionsValidationAndTelemetryJSON(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := newTestServer(t)
 	ctx := context.Background()
 	sessCookie := setupAdminCookie(t, srv)
@@ -380,6 +382,7 @@ func TestV03CRUDRoutesAndNoInlineHandlers(t *testing.T) {
 }
 
 func TestBackupEndpointsAndJSONImportFlow(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := newTestServer(t)
 	ctx := context.Background()
 
@@ -558,6 +561,7 @@ func TestBackupEndpointsAndJSONImportFlow(t *testing.T) {
 }
 
 func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := newTestServer(t)
 	ctx := context.Background()
 
@@ -1215,6 +1219,7 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 }
 
 func TestBlueprintBoundaryAndHTMXInspectorFlows(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := newTestServer(t)
 	ctx := context.Background()
 	sessCookie := setupAdminCookie(t, srv)
@@ -1529,6 +1534,7 @@ func TestBlueprintBoundaryAndHTMXInspectorFlows(t *testing.T) {
 }
 
 func TestIntegrationsPageShowsTrueLastSync(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := newTestServer(t)
 	cookie := setupAdminCookie(t, srv)
 	ints, err := st.ListIntegrations(t.Context())

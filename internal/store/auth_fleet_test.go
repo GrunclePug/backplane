@@ -66,6 +66,7 @@ func TestTOTPReplayAndSkewOrder(t *testing.T) {
 }
 
 func TestAuth2FAEnrollmentLoginElevationAndRotation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -224,6 +225,7 @@ func TestAuth2FAEnrollmentLoginElevationAndRotation(t *testing.T) {
 }
 
 func TestAuthPoliciesResumeAndRemoveTOTP(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -330,6 +332,7 @@ func TestAuthPoliciesResumeAndRemoveTOTP(t *testing.T) {
 }
 
 func TestFleetDeviceDeleteTriggersAndPreviewConsumption(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -488,6 +491,7 @@ func TestFleetDeviceDeleteTriggersAndPreviewConsumption(t *testing.T) {
 }
 
 func TestBackupManagedHostsExportValidateAndImport(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -626,6 +630,7 @@ func TestBackupManagedHostsExportValidateAndImport(t *testing.T) {
 }
 
 func TestFleetDotFreshnessPersistenceAndReconciliation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -699,6 +704,7 @@ func TestFleetDotFreshnessPersistenceAndReconciliation(t *testing.T) {
 }
 
 func TestFleetBatchAuthSurvivesIdleLockAndDirtyProxmoxGates(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 

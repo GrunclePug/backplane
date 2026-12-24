@@ -704,6 +704,7 @@ func TestHomeMachineLog(t *testing.T) {
 // Whatever state a machine is in, the page may not call everything up to date while something is
 // left to do, and a machine that needs someone has a decision or says why on its line.
 func TestHomeNeverHidesWork(t *testing.T) {
+	t.Parallel()
 	parts := map[string]func(*store.ManagedHostWithStatus){
 		"nightly": nightly, "read-only": readOnly, "no tend": noTend, "no sudo": noSudo, "proxmox": proxmox, "dirty": dirty, "arcus sudo": badArcus,
 		"reboot": reboot, "behind": behind, "old tend": oldTend, "fetch failed": fetchFail, "packages": packages(3),

@@ -13,6 +13,7 @@ const (
 
 // The upgrade keeps existing machines, and the version before it can still use the database.
 func TestUpgradeToHostKeys(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "bp.db")
 	st, err := Open(ctx, path)
@@ -42,6 +43,7 @@ func TestUpgradeToHostKeys(t *testing.T) {
 }
 
 func TestSaveHostKey(t *testing.T) {
+	t.Parallel()
 	st := openTestStore(t)
 	h := nightlyHost(t, st, "server")
 	save := func(version int64, key, want string) {
@@ -64,6 +66,7 @@ func TestSaveHostKey(t *testing.T) {
 }
 
 func TestExportIncludesHostKeys(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := openTestStore(t)
 	h := nightlyHost(t, st, "with")

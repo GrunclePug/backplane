@@ -12,6 +12,7 @@ import (
 )
 
 func TestCableRefusesPowerToEthernet(t *testing.T) {
+	t.Parallel()
 	e := newHomeEnv(t, false, nil)
 	ctx := t.Context()
 	site, err := e.st.CreateSite(ctx, "Home", "", "")
@@ -64,6 +65,7 @@ func TestCableRefusesPowerToEthernet(t *testing.T) {
 }
 
 func TestSuggestedCableTypes(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newTestServer(t)
 	links := srv.ints.Live().ListAllLinks()
 	if len(links) == 0 {

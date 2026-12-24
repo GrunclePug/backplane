@@ -11,6 +11,7 @@ import (
 )
 
 func TestVacuumIntoAndSnapshots(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "live.db")
@@ -108,8 +109,9 @@ func TestVacuumIntoAndSnapshots(t *testing.T) {
 }
 
 func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	src, err := Open(ctx, filepath.Join(t.TempDir(), "src.db"))
+	src, err := Open(ctx, migratedDB(t))
 	if err != nil {
 		t.Fatalf("open src: %v", err)
 	}
@@ -255,7 +257,7 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 	}
 
 	// Import into a brand-new database with an existing user + webhook and dummy prior rack to shift IDs!
-	dst, err := Open(ctx, filepath.Join(t.TempDir(), "dst.db"))
+	dst, err := Open(ctx, migratedDB(t))
 	if err != nil {
 		t.Fatalf("open dst: %v", err)
 	}
@@ -568,8 +570,9 @@ func TestValidateConfigBundleRejectsInvalidBundles(t *testing.T) {
 }
 
 func TestBackupRoundTripsBlueprintRackMode(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	src, err := Open(ctx, filepath.Join(t.TempDir(), "bp-src.db"))
+	src, err := Open(ctx, migratedDB(t))
 	if err != nil {
 		t.Fatalf("open src: %v", err)
 	}
@@ -599,7 +602,7 @@ func TestBackupRoundTripsBlueprintRackMode(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 
-	dst, err := Open(ctx, filepath.Join(t.TempDir(), "bp-dst.db"))
+	dst, err := Open(ctx, migratedDB(t))
 	if err != nil {
 		t.Fatalf("open dst: %v", err)
 	}
