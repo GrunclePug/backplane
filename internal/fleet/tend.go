@@ -31,6 +31,7 @@ type TendFeatures struct {
 	Dotfiles bool   `json:"dotfiles"`
 	Arcus    bool   `json:"arcus"`
 	AUR      string `json:"aur,omitempty"`
+	DotFetch bool   `json:"dot_fetch"` // tend can compare the dotfiles with their upstream
 }
 
 // TendServicePending mirrors a watched service needing restart in tend Schema v2.
@@ -663,6 +664,29 @@ func BuildTendApproveAURCmd(tendBin, pkgbase, commit string, network bool) (stri
 	}
 	parts = append(parts, "--", bpssh.ShellQuote(pkgbase), bpssh.ShellQuote(commit))
 	return strings.Join(parts, " "), nil
+}
+
+// BuildTendDotFetchCmd builds the remote command that compares the dotfiles with their upstream.
+func BuildTendDotFetchCmd(tendBin string) (string, error) {
+	if err := store.ValidateTendBin(tendBin); err != nil {
+		return "", err
+	}
+	return tendBin + " dot-fetch --json", nil
+}
+
+// ParseTendDotFetch decodes `tend dot-fetch --json` stdout.
+func ParseTendDotFetch(stdout string) (FetchResult, error) {
+	var rep struct {
+		SchemaVersion int `json:"schema_version"`
+		FetchResult
+	}
+	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+		return FetchResult{}, fmt.Errorf("parse tend dot-fetch json: %w", err)
+	}
+	if !supportedTendSchema(rep.SchemaVersion) {
+		return FetchResult{}, fmt.Errorf("unsupported tend dot-fetch schema_version %d", rep.SchemaVersion)
+	}
+	return cleanFetchResult(rep.FetchResult)
 }
 
 // BuildTendRestartServiceCmd builds the validated remote command for restarting a

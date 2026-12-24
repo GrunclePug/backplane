@@ -523,6 +523,19 @@ func TestConnectAgain(t *testing.T) {
 		t.Error("it isn't in the audit log")
 	}
 
+	// Backplane used another login before, where its key may still work.
+	got.SSHUser = "ops"
+	if _, err := e.st.UpdateManagedHost(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if status, answer := e.curl("/join", m.form(e.code(h.ID), "nas")); status != http.StatusOK || !strings.Contains(answer, "remove that line from ~ops/.ssh/authorized_keys.") {
+		t.Errorf("after another login: %d %s", status, answer)
+	}
+	e.settle()
+	if got, err = e.st.GetManagedHost(ctx, h.ID); err != nil || got.SSHUser != m.form("", "").Get("user") {
+		t.Fatalf("after another login: %+v %v", got, err)
+	}
+
 	// It moved: the old address doesn't answer with its host key, so the new one counts.
 	moved := e.machine()
 	moved.keys.Store(m.keys.Load())

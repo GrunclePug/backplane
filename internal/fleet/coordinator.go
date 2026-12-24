@@ -745,12 +745,15 @@ func (c *Coordinator) runJob(job store.FleetJob) {
 	c.publishFleet(fmt.Sprintf("host:%d:job:%d:done", job.HostID, job.ID))
 }
 
+// signInCmd does nothing, so that it only shows whether the sign-in works.
+const signInCmd = "true"
+
 // SignIn tries whether Backplane can sign in to a machine with the values in host.
 func (c *Coordinator) SignIn(ctx context.Context, host store.ManagedHost) error {
 	if !c.Configured() {
 		return ErrFleetNotConfigured
 	}
-	res, err := c.dialer.Run(ctx, sshTarget(host), "true", c.readOpts())
+	res, err := c.dialer.Run(ctx, sshTarget(host), signInCmd, c.readOpts())
 	if errors.Is(err, bpssh.ErrHostKeyChanged) {
 		return errors.New("another machine answers there")
 	}
@@ -874,10 +877,13 @@ func (c *Coordinator) check(ctx context.Context, host store.ManagedHost, probeSu
 	if st.Busy {
 		return st, res, nil
 	}
+	// tend is asked first, because it says how to ask about the dotfiles. Its answer is stored last,
+	// because it knows which local changes in them don't get in the way.
+	tend, tendErr := c.askTend(ctx, host, probeSudo)
 	if st.Dot.Tracked && strings.TrimSpace(st.Dot.RepoRoot) != "" && ctx.Err() == nil {
-		c.runInlineDotFetch(ctx, host, st.Dot.RepoRoot)
+		c.runInlineDotFetch(ctx, host, st.Dot.RepoRoot, tend)
 	}
-	if ctx.Err() == nil && c.runInlineTendCheck(ctx, host, probeSudo) && ctx.Err() == nil {
+	if c.recordTend(ctx, host, tend, tendErr) && ctx.Err() == nil {
 		c.markComplete(host, started)
 	}
 	return st, res, nil
@@ -889,27 +895,12 @@ func (c *Coordinator) markComplete(host store.ManagedHost, started time.Time) {
 	}
 }
 
-func (c *Coordinator) runInlineDotFetch(ctx context.Context, host store.ManagedHost, dotRepoRoot string) {
-	script, err := BuildFetchScript(dotRepoRoot)
+func (c *Coordinator) runInlineDotFetch(ctx context.Context, host store.ManagedHost, dotRepoRoot string, tend tendAnswer) {
+	parsed, err := c.fetchDot(ctx, host, dotRepoRoot, tend)
 	if err != nil {
-		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, "", 0, 0, "", err.Error(), time.Now().UTC())
-		return
-	}
-	res, runErr := bpssh.RunShell(ctx, c.dialer, sshTarget(host), script, c.readOpts())
-	if runErr != nil || res.StdoutTruncated {
-		if ctx.Err() != nil {
-			return
+		if ctx.Err() == nil {
+			_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, "", 0, 0, "", err.Error(), time.Now().UTC())
 		}
-		errText := formatSSHError(runErr, res)
-		if res.StdoutTruncated {
-			errText = "fetch output exceeded 4 MiB limit"
-		}
-		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, "", 0, 0, "", errText, time.Now().UTC())
-		return
-	}
-	parsed, err := ParseFetchOutput(res.Stdout)
-	if err != nil {
-		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, "", 0, 0, "", err.Error(), time.Now().UTC())
 		return
 	}
 	incomingJSON := ""
@@ -924,6 +915,38 @@ func (c *Coordinator) runInlineDotFetch(ctx context.Context, host store.ManagedH
 		parsed.Dirty, strings.Join(parsed.DirtyFiles, "\n"),
 		parsed.Behind, parsed.Ahead, incomingJSON, "", time.Now().UTC(),
 	)
+}
+
+// fetchDot compares the dotfiles of a host with their upstream: with tend where it can, otherwise with
+// a script. A machine that lets Backplane's key start nothing but `tend gate` refuses the script.
+func (c *Coordinator) fetchDot(ctx context.Context, host store.ManagedHost, dotRepoRoot string, tend tendAnswer) (FetchResult, error) {
+	var res bpssh.ExecResult
+	var runErr error
+	parse := ParseFetchOutput
+	if tend.chk.Features.DotFetch {
+		cmd, err := BuildTendDotFetchCmd(tend.bin)
+		if err != nil {
+			return FetchResult{}, err
+		}
+		parse = ParseTendDotFetch
+		res, runErr = c.dialer.Run(ctx, sshTarget(host), cmd, c.readOpts())
+	} else {
+		script, err := BuildFetchScript(dotRepoRoot)
+		if err != nil {
+			return FetchResult{}, err
+		}
+		res, runErr = bpssh.RunShell(ctx, c.dialer, sshTarget(host), script, c.readOpts())
+		if runErr != nil && strings.HasPrefix(res.Stderr, "tend gate: ") {
+			return FetchResult{}, errors.New("tend can't compare the dotfiles here: set `dotfiles` in its config.toml")
+		}
+	}
+	switch {
+	case res.StdoutTruncated:
+		return FetchResult{}, errors.New("fetch output exceeded 4 MiB limit")
+	case runErr != nil:
+		return FetchResult{}, errors.New(formatTendJSONError(runErr, res))
+	}
+	return parse(res.Stdout)
 }
 
 func snapshotFromStatus(hostID int64, arcusBin string, st ArcusStatus, rawJSON string) store.ManagedHostSnapshot {

@@ -70,10 +70,9 @@ func isControllerHost(h store.ManagedHost) bool {
 	return false
 }
 
-// runInlineTendCheck stores the state of tend and reports whether it is now known: tend answered
-// and no run of it is in progress, or it isn't installed.
-func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.ManagedHost, probeSudo bool) bool {
-	tend, err := c.askTend(ctx, host, probeSudo)
+// recordTend stores the answer of askTend and reports whether the state of tend is now known: tend
+// answered and no run of it is in progress, or it isn't installed.
+func (c *Coordinator) recordTend(ctx context.Context, host store.ManagedHost, tend tendAnswer, err error) bool {
 	if err == nil {
 		return c.storeTend(host, tend)
 	}

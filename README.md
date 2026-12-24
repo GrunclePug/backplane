@@ -209,19 +209,20 @@ This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` (in `/
 | | Debian and Ubuntu | Arch with `arcus` |
 | --- | --- | --- |
 | Account | a system user `backplane` with the home `/var/lib/backplane` | none, it uses the login that ran `sudo` |
-| SSH | one line for Backplane's key in `authorized_keys`, marked `restrict` | the same |
+| SSH | one line for Backplane's key in `authorized_keys`, which lets it start `tend gate` and nothing else, or marked `restrict` where `tend` has no gate yet | the same |
 | `tend` | `/usr/local/bin/tend`, in the version this Backplane was built for | none, it comes from its package |
 | sudo | `/etc/sudoers.d/zz-backplane`: the normal package upgrade | the same file: also AUR packages and setup changes by `arcus` |
 
 At the end it prints how to undo this. To read it first, open `/join` in a browser.
 
-**Connect again** in the settings of a machine shows such a line for a machine Backplane already knows. Use it after you reinstalled the machine, to update `tend` on Debian and Ubuntu, or to repair any of the four things. Use it too when `arcus` has moved from `/usr/local/bin` to `/usr/bin`, where its package puts it: Backplane finds it there, but the sudo rule still names the old path. The machine keeps its name, history and settings.
+**Connect again** in the settings of a machine shows such a line for a machine Backplane already knows. Use it after you reinstalled the machine, to update `tend` on Debian and Ubuntu, to limit the key of a machine you added before `tend` had `tend gate`, or to repair any of the four things. Use it too when `arcus` has moved from `/usr/local/bin` to `/usr/bin`, where its package puts it: Backplane finds it there, but the sudo rule still names the old path. If Backplane can't sign in afterwards, the script puts the old `authorized_keys` back. The machine keeps its name, history and settings.
 
 Backplane signs in at the address the machine had when it was added, which you can change in its settings. It doesn't read `~/.ssh/config`, so `ProxyJump` and host aliases don't work. It only accepts the host key it has saved for that machine. `BACKPLANE_SSH_KNOWN_HOSTS` is for machines you added before Backplane saved host keys. Keep that file as long as you may go back to an older version, which needs it and can't reach machines that were added later.
 
 ### Security
 
-* **Trust**: on Arch with `arcus`, the sudo rules let Backplane do anything root can. On Debian and Ubuntu, they only let it start the normal package upgrade.
+* **What the SSH key can do**: where `tend` has it, the key only starts [`tend gate`](https://github.com/grunclepug/tend#limiting-an-ssh-key), which lets through the commands Backplane sends and refuses a shell, file copies and everything else. Whoever has the key can still do what Backplane can: update packages, pull the dotfiles that are on their upstream, approve AUR changes and switch `arcus` modules. With an older `tend`, the key has a shell, and the script that adds the machine says so.
+* **What the account can do**: on Arch with `arcus`, the sudo rules let the login do anything root can. On Debian and Ubuntu, they only let it start the normal package upgrade.
 * **Adding machines**: making a code needs the same permission as any other change. The code is the only secret in the line. A new line for one machine can't change another one.
 * **Changes**: every change needs HTTPS (`BACKPLANE_SECURE_COOKIES=true`), remote apply for that machine, and an unlocked session, plus a 2FA code if you turned that on. Nightly updates have no session: they rest on the machine's switch and can do nothing but update. All changes are in the audit log.
 * **Setup changes**: applying a preview runs exactly the plan you saw, once. If the machine or its dotfiles changed since, you need a new preview.
