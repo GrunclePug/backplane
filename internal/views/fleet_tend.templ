@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -161,7 +162,7 @@ templ machineLater(data FleetHostViewData) {
 				}
 				if len(advice.PacnewFiles) > 0 {
 					<li data-tend-config-drift>
-						@machineNews("Merge "+Plural(len(advice.PacnewFiles), "new config file"), pacnewText(data), true) {
+						@machineNews(configTitle(advice), configText(advice, data.Snapshot.TendOSBackend), true) {
 							<ul class="code overflow-auto whitespace-pre">
 								for _, f := range advice.PacnewFiles {
 									<li>{ f }</li>
@@ -191,11 +192,38 @@ templ machineLater(data FleetHostViewData) {
 	}
 }
 
-func pacnewText(d FleetHostViewData) string {
-	if d.Snapshot.TendOSBackend == "pacman" {
-		return "Left by updates, next to the files in use. Run sudo pacdiff on the machine."
+func configTitle(a fleet.TendAdvisories) string {
+	files := Plural(len(a.PacnewFiles), "leftover config file")
+	if a.PacnewPartial {
+		files = "at least " + files
 	}
-	return "Left by updates, next to the files in use."
+	return "Go through " + files
+}
+
+// numberedSave matches the older copies that pacdiff lists but never asks about.
+var numberedSave = regexp.MustCompile(`\.pacsave\.[0-9]+$`)
+
+func configText(a fleet.TendAdvisories, backend string) string {
+	text := "Left behind by updates and removed packages."
+	if backend == "pacman" {
+		numbered := 0
+		for _, f := range a.PacnewFiles {
+			if numberedSave.MatchString(f) {
+				numbered++
+			}
+		}
+		if numbered < len(a.PacnewFiles) {
+			// Without -f it leaves out those of packages that are gone.
+			text += " Run sudo pacdiff -f on the machine."
+		}
+		if numbered > 0 {
+			text += " pacdiff skips copies that end in a number, like .pacsave.1. Delete those by hand when you no longer need them."
+		}
+	}
+	if a.PacnewPartial {
+		text += " The search stopped early, so there may be more. Check the machine again afterwards."
+	}
+	return text
 }
 
 func rebuildText(a fleet.TendAdvisories) string {

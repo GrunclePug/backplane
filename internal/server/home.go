@@ -176,6 +176,7 @@ func buildHome(in homeInput) views.HomeData {
 			data.Asks = append(data.Asks, ask)
 		}
 	}
+	data.ByClick = byClick(machines, in.now)
 	headline(&data, in.now, machines, in.systems, underWay, handled)
 	data.Lately = lately(in, machines)
 	data.Updates, data.LeftOut = updateButtons(machines), leftOut(machines)
@@ -705,6 +706,26 @@ func nightlyText(now time.Time, next fleet.Window) (string, views.HomeLogLine) {
 	}
 	return "Next nightly update " + views.Clock(next.Open, now) + next.Open.Format(" MST") + ".",
 		views.HomeLogLine{At: next.Open.Format("15:04"), Text: "next nightly update"}
+}
+
+// byClick names the servers that could update themselves every night but don't.
+func byClick(machines []homeMachine, now time.Time) string {
+	var names []string
+	for _, m := range machines {
+		if m.nightly() || !m.v.HasTend || !m.Host.AllowRemoteApply || m.Host.NeedsReconcile || byHand(m.v) || machineForm(m) != "" {
+			continue
+		}
+		if _, blocked := askBlocked(m, now); !blocked { // that comes first
+			names = append(names, m.Host.Name)
+		}
+	}
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0] + " doesn't update itself at night. Open it to change that."
+	}
+	return views.List(names) + " don't update themselves at night. Open one to change that."
 }
 
 // byHand reports whether Backplane never updates a machine, because Proxmox VE has its own way.

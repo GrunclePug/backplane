@@ -649,6 +649,27 @@ func TestHomeNightlyLine(t *testing.T) {
 	}
 }
 
+func TestHomeByClick(t *testing.T) {
+	laptop := host(func(h *store.ManagedHost) { h.Tags = "laptop" })
+	unchecked := func(h *store.ManagedHostWithStatus) { h.Snapshot = nil }
+	for _, tt := range []struct {
+		name, want string
+		machines   []store.ManagedHostWithStatus
+	}{
+		{"one server", "nas doesn't update itself at night. Open it to change that.", []store.ManagedHostWithStatus{box(1, "nas"), box(2, "web", nightly)}},
+		{"three servers", "nas, web and db don't update themselves at night. Open one to change that.", []store.ManagedHostWithStatus{box(1, "nas"), box(2, "web"), box(3, "db", gone(time.Hour))}},
+		{"all update themselves", "", []store.ManagedHostWithStatus{box(1, "nas", nightly)}},
+		{"machines the switch isn't for", "", []store.ManagedHostWithStatus{box(1, "e14", laptop), box(2, "pve", proxmox), box(3, "look", readOnly), box(4, "bare", noTend),
+			box(5, "old", disabled), box(6, "idea", planned), box(7, "new", unchecked)}},
+		{"servers that can't update at all", "", []store.ManagedHostWithStatus{box(1, "a", lostTouch), box(2, "b", noSudo), box(3, "c", tend(`,"config_error":"x"`)),
+			box(4, "d", snap(func(s *store.ManagedHostSnapshot) { s.TendJSON = `{"schema_version":1,"tend_version":"0.1.4"}` }))}},
+	} {
+		if got := buildHome(input(tt.machines...)).ByClick; got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 func TestHomeMachineLog(t *testing.T) {
 	at := func(ago time.Duration) *time.Time { return ptr(homeNow.Add(-ago)) }
 	good := &store.FleetJob{Status: "succeeded", Action: "os_only", StartedAt: at(49 * time.Hour), FinishedAt: at(48*time.Hour + 30*time.Minute)}

@@ -55,3 +55,35 @@ func TestMachineState(t *testing.T) {
 		}
 	}
 }
+
+func TestLeftoverConfigFiles(t *testing.T) {
+	const (
+		left     = "Left behind by updates and removed packages."
+		pacdiff  = " Run sudo pacdiff -f on the machine."
+		numbered = " pacdiff skips copies that end in a number, like .pacsave.1. Delete those by hand when you no longer need them."
+		more     = " The search stopped early, so there may be more. Check the machine again afterwards."
+	)
+	for _, tt := range []struct {
+		name, check, backend string
+		title, text          string
+	}{
+		{"one", `"pacnew_files":["/etc/a.pacnew"]`, "pacman", "Go through 1 leftover config file", left + pacdiff},
+		{"a saved copy", `"pacnew_files":["/etc/a.pacnew","/etc/b.pacsave"]`, "pacman", "Go through 2 leftover config files", left + pacdiff},
+		{"a numbered one among them", `"pacnew_files":["/etc/a.pacnew","/etc/b.pacsave.12"]`, "pacman", "Go through 2 leftover config files", left + pacdiff + numbered},
+		{"only numbered ones", `"pacnew_files":["/etc/b.pacsave.1"]`, "pacman", "Go through 1 leftover config file", left + numbered},
+		{"a number elsewhere", `"pacnew_files":["/etc/b.pacsave.1.pacnew"]`, "pacman", "Go through 1 leftover config file", left + pacdiff},
+		{"cut off", `"pacnew_files":["/etc/a.pacnew","/etc/b.pacnew"],"pacnew_partial":true`, "pacman", "Go through at least 2 leftover config files", left + pacdiff + more},
+		{"Debian", `"pacnew_files":["/etc/a.dpkg-dist"]`, "apt", "Go through 1 leftover config file", left},
+	} {
+		chk, err := fleet.ParseTendCheck(`{"schema_version":2,"tend_version":"0.6.0","advisories":{` + tt.check + `}}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := configTitle(chk.Advisories); got != tt.title {
+			t.Errorf("%s: title %q, want %q", tt.name, got, tt.title)
+		}
+		if got := configText(chk.Advisories, tt.backend); got != tt.text {
+			t.Errorf("%s: text %q, want %q", tt.name, got, tt.text)
+		}
+	}
+}

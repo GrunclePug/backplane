@@ -18,6 +18,7 @@ type HomeData struct {
 	Machines  []HomeMachine
 	Systems   []HomeSystem
 	Nightly   string       // when machines update themselves, if any does
+	ByClick   string       // the servers that don't, though they could
 	Clock     HomeLogLine  // the same for the screen in a rack
 	Updates   []HomeUpdate // the buttons that update many machines
 	LeftOut   string       // machines with updates that those can't start, and why
@@ -146,6 +147,9 @@ templ HomeLive(data HomeData) {
 		@homeBeside(data)
 		if data.Nightly != "" && !data.Screen {
 			<p class="home-nightly">{ data.Nightly }</p>
+		}
+		if data.ByClick != "" && data.CanChange {
+			<p class="home-nightly">{ data.ByClick }</p>
 		}
 	</div>
 }

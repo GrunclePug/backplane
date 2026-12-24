@@ -186,6 +186,7 @@ type TendAdvisories struct {
 	DoctorOutput      string               `json:"doctor_output,omitempty"`
 	ArcusUpdateAvail  string               `json:"arcus_update_available,omitempty"`
 	PacnewFiles       []string             `json:"pacnew_files,omitempty"`
+	PacnewPartial     bool                 `json:"pacnew_partial,omitempty"` // there may be more files than listed
 	RebuildPackages   []TendRebuildItem    `json:"rebuild_packages,omitempty"`
 	RebuildStale      bool                 `json:"rebuild_stale,omitempty"`
 	RebuildSkipped    string               `json:"rebuild_skipped,omitempty"`
@@ -226,6 +227,7 @@ type TendRunReport struct {
 	Approvals     TendApprovalSync  `json:"approvals"`
 	NeedsApproval []TendAURPending  `json:"needs_approval,omitempty"`
 	Advisories    TendAdvisories    `json:"advisories"`
+	RunStateError string            `json:"run_state_error,omitempty"` // why tend couldn't save this report
 	Error         string            `json:"error,omitempty"`
 }
 
@@ -718,6 +720,9 @@ func TendRunResiduals(rep TendRunReport) []string {
 	}
 	if rep.Advisories.DoctorIssues > 0 {
 		out = append(out, fmt.Sprintf("%d doctor issue(s)", rep.Advisories.DoctorIssues))
+	}
+	if rep.RunStateError != "" {
+		out = append(out, "tend couldn't save its report of this update on the machine: "+capRunes(StripControlChars(rep.RunStateError), 300))
 	}
 	return out
 }

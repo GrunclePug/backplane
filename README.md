@@ -176,7 +176,7 @@ An update starts at the click, whichever button you use. It asks for a code only
 
 ### Every Night
 
-Turn on **Update every night** for machines that are always on. From 04:00 (`BACKPLANE_FLEET_UPDATE_AT`, in the time zone `TZ`), Backplane has three hours to check each of them and update it once.
+Turn on **Update every night** for machines that are always on. From 04:00 (`BACKPLANE_FLEET_UPDATE_AT`, in the time zone `TZ`), Backplane has three hours to check each of them and update it once. The home page names the servers that don't do this yet.
 
 * The same rules apply as for a click. Clean AUR version bumps are included if the machine approves them automatically, which is a setting on its page.
 * A machine that is off or busy is tried again every ten minutes. If the window closes first, it waits for the next night or for a click.

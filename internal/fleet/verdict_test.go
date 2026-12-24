@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -138,6 +139,17 @@ func TestParseTendStageMarkerAndResiduals(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("TendRunResiduals = %q missing %q", joined, want)
 		}
+	}
+}
+
+func TestUnsavedReportIsLeftOver(t *testing.T) {
+	rep, err := ParseTendRun(`{"schema_version":2,"status":"completed","run_state_error":"write run.json: no space left on device\u001b[31m"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"tend couldn't save its report of this update on the machine: write run.json: no space left on device"}
+	if got := TendRunResiduals(rep); !slices.Equal(got, want) {
+		t.Errorf("left over = %q, want %q", got, want)
 	}
 }
 
