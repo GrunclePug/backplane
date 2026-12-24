@@ -17,8 +17,8 @@ key='@PUBLIC_KEY@'
 key_mark='backplane-join'
 account_mark='Made by the Backplane join script'
 sudoers=/etc/sudoers.d/zz-backplane # the last file wins in sudo
-tend_url=https://github.com/grunclepug/tend/releases/download/v0.4.0/tend-linux-amd64
-tend_sha256=c507186520ca6a583414327f05af1e5d6630e7c2c5ef48005c9a8ea234509184
+tend_url=https://github.com/grunclepug/tend/releases/download/v0.6.1/tend-linux-amd64
+tend_sha256=e1484b68d40d6dfe44b4cac70669ddcb68e7561342d21f908bf26b0dbd02cc68
 
 die() {
 	echo "backplane: $*" >&2
