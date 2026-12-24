@@ -169,15 +169,6 @@ func (s *Store) CreateDeviceDrivesBatch(ctx context.Context, rackID, deviceID in
 	return out, nil
 }
 
-// CreateDeviceDrive adds a manual physical drive entry onto deviceID inside rackID.
-func (s *Store) CreateDeviceDrive(ctx context.Context, rackID, deviceID int64, d DeviceDrive) (DeviceDrive, error) {
-	created, err := s.CreateDeviceDrivesBatch(ctx, rackID, deviceID, d, 1)
-	if err != nil {
-		return DeviceDrive{}, err
-	}
-	return created[0], nil
-}
-
 // DeleteDeviceDrive removes a physical drive entry from deviceID inside rackID.
 func (s *Store) DeleteDeviceDrive(ctx context.Context, rackID, deviceID, driveID int64) error {
 	res, err := s.write.ExecContext(ctx,

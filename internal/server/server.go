@@ -400,11 +400,12 @@ func sessionFromContext(ctx context.Context) store.Session {
 
 // waiting counts the decisions on the home page.
 func (s *Server) waiting(r *http.Request) int {
-	data, err := s.homeData(r.Context(), currentSession(r))
+	in, err := s.homeAsks(r.Context())
 	if err != nil {
 		s.logger.Warn("count what needs the user", "err", err)
+		return 0
 	}
-	return waiting(data)
+	return waiting(buildHome(in))
 }
 
 func (s *Server) handleHomeBadge(w http.ResponseWriter, r *http.Request) {

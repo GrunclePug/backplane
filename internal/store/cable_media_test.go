@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -149,5 +150,75 @@ func TestCablesRefusePowerToData(t *testing.T) {
 	}
 	if got, _ := st.GetCableInRack(ctx, rk.ID, id); got.PortAID != lan1 || got.PortBID != lan2 || got.Label != "Relabelled" {
 		t.Fatalf("unexpected repaired cable: %+v", got)
+	}
+}
+
+func TestPortWithCableKeepsPowerAndDataApart(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	sites, _ := st.ListSites(ctx)
+	rk, err := st.CreateRack(ctx, Rack{SiteID: sites[0].ID, Name: "Media", UHeight: 12, DepthMM: 900})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := st.CreateDevice(ctx, Device{RackID: rk.ID, Name: "box", Category: "server", UPosition: 1, UHeight: 1}, []TemplatePort{
+		{Idx: 1, Name: "LAN 1", Kind: "rj45"},
+		{Idx: 2, Name: "LAN 2", Kind: "rj45"},
+		{Idx: 3, Name: "LAN 3", Kind: "rj45"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports, _ := st.ListDevicePorts(ctx, dev.ID)
+	lan1, lan2, lan3 := ports[0].ID, ports[1].ID, ports[2].ID
+	id, err := st.CreateCable(ctx, Cable{RackID: rk.ID, PortAID: lan1, PortBID: lan2, CableType: "cat6"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setKind := func(port int64, kind string) error {
+		return st.UpdateDevicePortSpec(ctx, rk.ID, dev.ID, port, "", kind, "", -1)
+	}
+	kinds := func() [3]string {
+		ps, _ := st.ListDevicePorts(ctx, dev.ID)
+		return [3]string{ps[0].Kind, ps[1].Kind, ps[2].Kind}
+	}
+	data := [3]string{"rj45", "rj45", "rj45"}
+
+	if err := setKind(lan1, "power"); !errors.Is(err, ErrCableMismatch) {
+		t.Errorf("one end to power: got %v, want ErrCableMismatch", err)
+	}
+	if err := setKind(lan2, "power"); !errors.Is(err, ErrCableMismatch) {
+		t.Errorf("the other end to power: got %v, want ErrCableMismatch", err)
+	}
+	if err := st.UpdateDevicePortSpec(ctx, rk.ID, dev.ID, lan1, "Renamed", "power", "", -1); err == nil || !strings.Contains(err.Error(), "off LAN 1 before") {
+		t.Errorf("rename it too: got %v, want the name it keeps", err)
+	}
+	// Both ends at once leaves a Cat6 cable between two power ports.
+	if err := st.UpdateDevicePortsGroup(ctx, rk.ID, dev.ID, []int64{lan3, lan1, lan2}, "power", -1, ""); !errors.Is(err, ErrCableMismatch) {
+		t.Errorf("a group to power: got %v, want ErrCableMismatch", err)
+	}
+	if got := kinds(); got != data {
+		t.Errorf("a refused change was kept: %v", got)
+	}
+
+	if err := setKind(lan3, "power"); err != nil {
+		t.Errorf("a port without a cable: %v", err)
+	}
+	if err := setKind(lan1, "sfp_plus"); err != nil {
+		t.Errorf("another data connector: %v", err)
+	}
+
+	// A cable from before the check can be repaired at either port, one step at a time.
+	if _, err := st.write.ExecContext(ctx, `UPDATE cables SET port_b_id = ? WHERE id = ?`, lan3, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateDevicePortSpec(ctx, rk.ID, dev.ID, lan3, "PSU 1", "", "", -1); err != nil {
+		t.Errorf("rename the port of an old cable: %v", err)
+	}
+	if err := setKind(lan1, "power"); err != nil {
+		t.Errorf("repair an old cable at its data end: %v", err)
+	}
+	if err := setKind(lan1, "rj45"); !errors.Is(err, ErrCableMismatch) {
+		t.Errorf("break it again: got %v, want ErrCableMismatch", err)
 	}
 }

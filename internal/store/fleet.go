@@ -468,18 +468,18 @@ func (s *Store) ClearHostReconcile(ctx context.Context, hostID int64) error {
 	}
 
 	var checkedAt time.Time
-	var reachable, busy, tendLockHeld int
+	var reachable, busy, tendLockHeld, tendUnknown bool
 	err = tx.QueryRowContext(ctx,
-		`SELECT checked_at, reachable, busy, tend_lock_held FROM managed_host_snapshots WHERE host_id = ?`,
+		`SELECT checked_at, reachable, busy, tend_lock_held, tend_unknown FROM managed_host_snapshots WHERE host_id = ?`,
 		hostID,
-	).Scan(&checkedAt, &reachable, &busy, &tendLockHeld)
+	).Scan(&checkedAt, &reachable, &busy, &tendLockHeld, &tendUnknown)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: check the machine first", ErrConflict)
 	}
 	if err != nil {
 		return fmt.Errorf("load host snapshot: %w", err)
 	}
-	if reachable == 0 || busy != 0 || tendLockHeld != 0 {
+	if !reachable || busy || tendLockHeld || tendUnknown {
 		return fmt.Errorf("%w: the last check got no answer from the machine or its tend, or arcus or tend is running on it", ErrConflict)
 	}
 
@@ -521,7 +521,7 @@ const selectSnapshotCols = `
 	requires_interactive, doctor_issues, doctor_repairable, last_error, status_json,
 	tend_version, tend_bin, tend_os_backend, tend_proxmox, tend_sudo_probed, tend_sudo_ready,
 	tend_packages_count, tend_packages_major, tend_aur_count, tend_aur_flagged,
-	tend_reboot_required, tend_t3_restart_pending, tend_services_pending, tend_lock_held, tend_json,
+	tend_reboot_required, tend_services_pending, tend_lock_held, tend_unknown, tend_json,
 	complete_at, unreachable_since, answered, tend_silent_since`
 
 // GetManagedHostSnapshot returns the latest status snapshot for hostID, or ErrNotFound.
@@ -653,7 +653,8 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 			last_error = excluded.last_error,
 			answered = excluded.answered,
 			status_json = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.status_json ELSE managed_host_snapshots.status_json END,
-			tend_lock_held = CASE WHEN managed_host_snapshots.tend_version <> '' THEN 2 ELSE managed_host_snapshots.tend_lock_held END,
+			tend_lock_held = 0, -- until tend has been asked
+			tend_unknown = managed_host_snapshots.tend_unknown != 0 OR managed_host_snapshots.tend_version <> '',
 			complete_at = CASE WHEN excluded.reachable != 0 THEN managed_host_snapshots.complete_at ELSE NULL END,
 			tend_silent_since = CASE WHEN excluded.reachable != 0 THEN managed_host_snapshots.tend_silent_since ELSE NULL END,
 			unreachable_since = CASE
@@ -952,7 +953,7 @@ func (s *Store) CreateFleetJob(ctx context.Context, j FleetJob) (FleetJob, error
 func (s *Store) ClaimPreviewForApply(
 	ctx context.Context,
 	previewJobID int64,
-	actor, sessionTokenHash, batchID string,
+	actor, sessionTokenHash string,
 	validatePreview func(host ManagedHost, snap ManagedHostSnapshot, preview FleetJob) error,
 ) (FleetJob, error) {
 	tx, err := s.write.BeginTx(ctx, nil)
@@ -1068,11 +1069,11 @@ func (s *Store) ClaimPreviewForApply(
 	}
 	insRes, err := tx.ExecContext(ctx,
 		`INSERT INTO fleet_jobs (
-			host_id, batch_id, kind, actor, session_token_hash, status,
+			host_id, kind, actor, session_token_hash, status,
 			action, target_ref, force_flag, preview_job_id,
 			host_config_version, host_mutation_seq, expected_plan_hash, dot_commit_before
-		) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
-		host.ID, batchID, action, actor, sessionTokenHash,
+		) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
+		host.ID, action, actor, sessionTokenHash,
 		action, targetRef, boolToInt(forceFlag), preview.ID,
 		host.ConfigVersion, host.MutationSeq, preview.ResultPlanHash, snap.DotCommit,
 	)
@@ -1252,7 +1253,7 @@ func (s *Store) listLatestUnknownByHost(ctx context.Context) (map[int64]FleetJob
 func (s *Store) CreateMergePlanJob(
 	ctx context.Context,
 	hostID int64,
-	actor, sessionTokenHash, batchID, pinnedSHA string,
+	actor, sessionTokenHash, pinnedSHA string,
 ) (FleetJob, error) {
 	if err := ValidateHexSHA(pinnedSHA, 40); err != nil {
 		return FleetJob{}, fmt.Errorf("invalid pinned commit SHA: %w", err)
@@ -1296,11 +1297,11 @@ func (s *Store) CreateMergePlanJob(
 
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO fleet_jobs (
-			host_id, batch_id, kind, actor, session_token_hash, status,
+			host_id, kind, actor, session_token_hash, status,
 			action, target_ref, force_flag,
 			host_config_version, host_mutation_seq, dot_commit_before, plan_json
-		) VALUES (?, ?, 'merge_plan', ?, ?, 'queued', 'apply', ?, 0, ?, ?, ?, ?)`,
-		host.ID, batchID, actor, sessionTokenHash,
+		) VALUES (?, 'merge_plan', ?, ?, 'queued', 'apply', ?, 0, ?, ?, ?, ?)`,
+		host.ID, actor, sessionTokenHash,
 		pinnedSHA, host.ConfigVersion, host.MutationSeq, snap.DotCommit, string(metaJSON),
 	)
 	if err != nil {
@@ -1416,7 +1417,7 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 				return failTx(fmt.Errorf("%w: host %s has %d unpushed local dot commit(s)", ErrConflict, host.Name, snap.DotAhead))
 			}
 		}
-	case "tend_approve_aur", "tend_restart_service", "tend_restart_t3":
+	case "tend_approve_aur", "tend_restart_service":
 		if snapErr != nil || strings.TrimSpace(snap.TendVersion) == "" {
 			return failTx(fmt.Errorf("%w: host %s has no detected tend binary; check it first", ErrConflict, host.Name))
 		}
@@ -1836,7 +1837,7 @@ func checkLinkableDeviceTx(ctx context.Context, tx *sql.Tx, deviceID, currentHos
 func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot, error) {
 	var snap ManagedHostSnapshot
 	var reachable, busy, sudoProbed, sudoReady, dotTracked, dotDirty, reqInt int
-	var tendProxmox, tendSudoProbed, tendSudoReady, tendReboot, tendT3, tendLockHeld, answered int
+	var tendProxmox, tendSudoProbed, tendSudoReady, tendReboot, tendLockHeld, tendUnknown, answered int
 	var dotFetchedAt, completeAt, unreachableSince, tendSilentSince sql.NullTime
 	if err := scanner.Scan(
 		&snap.HostID, &snap.CheckedAt, &reachable, &busy, &sudoProbed, &sudoReady,
@@ -1847,7 +1848,7 @@ func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot,
 		&snap.DoctorIssues, &snap.DoctorRepairable, &snap.LastError, &snap.StatusJSON,
 		&snap.TendVersion, &snap.TendBin, &snap.TendOSBackend, &tendProxmox, &tendSudoProbed, &tendSudoReady,
 		&snap.TendPackagesCount, &snap.TendPackagesMajor, &snap.TendAURCount, &snap.TendAURFlagged,
-		&tendReboot, &tendT3, &snap.TendServicesPending, &tendLockHeld, &snap.TendJSON,
+		&tendReboot, &snap.TendServicesPending, &tendLockHeld, &tendUnknown, &snap.TendJSON,
 		&completeAt, &unreachableSince, &answered, &tendSilentSince,
 	); err != nil {
 		return ManagedHostSnapshot{}, err
@@ -1863,9 +1864,8 @@ func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot,
 	snap.TendSudoProbed = tendSudoProbed != 0
 	snap.TendSudoReady = tendSudoReady != 0
 	snap.TendRebootRequired = tendReboot != 0
-	_ = tendT3
 	snap.TendLockHeld = tendLockHeld != 0
-	snap.TendUnknown = tendLockHeld == 2
+	snap.TendUnknown = tendUnknown != 0
 	snap.Answered = answered != 0
 	snap.DotFetchedAt = utcPtr(dotFetchedAt)
 	snap.CompleteAt = utcPtr(completeAt)

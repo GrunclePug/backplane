@@ -254,6 +254,9 @@ func rackPower(item RackCardItem) string {
 	if item.Summary.RatedWatts > 0 {
 		facts = append(facts, fmt.Sprintf("%d W rated", item.Summary.RatedWatts))
 	}
+	if item.Summary.LoadKnown {
+		facts = append(facts, fmt.Sprintf("%.0f W measured", item.Summary.LoadWatts))
+	}
 	if item.Summary.PoEWattsKnown && !item.Rack.IsBlueprint() {
 		facts = append(facts, fmt.Sprintf("%.0f W over PoE", item.Summary.LivePoEWatts))
 	}
@@ -590,6 +593,9 @@ templ RackElevationsLiveFragment(data RackViewData) {
 				}
 				<span><strong>{ strconv.Itoa(data.Summary.CableCount) }</strong> { "cable" + pluralS(data.Summary.CableCount) }</span>
 			} else {
+				if data.Summary.LoadKnown {
+					<span title="What the PDUs, plugs or UPSes in this rack measure"><strong>{ fmt.Sprintf("%.0f W", data.Summary.LoadWatts) }</strong> measured</span>
+				}
 				<span data-tele-poe-wrap hidden?={ !data.Summary.PoEWattsKnown }>
 					<strong data-tele-summary="poe">{ fmt.Sprintf("%.1f W", data.Summary.LivePoEWatts) }</strong> over PoE
 				</span>
@@ -1889,6 +1895,10 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 							if data.LiveDevice.PoEWattsKnown && data.LiveDevice.PoETotalW > 0 {
 								<dt>PoE</dt>
 								<dd>{ fmt.Sprintf("%.1f W", data.LiveDevice.PoETotalW) }</dd>
+							}
+							if data.LiveDevice.LoadKnown {
+								<dt>Load</dt>
+								<dd>{ fmt.Sprintf("%.1f W", data.LiveDevice.LoadW) }</dd>
 							}
 							if data.LiveDevice.TempC > 0 {
 								<dt>Temperature</dt>

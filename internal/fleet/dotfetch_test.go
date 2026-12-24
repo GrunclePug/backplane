@@ -74,7 +74,7 @@ func TestRefreshDotFetch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			job, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+			job, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 			if err != nil {
 				t.Fatal(err)
 			}

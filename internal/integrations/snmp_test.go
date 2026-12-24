@@ -273,6 +273,34 @@ func berUintTLV(tag byte, v uint64) []byte {
 	return wrapBERTLV(tag, raw)
 }
 
+// The watts of a UPS once ended up as PoE, which made its rack look like it had a PoE switch.
+func TestSNMPUPSLoadIsNotPoE(t *testing.T) {
+	addr, stop := startMockSNMPAgent(t, "lab-comm", "snmpadmin", snmpAuthSHA256, "AuthSecret!123", snmpPrivAES128, "PrivSecret!456", []mockSNMPEntry{
+		{oidSysDescr, encodeBEROctetString([]byte("Network Management Card"))},
+		{oidSysName, encodeBEROctetString([]byte("ups-01"))},
+		{oidUPSIdentModel, encodeBEROctetString([]byte("Example UPS 1500"))},
+		{oidUPSOutputPower, encodeBERInt(312)},
+	})
+	defer stop()
+
+	snap, err := newSNMPProvider().Poll(context.Background(), nil, store.Integration{
+		ID: 51, SiteID: 1, Kind: "snmp", BaseURL: addr, SiteRef: "v2c", APIKey: "lab-comm",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := snap.Devices[0]
+	if d.Kind != "snmp_ups" || !d.LoadKnown || d.LoadW != 312 {
+		t.Errorf("kind %q, load %.0f W (known: %v), want an snmp_ups with 312 W", d.Kind, d.LoadW, d.LoadKnown)
+	}
+	if d.PoEWattsKnown || d.PoETotalW != 0 {
+		t.Errorf("PoE %.0f W (known: %v), want none", d.PoETotalW, d.PoEWattsKnown)
+	}
+	if slices.Contains(snap.Capabilities, "poe") {
+		t.Errorf("capabilities %v name PoE", snap.Capabilities)
+	}
+}
+
 func TestSNMPv2cAndSNMPv3AuthPrivPoll(t *testing.T) {
 	entries := []mockSNMPEntry{
 		{oidSysDescr, encodeBEROctetString([]byte("MikroTik RouterOS 7.18 CRS309-1G-8S+IN Switch"))},

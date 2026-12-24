@@ -55,6 +55,18 @@ func NewLiveStore() *LiveStore {
 func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.SnapshotPayload) (prev *IntegrationSnapshot, next IntegrationSnapshot) {
 	now := time.Now().UTC()
 
+	outletsByDev := make(map[string][]store.LiveOutlet)
+	for _, o := range payload.Outlets {
+		o.IntegrationID = integrationID
+		if o.UpdatedAt.IsZero() {
+			o.UpdatedAt = now
+		}
+		outletsByDev[o.DeviceExternalID] = append(outletsByDev[o.DeviceExternalID], o)
+	}
+	for devExt := range outletsByDev {
+		slices.SortFunc(outletsByDev[devExt], func(a, b store.LiveOutlet) int { return a.Index - b.Index })
+	}
+
 	devs := make([]store.LiveDevice, len(payload.Devices))
 	devsByExt := make(map[string]store.LiveDevice, len(payload.Devices))
 	for i, d := range payload.Devices {
@@ -64,6 +76,12 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 		d.Stale = false
 		if d.UpdatedAt.IsZero() {
 			d.UpdatedAt = now
+		}
+		for _, o := range outletsByDev[d.ExternalID] {
+			if o.HasMetering {
+				d.LoadKnown = true
+				d.LoadW += o.PowerW
+			}
 		}
 		devs[i] = d
 		devsByExt[d.ExternalID] = d
@@ -126,18 +144,6 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 			pl.UpdatedAt = now
 		}
 		pools[i] = pl
-	}
-
-	outletsByDev := make(map[string][]store.LiveOutlet)
-	for _, o := range payload.Outlets {
-		o.IntegrationID = integrationID
-		if o.UpdatedAt.IsZero() {
-			o.UpdatedAt = now
-		}
-		outletsByDev[o.DeviceExternalID] = append(outletsByDev[o.DeviceExternalID], o)
-	}
-	for devExt := range outletsByDev {
-		slices.SortFunc(outletsByDev[devExt], func(a, b store.LiveOutlet) int { return a.Index - b.Index })
 	}
 
 	radiosByDev := make(map[string][]store.LiveRadio)
@@ -415,17 +421,6 @@ func (ls *LiveStore) ListOutletsForDevice(integrationID int64, externalID string
 	return slices.Clone(snap.OutletsByDev[externalID])
 }
 
-// ListRadiosForDevice returns live AP radios for a device.
-func (ls *LiveStore) ListRadiosForDevice(integrationID int64, externalID string) []store.LiveRadio {
-	ls.mu.RLock()
-	defer ls.mu.RUnlock()
-	snap, ok := ls.snaps[integrationID]
-	if !ok {
-		return nil
-	}
-	return slices.Clone(snap.RadiosByDev[externalID])
-}
-
 // ListContainers returns the containers of every host.
 func (ls *LiveStore) ListContainers() []store.LiveContainer {
 	ls.mu.RLock()
@@ -545,26 +540,6 @@ func (ls *LiveStore) ListGuests(integrationID int64, nodeName string) []store.Li
 			return 1
 		}
 		return strings.Compare(a.Name, b.Name)
-	})
-	return out
-}
-
-// ListPools returns live TrueNAS pools, optionally filtered by integrationID.
-func (ls *LiveStore) ListPools(integrationID int64) []store.LivePool {
-	ls.mu.RLock()
-	defer ls.mu.RUnlock()
-	var out []store.LivePool
-	if integrationID > 0 {
-		if snap, ok := ls.snaps[integrationID]; ok {
-			out = append(out, snap.Pools...)
-		}
-	} else {
-		for _, snap := range ls.snaps {
-			out = append(out, snap.Pools...)
-		}
-	}
-	slices.SortFunc(out, func(a, b store.LivePool) int {
-		return strings.Compare(a.PoolName, b.PoolName)
 	})
 	return out
 }

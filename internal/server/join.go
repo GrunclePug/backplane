@@ -272,7 +272,7 @@ func (s *Server) join(ctx context.Context, jc joinCode, form url.Values, save bo
 	if old.ID != 0 && old.SSHUser != m.SSHUser {
 		answer += fmt.Sprintf(" Its key was in the login %s before and may still work there: remove that line from ~%[1]s/.ssh/authorized_keys.", old.SSHUser)
 	}
-	if _, err := s.fleet.EnqueueRefresh(ctx, m.ID, jc.actor, "", true); err != nil {
+	if _, err := s.fleet.EnqueueRefresh(ctx, m.ID, jc.actor, true); err != nil {
 		s.logger.Warn("check machine after it joined", "host", m.Name, "err", err)
 		return http.StatusOK, answer
 	}

@@ -77,9 +77,8 @@ func (c *Coordinator) recordTend(ctx context.Context, host store.ManagedHost, te
 		return c.storeTend(host, tend)
 	}
 	if ctx.Err() == nil {
-		// Fail closed: mark tend_lock_held as unknown on hosts known to have tend
-		// so ClearHostReconcile cannot clear reconcile using a stale unlocked flag.
-		_ = c.store.MarkManagedHostTendLockUnknown(context.Background(), host.ID, host.ConfigVersion)
+		// Fail closed, so ClearHostReconcile cannot clear reconcile using a stale unlocked flag.
+		_ = c.store.MarkManagedHostTendUnknown(context.Background(), host.ID, host.ConfigVersion)
 	}
 	return false
 }
@@ -252,22 +251,22 @@ func (c *Coordinator) updating(ctx context.Context) (own, other string, err erro
 // planRun works out again what a queued update can do, now that nothing else runs on its host.
 // A check may have come in since it was queued.
 func (c *Coordinator) planRun(ctx context.Context, job store.FleetJob) error {
-	hosts, err := c.store.ListManagedHostsWithStatus(ctx)
+	host, err := c.store.GetManagedHost(ctx, job.HostID)
 	if err != nil {
 		return err
 	}
-	for _, h := range hosts {
-		if h.Host.ID != job.HostID {
-			continue
-		}
-		h.ActiveJob = nil // the update itself
-		v := EvaluateHost(h, nil, nil)
-		if v.UpdateMode == "" {
-			return fmt.Errorf("%w: %s", store.ErrConflict, v.UpdateBlocked)
-		}
-		return c.store.SetQueuedRunPlan(ctx, job.ID, v.UpdateMode, v.PinnedDotRev)
+	h := store.ManagedHostWithStatus{Host: host} // without its active job, which is this update
+	snap, err := c.store.GetManagedHostSnapshot(ctx, host.ID)
+	if err == nil {
+		h.Snapshot = &snap
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
 	}
-	return store.ErrNotFound
+	v := EvaluateHost(h, nil, nil)
+	if v.UpdateMode == "" {
+		return fmt.Errorf("%w: %s", store.ErrConflict, v.UpdateBlocked)
+	}
+	return c.store.SetQueuedRunPlan(ctx, job.ID, v.UpdateMode, v.PinnedDotRev)
 }
 
 // runBatch queues an update for each target under an authorization that already exists.
@@ -897,9 +896,6 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 
 func (c *Coordinator) execTendRestartService(ctx context.Context, host store.ManagedHost, job store.FleetJob, handle *runningHandle) {
 	serviceName := strings.TrimSpace(job.TargetRef)
-	if serviceName == "" {
-		serviceName = "t3code"
-	}
 	tendBin, _, chk := c.hostTendContext(ctx, host.ID)
 	schemaVer := 0
 	if chk != nil {

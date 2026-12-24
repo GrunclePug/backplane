@@ -47,7 +47,7 @@ func TestRemoteCommands(t *testing.T) {
 			addArgs(BuildApplyArgs(a.action, a.target, plan, false))
 		}
 	}
-	for _, bin := range TendProbeOrder() {
+	for _, bin := range TendProbeOrderFor("") {
 		add(BuildTendCheckCmd(bin, false, ""))
 		add(BuildTendCheckCmd(bin, true, run))
 		all := TendRunOptions{

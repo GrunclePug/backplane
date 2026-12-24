@@ -89,11 +89,6 @@ func ResolveTendBin(snap *store.ManagedHostSnapshot) string {
 	return TendBinaryPackage
 }
 
-// TendProbeOrder returns the default probe order (/usr/bin/tend before /usr/local/bin/tend).
-func TendProbeOrder() [2]string {
-	return [2]string{TendBinaryPackage, TendBinaryLocal}
-}
-
 // TendProbeOrderFor probes cachedBin first when valid to save an SSH round-trip
 // on hosts using /usr/local/bin/tend, falling back to the alternate allowlisted path.
 func TendProbeOrderFor(cachedBin string) [2]string {
@@ -381,22 +376,21 @@ func supportedAurlockSchema(v int) bool {
 // Schema v1 payloads are parsed read-only without legacy feature shims so Backplane
 // can surface an "upgrade tend" notice while refusing mutations.
 func ParseTendCheck(stdout string) (TendCheckReport, error) {
-	var rep TendCheckReport
-	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+	var raw struct {
+		TendCheckReport
+		LockHeld *bool `json:"lock_held"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &raw); err != nil {
 		return TendCheckReport{}, fmt.Errorf("parse tend check json: %w", err)
 	}
+	rep := raw.TendCheckReport
+	// Fail closed on missing lock_held: an incomplete report must never claim unlocked.
+	rep.LockHeld = raw.LockHeld == nil || *raw.LockHeld
 	if rep.SchemaVersion != 1 && rep.SchemaVersion != 2 {
 		return TendCheckReport{}, fmt.Errorf("unsupported tend check schema_version %d", rep.SchemaVersion)
 	}
 	if strings.TrimSpace(rep.TendVersion) == "" {
 		return TendCheckReport{}, errors.New("tend check missing tend_version")
-	}
-	// Fail closed on missing lock_held: an incomplete report must never claim unlocked.
-	var lockProbe struct {
-		LockHeld *bool `json:"lock_held"`
-	}
-	if json.Unmarshal([]byte(stdout), &lockProbe) == nil && lockProbe.LockHeld == nil {
-		rep.LockHeld = true
 	}
 	if rep.Dot != nil {
 		rep.Dot.Branch = capRunes(StripControlChars(rep.Dot.Branch), 120)
