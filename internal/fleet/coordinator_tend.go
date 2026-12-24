@@ -17,12 +17,11 @@ import (
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-// FleetUpdateTarget describes one host included in a unified Update Fleet batch (N hosts or 1 host).
+// FleetUpdateTarget describes one host of an update.
 type FleetUpdateTarget struct {
-	HostID       int64
-	Mode         string // "full" (default) | "os_only"
-	DotRev       string
-	PreviewJobID int64
+	HostID int64
+	Mode   string // "full" | "os_only"
+	DotRev string
 }
 
 func newFleetBatchID() string {
@@ -71,11 +70,17 @@ func isControllerHost(h store.ManagedHost) bool {
 	return false
 }
 
-func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.ManagedHost, probeSudo bool) {
-	unknownJob, uErr := c.store.FindLatestUnknownTendRun(ctx, host.ID)
+// runInlineTendCheck stores the state of tend and reports whether it is now known: tend answered
+// and no run of it is in progress, or it isn't installed.
+func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.ManagedHost, probeSudo bool) bool {
+	// Ask about one particular run only while its outcome is open. Otherwise tend reports its
+	// latest run, which may have been started by hand.
+	var unknownJob store.FleetJob
 	runID := ""
-	if uErr == nil {
-		runID = unknownJob.RunID
+	if host.NeedsReconcile {
+		if j, err := c.store.FindLatestUnknownTendRun(ctx, host.ID); err == nil {
+			unknownJob, runID = j, j.RunID
+		}
 	}
 
 	cachedBin := ""
@@ -91,7 +96,7 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 	for _, candidate := range probeOrder {
 		cmd, err := BuildTendCheckCmd(candidate, probeSudo && host.AllowRemoteApply, runID)
 		if err != nil {
-			return
+			return false
 		}
 		res, runErr = c.dialer.Run(ctx, sshTarget(host), cmd, c.readOpts())
 		if runErr == nil && !res.StdoutTruncated {
@@ -100,7 +105,7 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 			break
 		}
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		if !isTendNotInstalledErrFor(candidate, res, runErr) {
 			allNotInstalled = false
@@ -110,19 +115,18 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 
 	if chosenBin == "" {
 		if ctx.Err() == nil && allNotInstalled {
-			_ = c.store.UpdateManagedHostTendSnapshot(context.Background(), host.ID, host.ConfigVersion, store.TendSnapshotUpdate{})
-		} else {
-			// Fail closed: mark tend_lock_held=1 (unknown) on hosts known to have tend
-			// so ClearHostReconcile cannot clear reconcile using a stale unlocked flag.
-			_ = c.store.MarkManagedHostTendLockUnknown(context.Background(), host.ID, host.ConfigVersion)
+			return c.store.UpdateManagedHostTendSnapshot(context.Background(), host.ID, host.ConfigVersion, store.TendSnapshotUpdate{}) == nil
 		}
-		return
+		// Fail closed: mark tend_lock_held as unknown on hosts known to have tend
+		// so ClearHostReconcile cannot clear reconcile using a stale unlocked flag.
+		_ = c.store.MarkManagedHostTendLockUnknown(context.Background(), host.ID, host.ConfigVersion)
+		return false
 	}
 
 	chk, parseErr := ParseTendCheck(res.Stdout)
 	if parseErr != nil {
 		_ = c.store.MarkManagedHostTendLockUnknown(context.Background(), host.ID, host.ConfigVersion)
-		return
+		return false
 	}
 
 	aurTotal := 0
@@ -160,7 +164,7 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 		upd.DotDirty = chk.Dot.Dirty
 		upd.DotDirtyFiles = strings.Join(chk.Dot.DirtyFiles, "\n")
 	}
-	_ = c.store.UpdateManagedHostTendSnapshot(context.Background(), host.ID, host.ConfigVersion, upd)
+	stored := c.store.UpdateManagedHostTendSnapshot(context.Background(), host.ID, host.ConfigVersion, upd) == nil
 
 	// Reconcile an outcome_unknown tend_run job only when tend reports
 	// lock_held=false AND a Schema v2 RunState with a recognized terminal status.
@@ -177,25 +181,7 @@ func (c *Coordinator) runInlineTendCheck(ctx context.Context, host store.Managed
 			_ = c.store.ReconcileTendRunJob(context.Background(), unknownJob.ID, host.ID, recStatus, recErr, string(rawState))
 		}
 	}
-}
-
-func validateTendPreview(dotRev string) func(host store.ManagedHost, snap store.ManagedHostSnapshot, preview store.FleetJob) error {
-	return func(host store.ManagedHost, snap store.ManagedHostSnapshot, preview store.FleetJob) error {
-		p, err := ParseArcusPreview(preview.PlanJSON)
-		if err != nil {
-			return fmt.Errorf("%w: invalid stored preview plan: %v", store.ErrConflict, err)
-		}
-		if p.PlanHash != preview.ResultPlanHash {
-			return fmt.Errorf("%w: preview plan hash mismatch", store.ErrConflict)
-		}
-		if !p.Dot.Tracked || p.Dot.Dirty || p.Dot.Commit != dotRev {
-			return fmt.Errorf("%w: preview dot commit does not match pinned revision %s", store.ErrConflict, shortSHA(dotRev))
-		}
-		if p.RequiresInteractive {
-			return fmt.Errorf("%w: preview requires interactive execution; cannot bind --plan-hash", store.ErrConflict)
-		}
-		return nil
-	}
+	return stored && !chk.LockHeld
 }
 
 // EnqueueFleetUpdate creates a durable 2-hour batch authorization and schedules `tend run`
@@ -219,7 +205,69 @@ func (c *Coordinator) EnqueueFleetUpdate(
 	if _, err := c.store.CreateFleetBatch(ctx, batchID, actor, sessionTokenHash, 2*time.Hour); err != nil {
 		return "", nil, nil, err
 	}
+	return c.runBatch(ctx, batchID, targets, actor, sessionTokenHash)
+}
 
+// updateRuns reports whether a host has an update queued or running. One that Backplane lost
+// contact with counts for an hour, or until a complete check has shown that it's over.
+func updateRuns(h store.ManagedHostWithStatus, now time.Time) bool {
+	if h.ActiveJob != nil && h.ActiveJob.Kind == "tend_run" {
+		return true
+	}
+	lost := h.LatestUnknown
+	if !h.Host.NeedsReconcile || lost == nil || lost.Kind != "tend_run" || lost.FinishedAt == nil || now.Sub(*lost.FinishedAt) >= contactLostFor {
+		return false
+	}
+	return h.Snapshot == nil || h.Snapshot.CompleteAt == nil || h.Snapshot.CompleteAt.Before(*lost.FinishedAt)
+}
+
+// updating names a host whose update is queued or running: the one Backplane runs on, and any
+// other. An update of the first may restart Backplane, which cuts off the others.
+func (c *Coordinator) updating(ctx context.Context) (own, other string, err error) {
+	hosts, err := c.store.ListManagedHostsWithStatus(ctx)
+	if err != nil {
+		return "", "", fmt.Errorf("list running updates: %w", err)
+	}
+	for _, h := range hosts {
+		switch {
+		case !updateRuns(h, time.Now()):
+		case isControllerHost(h.Host):
+			own = h.Host.Name
+		default:
+			other = h.Host.Name
+		}
+	}
+	return own, other, nil
+}
+
+// planRun works out again what a queued update can do, now that nothing else runs on its host.
+// A check may have come in since it was queued.
+func (c *Coordinator) planRun(ctx context.Context, job store.FleetJob) error {
+	hosts, err := c.store.ListManagedHostsWithStatus(ctx)
+	if err != nil {
+		return err
+	}
+	for _, h := range hosts {
+		if h.Host.ID != job.HostID {
+			continue
+		}
+		h.ActiveJob = nil // the update itself
+		v := EvaluateHost(h, nil, nil)
+		if v.UpdateMode == "" {
+			return fmt.Errorf("%w: %s", store.ErrConflict, v.UpdateBlocked)
+		}
+		return c.store.SetQueuedRunPlan(ctx, job.ID, v.UpdateMode, v.PinnedDotRev)
+	}
+	return store.ErrNotFound
+}
+
+// runBatch queues an update for each target under an authorization that already exists.
+func (c *Coordinator) runBatch(
+	ctx context.Context,
+	batchID string,
+	targets []FleetUpdateTarget,
+	actor, sessionTokenHash string,
+) (_ string, jobs []store.FleetJob, skipped []string, err error) {
 	type admittedItem struct {
 		job          store.FleetJob
 		isController bool
@@ -227,11 +275,15 @@ func (c *Coordinator) EnqueueFleetUpdate(
 	var admitted []admittedItem
 	single := len(targets) == 1
 
+	// Two batches that start at the same moment must see each other's jobs.
+	c.batchMu.Lock()
+	defer c.batchMu.Unlock()
+	own, other, err := c.updating(ctx)
+	if err != nil {
+		return "", nil, nil, err
+	}
+
 	for _, t := range targets {
-		mode := t.Mode
-		if mode == "" {
-			mode = "full"
-		}
 		host, hErr := c.store.GetManagedHost(ctx, t.HostID)
 		hostLabel := fmt.Sprintf("host #%d", t.HostID)
 		if hErr == nil {
@@ -240,37 +292,46 @@ func (c *Coordinator) EnqueueFleetUpdate(
 		if c.isHostBlocked(t.HostID) {
 			reason := fmt.Errorf("%w: host %s mutations are blocked after a database finalization failure; restart backplane to reconcile", store.ErrConflict, hostLabel)
 			if single {
-				_ = c.store.UpdateFleetBatchStatus(context.Background(), batchID, "failed")
 				return "", nil, nil, reason
 			}
 			skipped = append(skipped, hostLabel+": blocked pending restart")
 			continue
 		}
+		isCtrl := hErr == nil && isControllerHost(host)
+		conflict := ""
+		if isCtrl && other != "" {
+			conflict = "it runs Backplane and has to wait for the update of " + other
+		} else if !isCtrl && own != "" {
+			conflict = own + " runs Backplane and is updating, so this has to wait"
+		}
+		if conflict != "" {
+			if single {
+				return "", nil, nil, fmt.Errorf("%w: %s", store.ErrConflict, conflict)
+			}
+			skipped = append(skipped, hostLabel+": "+conflict)
+			continue
+		}
 		if err := c.reserveSlot(); err != nil {
 			if single || len(admitted) == 0 {
-				_ = c.store.UpdateFleetBatchStatus(context.Background(), batchID, "failed")
 				return "", nil, skipped, err
 			}
 			skipped = append(skipped, hostLabel+": "+err.Error())
 			continue
 		}
-		job, jErr := c.store.CreateTendRunJob(ctx, t.HostID, actor, sessionTokenHash, batchID, NewTendRunID(), t.DotRev, mode, t.PreviewJobID, validateTendPreview(t.DotRev))
+		job, jErr := c.store.CreateTendRunJob(ctx, t.HostID, actor, sessionTokenHash, batchID, NewTendRunID(), t.DotRev, t.Mode)
 		if jErr != nil {
 			c.releaseSlot()
 			if single {
-				_ = c.store.UpdateFleetBatchStatus(context.Background(), batchID, "failed")
 				return "", nil, nil, jErr
 			}
 			skipped = append(skipped, hostLabel+": "+jErr.Error())
 			continue
 		}
-		isCtrl := hErr == nil && isControllerHost(host)
 		admitted = append(admitted, admittedItem{job: job, isController: isCtrl})
 		jobs = append(jobs, job)
 	}
 
 	if len(admitted) == 0 {
-		_ = c.store.UpdateFleetBatchStatus(context.Background(), batchID, "failed")
 		msg := "no eligible hosts could be queued"
 		if len(skipped) > 0 {
 			msg = strings.Join(skipped, "; ")
@@ -285,11 +346,6 @@ func (c *Coordinator) EnqueueFleetUpdate(
 		} else {
 			primary = append(primary, item.job)
 		}
-	}
-	if len(primary) == 0 {
-		// Batch only targets the controller host itself: run immediately.
-		primary = deferred
-		deferred = nil
 	}
 
 	var primaryWG sync.WaitGroup
@@ -325,77 +381,15 @@ func (c *Coordinator) EnqueueFleetUpdate(
 		}()
 	}
 
-	jobIDs := make([]int64, len(jobs))
-	for i, j := range jobs {
-		jobIDs[i] = j.ID
-	}
 	go func() {
 		allWG.Wait()
-		c.finalizeFleetBatch(batchID, jobIDs)
+		select {
+		case c.runEnded <- struct{}{}:
+		default:
+		}
 	}()
 
 	return batchID, jobs, skipped, nil
-}
-
-func (c *Coordinator) finalizeFleetBatch(batchID string, jobIDs []int64) {
-	var succeeded, failed, cancelled int
-	for _, id := range jobIDs {
-		j, err := c.store.GetFleetJob(context.Background(), id)
-		if err != nil {
-			failed++
-			continue
-		}
-		switch j.Status {
-		case "succeeded":
-			succeeded++
-		case "cancelled":
-			cancelled++
-		default:
-			failed++
-		}
-	}
-	status := "completed"
-	switch {
-	case failed == 0 && cancelled == 0:
-		status = "completed"
-	case succeeded == 0 && failed == 0 && cancelled > 0:
-		status = "cancelled"
-	case succeeded > 0:
-		status = "partial"
-	default:
-		status = "failed"
-	}
-	_ = c.store.UpdateFleetBatchStatus(context.Background(), batchID, status)
-}
-
-// EnqueueTendRun schedules a single unattended `tend run --non-interactive --json` job pinned to dotRev
-// (mode: "full" or "os_only") and optionally bound to a single-use claimed plain-apply previewJobID.
-func (c *Coordinator) EnqueueTendRun(
-	ctx context.Context,
-	hostID int64,
-	actor, sessionTokenHash, batchID, dotRev, mode string,
-	previewJobID int64,
-) (store.FleetJob, error) {
-	if c.dialer == nil {
-		return store.FleetJob{}, ErrFleetNotConfigured
-	}
-	if !c.cfg.FleetMutationTransportAllowed() {
-		return store.FleetJob{}, ErrInsecureTransport
-	}
-	if c.isHostBlocked(hostID) {
-		return store.FleetJob{}, fmt.Errorf("%w: host mutations are blocked after a database finalization failure; restart backplane to reconcile", store.ErrConflict)
-	}
-	if err := c.reserveSlot(); err != nil {
-		return store.FleetJob{}, err
-	}
-	runID := NewTendRunID()
-	job, err := c.store.CreateTendRunJob(ctx, hostID, actor, sessionTokenHash, batchID, runID, dotRev, mode, previewJobID, validateTendPreview(dotRev))
-	if err != nil {
-		c.releaseSlot()
-		return store.FleetJob{}, err
-	}
-	c.spawn(job)
-	return job, nil
 }
 
 // EnqueueAURApprove schedules an audited `tend approve-aur` mutation job for (pkgbase, commit).
@@ -403,7 +397,7 @@ func (c *Coordinator) EnqueueAURApprove(
 	ctx context.Context,
 	hostID int64,
 	actor, sessionTokenHash, pkgbase, commit string,
-	network, install bool,
+	network bool,
 ) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
@@ -423,11 +417,7 @@ func (c *Coordinator) EnqueueAURApprove(
 	if err := c.reserveSlot(); err != nil {
 		return store.FleetJob{}, err
 	}
-	action := "approve"
-	if install {
-		action = "install"
-	}
-	job, err := c.store.CreateTendActionJob(ctx, hostID, "tend_approve_aur", actor, sessionTokenHash, action, pkgbase+"@"+commit, network)
+	job, err := c.store.CreateTendActionJob(ctx, hostID, "tend_approve_aur", actor, sessionTokenHash, "approve", pkgbase+"@"+commit, network)
 	if err != nil {
 		c.releaseSlot()
 		return store.FleetJob{}, err
@@ -518,7 +508,11 @@ func (c *Coordinator) FetchAURDiff(ctx context.Context, hostID int64, pkgbase, c
 		}
 		return TendAURDiffReport{}, errors.New(formatTendJSONError(runErr, res))
 	}
-	return ParseTendAURDiff(res.Stdout)
+	diff, err := ParseTendAURDiff(res.Stdout)
+	if err == nil && (diff.PkgBase != pkgbase || diff.Commit != commit) {
+		return TendAURDiffReport{}, fmt.Errorf("%s answered with a different change (%s at %s)", host.Name, diff.PkgBase, diff.Commit)
+	}
+	return diff, err
 }
 
 // FetchOrRunAURAdvise returns a cached SQLite AI second opinion for (pkgbase, commit) or runs
@@ -617,9 +611,8 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 		RunID:          job.RunID,
 		Mode:           mode,
 		DotRev:         job.TargetRef,
-		PlanHash:       job.ExpectedPlanHash,
 		ApproveClean:   approveClean,
-		ApplySafeArcus: !osOnly && job.ExpectedPlanHash == "",
+		ApplySafeArcus: !osOnly,
 	}
 	if chk != nil {
 		runOpts.SchemaVersion = chk.SchemaVersion
@@ -641,9 +634,7 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 	if job.TargetRef != "" {
 		detail += " dot=" + shortSHA(job.TargetRef)
 	}
-	if job.ExpectedPlanHash != "" {
-		detail += " plan=" + shortSHA(job.ExpectedPlanHash)
-	} else if runOpts.ApplySafeArcus && TendVersionSupportsSafeArcus(runOpts.TendVersion) {
+	if runOpts.ApplySafeArcus && TendVersionSupportsSafeArcus(runOpts.TendVersion) {
 		detail += " safe-arcus=true"
 	}
 	if approveClean {
@@ -691,6 +682,14 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 		stdoutLog = CapJobLog(res.Stdout)
 	}
 
+	if errors.Is(runErr, bpssh.ErrNotConnected) {
+		// Nothing reached the host, so this wasn't an update that failed.
+		errText := formatSSHError(runErr, res)
+		c.markUnreachable(host, errText, !errors.Is(runErr, bpssh.ErrNoAnswer))
+		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{Status: "cancelled", ErrorText: errText})
+		_ = c.store.UpdateAudit(ctx, auditID, "cancelled", errText)
+		return
+	}
 	if runErr != nil {
 		status := "failed"
 		if res.StartUncertain {
@@ -721,6 +720,9 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 		if status == "outcome_unknown" {
 			c.scheduleReconcileWatch(host.ID)
 		}
+		if aurPushedSHA != "" {
+			c.refreshPeers(host.ID)
+		}
 		return
 	}
 
@@ -739,7 +741,6 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 	c.refreshSnapshotQuietly(ctx, host)
 	c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 		Status:          finalStatus,
-		ResultPlanHash:  job.ExpectedPlanHash,
 		DotCommitAfter:  dotAfter,
 		AURPushedSHA:    aurPushedSHA,
 		PlanJSON:        CapJobLog(res.Stdout),
@@ -757,6 +758,9 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 		}
 	}
 	_ = c.store.UpdateAudit(ctx, auditID, auditState, auditDetail)
+	if aurPushedSHA != "" {
+		c.refreshPeers(host.ID)
+	}
 }
 
 func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.ManagedHost, job store.FleetJob, handle *runningHandle) {
@@ -768,9 +772,8 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 		})
 		return
 	}
-	install := job.Action == "install"
 	tendBin, _, _ := c.hostTendContext(ctx, host.ID)
-	cmd, err := BuildTendApproveAURCmd(tendBin, pkgbase, commit, job.ForceFlag, install)
+	cmd, err := BuildTendApproveAURCmd(tendBin, pkgbase, commit, job.ForceFlag)
 	if err != nil {
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 			Status:    "failed",
@@ -779,7 +782,7 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 		return
 	}
 
-	detail := fmt.Sprintf("aur %s@%s install=%v network=%v", pkgbase, shortSHA(commit), install, job.ForceFlag)
+	detail := fmt.Sprintf("aur %s@%s network=%v", pkgbase, shortSHA(commit), job.ForceFlag)
 	auditID, auditErr := c.store.RecordAudit(ctx, job.Actor, "fleet_tend_approve_aur", "managed_host", host.Name, detail, "running")
 	if auditErr != nil {
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
@@ -812,9 +815,6 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 			if parsed.Error != "" {
 				errParts = append(errParts, parsed.Error)
 			}
-			if parsed.InstallError != "" {
-				errParts = append(errParts, "install: "+parsed.InstallError)
-			}
 			if parsed.Approvals.Status == "push_failed" || parsed.Approvals.Status == "push_skipped" {
 				errParts = append(errParts, "dot-push ("+parsed.Approvals.Status+"): "+parsed.Approvals.Message)
 			}
@@ -841,6 +841,9 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 			MarkHostNeedsReconcil: status == "outcome_unknown",
 		})
 		_ = c.store.UpdateAudit(ctx, auditID, status, errText)
+		if aurPushedSHA != "" {
+			c.refreshPeers(host.ID)
+		}
 		return
 	}
 
@@ -850,9 +853,6 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 		finalStatus = "failed"
 		notes = append(notes, "parse tend approve-aur output: "+parseErr.Error())
 	} else {
-		if parsed.InstallError != "" {
-			notes = append(notes, "install: "+parsed.InstallError)
-		}
 		if parsed.Approvals.Status == "push_failed" || parsed.Approvals.Status == "push_skipped" {
 			notes = append(notes, "dot-push ("+parsed.Approvals.Status+"): "+parsed.Approvals.Message)
 		}
@@ -881,6 +881,9 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 		}
 	}
 	_ = c.store.UpdateAudit(ctx, auditID, auditState, auditDetail)
+	if aurPushedSHA != "" {
+		c.refreshPeers(host.ID)
+	}
 }
 
 func (c *Coordinator) execTendRestartService(ctx context.Context, host store.ManagedHost, job store.FleetJob, handle *runningHandle) {

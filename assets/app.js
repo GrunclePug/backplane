@@ -11,8 +11,8 @@
     }
     box.textContent = msg;
     box.className = isError
-      ? "fixed bottom-4 right-4 z-50 max-w-md rounded border border-bad/60 bg-[#241315] px-3.5 py-2 text-xs text-red-100 shadow-2xl font-mono"
-      : "fixed bottom-4 right-4 z-50 max-w-md rounded border border-accent/50 bg-[#141c29] px-3.5 py-2 text-xs text-ink shadow-2xl font-mono";
+      ? "fixed bottom-18 left-4 right-4 md:bottom-4 md:left-auto z-50 md:max-w-md rounded border border-bad/60 bg-[#241315] px-3.5 py-2.5 text-[13px] text-red-100 shadow-2xl"
+      : "fixed bottom-18 left-4 right-4 md:bottom-4 md:left-auto z-50 md:max-w-md rounded border border-accent/50 bg-[#141c29] px-3.5 py-2.5 text-[13px] text-ink shadow-2xl";
     box.hidden = false;
     clearTimeout(box._timer);
     box._timer = setTimeout(() => {
@@ -26,7 +26,6 @@
   let pendingConfirmRequiresTOTP = false;
   let confirmRestoreFocus = null;
   let fleetRefreshDeferred = false;
-  let fleetInspectorForceDeferred = false;
 
   function isConfirmModalOpen() {
     const modal = document.getElementById("bp-confirm-modal");
@@ -91,12 +90,7 @@
     if (!wasOpen) return;
     if (!cancelled) {
       fleetRefreshDeferred = false;
-      fleetInspectorForceDeferred = false;
       return;
-    }
-    if (fleetInspectorForceDeferred) {
-      fleetInspectorForceDeferred = false;
-      reloadFleetInspectorForce();
     }
     if (fleetRefreshDeferred) {
       fleetRefreshDeferred = false;
@@ -157,17 +151,6 @@
 
   // Native non-HTMX form confirmation (skip HTMX forms so htmx:confirm handles them once).
   document.addEventListener("submit", (e) => {
-    const aurApproveForm = e.target.closest("form[data-aur-approve-form]");
-    if (aurApproveForm && !isHTMXForm(aurApproveForm)) {
-      const expected = aurApproveForm.dataset.expectedPkgbase || "";
-      const typed = aurApproveForm.querySelector('input[name="confirm_pkgbase"]')?.value?.trim() || "";
-      if (expected && typed !== expected) {
-        e.preventDefault();
-        showToast(`Type "${expected}" exactly to confirm AUR approval.`, true);
-        aurApproveForm.querySelector('input[name="confirm_pkgbase"]')?.focus();
-        return;
-      }
-    }
     const form = e.target.closest("form[data-confirm]");
     if (!form || isHTMXForm(form)) return;
     if (form.dataset.confirmed === "1") {
@@ -185,19 +168,6 @@
       },
       needTOTP
     );
-  });
-
-  // Typed-pkgbase guard for AUR approval forms submitted through htmx.
-  document.addEventListener("htmx:config:request", (e) => {
-    const elt = e.target;
-    if (!elt?.matches?.("form[data-aur-approve-form]")) return;
-    const expected = elt.dataset.expectedPkgbase || "";
-    const typed = elt.querySelector('input[name="confirm_pkgbase"]')?.value?.trim() || "";
-    if (expected && typed !== expected) {
-      e.preventDefault();
-      showToast(`Type "${expected}" exactly to confirm AUR approval.`, true);
-      elt.querySelector('input[name="confirm_pkgbase"]')?.focus();
-    }
   });
 
   // hx-confirm opens the in-app modal (optionally asking for a TOTP code) instead of window.confirm.
@@ -2190,8 +2160,6 @@
       closeConfirmModal();
       const openSwitcher = document.querySelector("details[data-rack-switcher][open]");
       if (openSwitcher) openSwitcher.removeAttribute("open");
-      const openAddHost = document.querySelector("details[data-fleet-add-host][open]");
-      if (openAddHost) openAddHost.removeAttribute("open");
       if (patchState.active && (patchState.portA || patchState.movingCable)) {
         setPatchMode(true);
       } else if (patchState.active) {
@@ -2241,35 +2209,17 @@
     }
   });
 
-  // --- Fleet Sub-Tabs, Update Fleet Modal & Single-Fetch OOB Live Refresh ---
+  // --- Home & Machine Pages: Tabs and Live Refresh ---
   let fleetRefreshDebounce = null;
+  let fleetReloadForced = false;
 
-  function isFleetUpdateModalOpen() {
-    const modal = document.getElementById("fleet-update-modal");
-    return Boolean(modal && !modal.hidden);
+  // The part of the home page or a machine's page that fetches itself again on a "fleet" signal.
+  function fleetLive() {
+    return document.querySelector("[data-fleet-live]");
   }
 
-  function openFleetUpdateModal() {
-    const modal = document.getElementById("fleet-update-modal");
-    if (!modal) return;
-    modal.hidden = false;
-    const totp = modal.querySelector("#fleet-update-totp");
-    if (totp) {
-      totp.value = "";
-      totp.focus();
-    }
-  }
-
-  function closeFleetUpdateModal() {
-    const modal = document.getElementById("fleet-update-modal");
-    if (!modal || modal.hidden) return;
-    modal.hidden = true;
-    const totp = modal.querySelector("#fleet-update-totp");
-    if (totp) totp.value = "";
-    if (fleetRefreshDeferred) {
-      fleetRefreshDeferred = false;
-      scheduleFleetLiveRefresh();
-    }
+  function activeFleetTab() {
+    return document.querySelector("[data-fleet-tabs-root]")?.dataset.activeTab || "";
   }
 
   function activateFleetTab(root, targetTab) {
@@ -2283,167 +2233,71 @@
     });
   }
 
-  function syncFleetSelectedRow(hostId) {
-    const page = document.getElementById("fleet-page");
-    if (page && hostId) {
-      page.dataset.selectedHostId = String(hostId);
-    }
-    document.querySelectorAll("#fleet-host-table-body tr[data-fleet-host-row]").forEach((row) => {
-      row.classList.toggle("fleet-row-selected", String(row.dataset.fleetHostRow) === String(hostId));
-    });
-  }
-
   document.addEventListener("click", (e) => {
-    const openAddHost = document.querySelector("details[data-fleet-add-host][open]");
-    if (openAddHost && !openAddHost.contains(e.target)) {
-      openAddHost.removeAttribute("open");
-    }
-
-    if (e.target.closest?.("[data-fleet-update-modal-open]")) {
-      openFleetUpdateModal();
-      return;
-    }
-
-    if (e.target.closest?.("[data-fleet-update-modal-close]") || e.target.id === "fleet-update-modal") {
-      closeFleetUpdateModal();
-      return;
-    }
-
     const tabBtn = e.target.closest?.("[data-fleet-tab]");
     if (tabBtn) {
       activateFleetTab(tabBtn.closest("[data-fleet-tabs-root]"), tabBtn.dataset.fleetTab);
       return;
     }
-
     const jumpBtn = e.target.closest?.("[data-fleet-jump-tab]");
     if (jumpBtn) {
       activateFleetTab(jumpBtn.closest("[data-fleet-tabs-root]"), jumpBtn.dataset.fleetJumpTab);
       return;
     }
-
-    const rowLink = e.target.closest?.("[data-fleet-row-link]");
-    if (rowLink) {
-      const row = rowLink.closest("tr[data-fleet-host-row]");
-      if (row?.dataset.fleetHostRow) {
-        syncFleetSelectedRow(row.dataset.fleetHostRow);
-      }
-      return;
+    if (e.target.closest?.("[data-fleet-reload-inspector]")) {
+      fleetReloadForced = true;
+      refreshFleetLive();
     }
-
-    const hostRow = e.target.closest?.("tr[data-fleet-host-row]");
-    if (hostRow && !e.target.closest?.("[data-fleet-row-action], input, label, a, button, select, textarea")) {
-      const link = hostRow.querySelector("[data-fleet-row-link]");
-      if (link) {
-        syncFleetSelectedRow(hostRow.dataset.fleetHostRow);
-        link.click();
-      }
-      return;
-    }
-
-    const reloadBtn = e.target.closest?.("[data-fleet-reload-inspector]");
-    if (reloadBtn) {
-      reloadFleetInspectorForce();
-      return;
-    }
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && isFleetUpdateModalOpen()) {
-      closeFleetUpdateModal();
-    }
-  });
-
-  // Never treat expanded <details> (Config drift / Needs rebuild) as active text editing.
-  function isEditingContainer(el) {
-    if (!el) return false;
-    return Boolean(el.contains(document.activeElement) && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName));
-  }
-
-  function currentFleetInspectorState() {
-    const insp = document.getElementById("fleet-host-inspector");
-    const root = insp?.querySelector("[data-fleet-tabs-root]");
-    const page = document.getElementById("fleet-page");
-    return {
-      insp,
-      rootHostId: root?.dataset.fleetInspectorHostId || "",
-      hostId: root?.dataset.fleetInspectorHostId || page?.dataset.selectedHostId || "",
-      tab: root?.dataset.activeTab || "overview",
-    };
-  }
-
-  function reloadFleetInspectorForce() {
-    const { insp, rootHostId, tab } = currentFleetInspectorState();
-    if (!insp || !rootHostId || !window.htmx) return;
-    if (isConfirmModalOpen()) {
-      fleetInspectorForceDeferred = true;
-      return;
-    }
-    const url = `/fleet/hosts/${encodeURIComponent(rootHostId)}/inspector?tab=${encodeURIComponent(tab)}`;
-    // htmx.ajax copies extra options onto the request ctx; the before:swap guard reads it.
-    window.htmx.ajax("GET", url, { target: "#fleet-host-inspector", swap: "innerMorph", bpInspectorFor: `${rootHostId}:${tab}` });
-  }
-
-  // Drop a forced inspector reload if the user selected another host or tab meanwhile.
-  document.addEventListener("htmx:before:swap", (e) => {
-    const want = e.detail?.ctx?.bpInspectorFor;
-    if (!want) return;
-    const { rootHostId, tab } = currentFleetInspectorState();
-    if (want !== `${rootHostId}:${tab}`) e.preventDefault();
   });
 
   function scheduleFleetLiveRefresh() {
-    if (!document.getElementById("fleet-live")) return;
-    if (fleetRefreshDebounce) return;
+    if (fleetRefreshDebounce || !fleetLive()) return;
     fleetRefreshDebounce = setTimeout(() => {
       fleetRefreshDebounce = null;
-      refreshFleetViews();
+      refreshFleetLive();
     }, 150);
   }
 
-  // SSE "fleet" signal -> GET /fleet/live-fragment from #fleet-live -> each region morphs out of band.
-  function refreshFleetViews() {
-    const live = document.getElementById("fleet-live");
+  // A preview being read and settings being edited stay as they are until the user asks.
+  function heldFleetView(live) {
+    return Boolean(live.querySelector("[data-reviewed-preview-id]")) || activeFleetTab() === "settings";
+  }
+
+  function refreshFleetLive() {
+    const live = fleetLive();
     if (!live || !window.htmx) return;
-    if (isConfirmModalOpen() || isFleetUpdateModalOpen()) {
+    if (isConfirmModalOpen()) {
       fleetRefreshDeferred = true;
+      return;
+    }
+    if (!fleetReloadForced && heldFleetView(live)) {
+      const banner = live.querySelector("[data-fleet-stale-banner]");
+      if (banner) banner.hidden = false;
       return;
     }
     window.htmx.trigger(live, "bp:fleet-refresh");
   }
 
-  // Build the live refresh query from the current page filters and inspector state
-  // (a listener rather than eval'd hx-vals, so strict CSP holds).
+  // Ask for the tab that is open (a listener rather than eval'd hx-vals, so strict CSP holds).
   document.addEventListener("htmx:config:request", (e) => {
-    if (e.target?.id !== "fleet-live") return;
-    const ctx = e.detail.ctx;
-    const body = ctx.request.body;
-    const { insp, hostId, tab } = currentFleetInspectorState();
-    new URLSearchParams(window.location.search).forEach((v, k) => body.set(k, v));
-    if (hostId) body.set("host", hostId);
-    body.set("tab", tab);
-    const hasOpenPreview = Boolean(insp?.querySelector("[data-reviewed-preview-id]"));
-    const skip = !insp || !hostId || hasOpenPreview || tab === "settings";
-    if (skip) body.set("skip_inspector", "1");
-    if (hasOpenPreview) {
-      const banner = insp.querySelector("[data-fleet-stale-banner]");
-      if (banner) banner.hidden = false;
-    }
-    ctx.bpFleet = { hostId, tab, skip };
+    if (!e.target?.matches?.("[data-fleet-live]")) return;
+    const tab = activeFleetTab();
+    if (tab) e.detail.ctx.request.body.set("tab", tab);
+    e.detail.ctx.bpFleet = { tab, forced: fleetReloadForced };
+    fleetReloadForced = false;
   });
 
-  // Never morph a live refresh over a modal the user is acting in, or into an inspector
-  // whose host or tab changed while the request was in flight; refresh again instead.
+  // Don't morph under a dialog, or into a tab or preview that was opened in the meantime.
   document.addEventListener("htmx:before:swap", (e) => {
-    const ctx = e.detail?.ctx;
-    if (!ctx?.bpFleet) return;
-    if (isConfirmModalOpen() || isFleetUpdateModalOpen()) {
+    const asked = e.detail?.ctx?.bpFleet;
+    if (!asked) return;
+    if (isConfirmModalOpen()) {
       e.preventDefault();
       fleetRefreshDeferred = true;
       return;
     }
-    if (ctx.bpFleet.skip) return;
-    const { insp, hostId, tab } = currentFleetInspectorState();
-    if (hostId !== ctx.bpFleet.hostId || tab !== ctx.bpFleet.tab || insp?.querySelector("[data-reviewed-preview-id]")) {
+    const live = fleetLive();
+    if (asked.tab !== activeFleetTab() || (!asked.forced && live && heldFleetView(live))) {
       e.preventDefault();
       scheduleFleetLiveRefresh();
     }
@@ -2535,7 +2389,6 @@
     }
     setLockCardError(card, "");
     closeConfirmModal("lock");
-    closeFleetUpdateModal();
     if (fleetRefreshDebounce) {
       clearTimeout(fleetRefreshDebounce);
       fleetRefreshDebounce = null;
@@ -2786,7 +2639,7 @@
 
   function startFallbackPolling() {
     if (fallbackTimer) return;
-    if (document.getElementById("fleet-page")) {
+    if (fleetLive()) {
       fallbackTimer = setInterval(() => {
         scheduleFleetLiveRefresh();
       }, 10000);
@@ -2851,8 +2704,8 @@
         if (label) label.textContent = "Live";
         // Refresh from SQLite only on actual SSE reconnects, never on initial page open.
         if (hasConnectedOnce) {
-          document.body.dispatchEvent(new CustomEvent("backplane:alerts"));
-          if (document.getElementById("fleet-page")) {
+          document.body.dispatchEvent(new CustomEvent("backplane:home"));
+          if (fleetLive()) {
             scheduleFleetLiveRefresh();
           } else if (document.getElementById("rack-studio")) {
             scheduleRackRefresh();
@@ -2865,11 +2718,9 @@
 
       const handleUpdate = (topic) => {
         if (isLockOverlayOpen()) return;
-        if (topic === "alerts") document.body.dispatchEvent(new CustomEvent("backplane:alerts"));
-        if (topic === "fleet") {
-          if (document.getElementById("fleet-page")) {
-            scheduleFleetLiveRefresh();
-          }
+        if (topic === "alerts" || topic === "fleet") document.body.dispatchEvent(new CustomEvent("backplane:home"));
+        if (topic === "fleet" || (topic === "alerts" && document.getElementById("home-live"))) {
+          scheduleFleetLiveRefresh();
           return;
         }
         // In Rack Studio, re-GET the elevation fragment and morph it so zoom/drag/patch/tooltips stay untouched.
@@ -2991,12 +2842,7 @@
     }
   });
 
-  document.addEventListener("bpFleetDirty", () => {
-    if (isFleetUpdateModalOpen()) {
-      closeFleetUpdateModal();
-    }
-    scheduleFleetLiveRefresh();
-  });
+  document.addEventListener("bpFleetDirty", scheduleFleetLiveRefresh);
 
   // Keep every Rack Studio HTMX request aligned with the current active face (single source of truth).
   document.addEventListener("htmx:config:request", (e) => {
@@ -3066,10 +2912,6 @@
 
   document.addEventListener("htmx:after:swap", (e) => {
     const target = e.detail?.ctx?.target;
-    if (target?.id === "fleet-host-inspector") {
-      const newHostId = target.querySelector("[data-fleet-tabs-root]")?.dataset.fleetInspectorHostId;
-      if (newHostId) syncFleetSelectedRow(newHostId);
-    }
     if (target && (target.id === "rack-elevations-live" || target.querySelector?.("[data-rack-canvas]"))) {
       afterElevationSwap();
     }
@@ -3085,7 +2927,7 @@
       return;
     }
     if (headers?.get?.("HX-Redirect")) return;
-    if (e.target?.id === "fleet-live" || e.target?.id === "rack-elevations-live") return;
+    if (e.target?.matches?.("[data-fleet-live], #rack-elevations-live")) return;
     const msg = (ctx?.text || "").trim();
     showToast(msg || "Request failed — please try again", true);
   });

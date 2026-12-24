@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -110,10 +111,12 @@ type HostVerdict struct {
 	TendSchemaVersion     int
 	TendSchemaUnsupported bool
 	TendConfigError       string
+	CheckError            string // tend couldn't look for updates
 	TendProxmox           bool
 	TendSafeArcusCapable  bool
 	Features              TendFeatures
 
+	DotProblem       string // why the dotfiles can't be brought up to date
 	DotDirty         bool
 	DotDirtyFiles    []string
 	DotDiverged      bool
@@ -139,14 +142,17 @@ type HostVerdict struct {
 	PacnewCount           int
 	RebuildCount          int
 
-	CanRunTendFull   bool // preconditions pass for a full tend run (even if currently clean)
-	HasAutomatedWork bool // detected safe automated work ready for Update Fleet
-	UpdateEligible   bool // included in one-button Update Fleet
-	OSOnlyEligible   bool // dirty/diverged host eligible for per-host --only packages,post-checks
-	NeedsHumanAction bool // should appear in Needs you inbox
+	// UpdateMode is the update that can run now, asked for or nightly: "full", "os_only", or ""
+	// when none can. UpdateBlocked says why it isn't a full one.
+	UpdateMode    string
+	UpdateBlocked string
+
+	HasAutomatedWork bool // an update would have something to install
+	UpdateEligible   bool // and can run now
+	NeedsHumanAction bool // needs the user
 	NeedsReason      string
 
-	PlanSummaryText string // concise summary of what Update Fleet will run
+	PlanSummaryText string // concise summary of what an update will run
 	ChangesSummary  string // concise host-row summary of pending changes or state
 	DirtySSHCommand string
 	LiveStage       *LiveStageProgress
@@ -164,11 +170,13 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 	if !h.Enabled {
 		v.State, v.Label, v.Tone = "disabled", "Disabled", "muted"
 		v.ChangesSummary = "Host disabled"
+		v.UpdateBlocked = "it's disabled"
 		return v
 	}
 	if h.RackMode == "blueprint" {
 		v.State, v.Label, v.Tone = "disabled", "Blueprint", "muted"
 		v.ChangesSummary = "Linked to Blueprint rack"
+		v.UpdateBlocked = "it's linked to a Blueprint rack"
 		return v
 	}
 
@@ -193,6 +201,7 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 					v.TendSchemaVersion = chk.SchemaVersion
 					v.TendSchemaUnsupported = chk.SchemaVersion < 2
 					v.TendConfigError = chk.ConfigError
+					v.CheckError = cmp.Or(chk.PackagesError, chk.AURError)
 					v.Features = chk.Features
 					v.ServicesPending = chk.Advisories.ServicesPending
 					v.RebootReason = chk.Advisories.RebootReason
@@ -252,8 +261,9 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 		v.ArcusHasReview = v.ArcusSteps > 0 && (len(v.ArcusReviewReasons) > 0 || snap.RequiresInteractive)
 	}
 
-	// Determine pinned dot commit when clean and dotfiles-enabled.
-	dotBlocked := v.DotDirty || v.DotDiverged || v.DotBlockedReason != ""
+	// A full update would pull, and may push, the dotfiles.
+	v.DotProblem = v.dotProblem(snap)
+	dotBlocked := v.DotProblem != ""
 	if snap != nil && v.HasTend && !v.TendSchemaUnsupported && v.Features.Dotfiles && snap.DotTracked && !dotBlocked {
 		if snap.DotUpstreamCommit != "" && snap.DotFetchedAt != nil {
 			v.PinnedDotRev = snap.DotUpstreamCommit
@@ -262,20 +272,9 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 		}
 	}
 
-	// Evaluate execution eligibility.
-	busy := item.ActiveJob != nil || (snap != nil && (snap.Busy || snap.TendLockHeld))
-	baseMutable := h.AllowRemoteApply && !h.NeedsReconcile && snap != nil && snap.Reachable && !busy
-	if baseMutable && v.HasTend && !v.TendSchemaUnsupported && v.TendConfigError == "" {
-		pkgOK := !v.Features.Packages || (!v.TendProxmox && snap.TendSudoReady)
-		dotOK := !v.Features.Dotfiles || (v.PinnedDotRev != "" && !dotBlocked)
-		if pkgOK && dotOK {
-			v.CanRunTendFull = true
-		} else if dotBlocked && v.Features.Packages && !v.TendProxmox && snap.TendSudoReady && v.PackagesCount > 0 {
-			v.OSOnlyEligible = true
-		}
-	}
+	v.UpdateMode, v.UpdateBlocked = v.updateMode(item)
 
-	// Automated work ready for Update Fleet.
+	// Automated work an update would do.
 	var planParts []string
 	if v.HasTend && !v.TendSchemaUnsupported && v.TendConfigError == "" {
 		if v.Features.Packages && !v.TendProxmox && v.PackagesCount > 0 {
@@ -311,7 +310,7 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 	}
 	v.HasAutomatedWork = len(planParts) > 0
 	v.PlanSummaryText = strings.Join(planParts, " · ")
-	v.UpdateEligible = v.CanRunTendFull && v.HasAutomatedWork
+	v.UpdateEligible = v.UpdateMode != "" && v.HasAutomatedWork
 
 	// Compute primary state & tone (strict 4-color semantics: green, blue, amber, red).
 	switch {
@@ -320,7 +319,7 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 		v.NeedsHumanAction = true
 		v.NeedsReason = "Previous mutation disconnected; refresh to verify outcome"
 		v.ChangesSummary = v.NeedsReason
-	case item.ActiveJob != nil:
+	case item.ActiveJob.Changing():
 		v.State, v.Tone = "updating", "blue"
 		if item.ActiveJob.Status == "queued" {
 			v.Label = "Queued"
@@ -334,16 +333,19 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 		}
 	case snap == nil:
 		v.State, v.Label, v.Tone = "unchecked", "Unchecked", "muted"
-		v.ChangesSummary = "Run Refresh to inspect host"
+		v.ChangesSummary = "Not checked yet"
 	case !snap.Reachable:
 		v.State, v.Label, v.Tone = "offline", "Offline", "red"
 		v.ChangesSummary = capRunes(snap.LastError, 90)
 		if v.ChangesSummary == "" {
 			v.ChangesSummary = "Host unreachable over SSH"
 		}
-	case snap.Busy || snap.TendLockHeld:
+	case snap.Busy || snap.TendLockHeld && !snap.TendUnknown:
 		v.State, v.Label, v.Tone = "updating", "Busy", "blue"
-		v.ChangesSummary = "Host lock held by another run"
+		v.ChangesSummary = "Something else is running on it"
+	case snap.TendUnknown:
+		v.State, v.Label, v.Tone = "error", "Unknown", "red"
+		v.ChangesSummary = "tend didn't answer the last check"
 	case v.TendSchemaUnsupported:
 		v.State, v.Label, v.Tone = "error", "Upgrade tend", "red"
 		v.NeedsHumanAction = true
@@ -354,19 +356,10 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 		v.NeedsHumanAction = true
 		v.NeedsReason = "tend config.toml error: " + v.TendConfigError
 		v.ChangesSummary = v.NeedsReason
-	case dotBlocked && (!v.HasTend || v.Features.Dotfiles):
-		v.State, v.Label, v.Tone = "dirty", "Dirty dot", "amber"
+	case dotBlocked:
+		v.State, v.Label, v.Tone = "dirty", "Dotfiles", "amber"
 		v.NeedsHumanAction = true
-		switch {
-		case v.DotBlockedReason != "":
-			v.NeedsReason = v.DotBlockedReason
-		case v.DotDiverged:
-			v.NeedsReason = fmt.Sprintf("dot diverged (%d ahead, %d behind)", v.DotAhead, v.DotBehind)
-		case len(v.DotDirtyFiles) > 0:
-			v.NeedsReason = fmt.Sprintf("%d dirty file(s) in dot", len(v.DotDirtyFiles))
-		default:
-			v.NeedsReason = "Uncommitted local changes in dot"
-		}
+		v.NeedsReason = v.DotProblem
 		if v.PackagesCount > 0 {
 			v.ChangesSummary = fmt.Sprintf("%s · %d OS pkg(s)", v.NeedsReason, v.PackagesCount)
 		} else {
@@ -413,6 +406,77 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 	}
 
 	return v
+}
+
+// dotProblem says why the dotfiles can't be brought up to date, or returns "".
+func (v HostVerdict) dotProblem(snap *store.ManagedHostSnapshot) string {
+	switch {
+	case snap == nil || v.HasTend && !v.Features.Dotfiles:
+		return ""
+	case v.DotDirty && len(v.DotDirtyFiles) > 0:
+		return fmt.Sprintf("%s in the dotfiles", plural(len(v.DotDirtyFiles), "unsaved change"))
+	case v.DotDirty:
+		return "unsaved changes in the dotfiles"
+	case v.DotDiverged:
+		return fmt.Sprintf("dotfiles have diverged (%d ahead, %d behind)", v.DotAhead, v.DotBehind)
+	case v.DotAhead > 0:
+		return plural(v.DotAhead, "unpushed commit") + " in the dotfiles"
+	case v.DotBlockedReason != "":
+		return v.DotBlockedReason
+	case v.HasTend && snap.DotTracked && snap.DotFetchError != "":
+		// The upstream commit on record may be from before an approval.
+		return "couldn't fetch the dotfiles"
+	}
+	return ""
+}
+
+// updateMode picks the update that can run on a host now, for a click and the nightly run alike.
+func (v HostVerdict) updateMode(item store.ManagedHostWithStatus) (mode, blocked string) {
+	h, snap, dotProblem := item.Host, item.Snapshot, v.DotProblem
+	switch {
+	case !h.AllowRemoteApply:
+		return "", "remote apply is off"
+	case h.NeedsReconcile:
+		return "", "contact was lost during the last change"
+	case snap == nil:
+		return "", "it hasn't been checked yet"
+	case !snap.Reachable && !snap.Answered:
+		return "", "it's off"
+	case !snap.Reachable:
+		return "", "it can't be checked"
+	case item.ActiveJob.Changing() || snap.Busy || snap.TendLockHeld && !snap.TendUnknown:
+		return "", "something else is running on it"
+	case snap.TendUnknown:
+		return "", "tend didn't answer the last check"
+	case !v.HasTend:
+		return "", "tend isn't installed"
+	case v.TendSchemaUnsupported:
+		return "", "tend is too old"
+	case v.TendConfigError != "":
+		return "", "tend's config has an error"
+	case v.Features.Packages && v.TendProxmox:
+		return "", "Proxmox VE is updated by hand"
+	case v.Features.Packages && !snap.TendSudoProbed:
+		return "", "tend's sudo rule hasn't been tested"
+	case v.Features.Packages && !snap.TendSudoReady:
+		return "", "tend's sudo rule is missing"
+	case v.Features.Dotfiles && dotProblem == "" && v.PinnedDotRev == "":
+		dotProblem = "the dotfiles have no known commit"
+	}
+	switch {
+	case !v.Features.Dotfiles || dotProblem == "":
+		return "full", ""
+	case v.Features.Packages:
+		return "os_only", dotProblem
+	}
+	return "", dotProblem
+}
+
+func plural(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return fmt.Sprintf("%d %s", n, noun)
 }
 
 func (v HostVerdict) humanAttentionParts(h store.ManagedHost, snap *store.ManagedHostSnapshot) []string {

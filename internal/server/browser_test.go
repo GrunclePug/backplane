@@ -26,12 +26,14 @@ import (
 	"github.com/chromedp/cdproto/log"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 
 	"github.com/grunclepug/backplane/internal/config"
 	"github.com/grunclepug/backplane/internal/events"
 	"github.com/grunclepug/backplane/internal/fleet"
 	"github.com/grunclepug/backplane/internal/integrations"
 	"github.com/grunclepug/backplane/internal/monitor"
+	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
 )
 
@@ -39,11 +41,102 @@ type browserEnv struct {
 	ts     *httptest.Server
 	st     *store.Store
 	broker *events.Broker
+	dialer *browserDialer
 
 	ctx context.Context
 
 	mu       sync.Mutex
 	problems []string
+}
+
+// browserDialer answers like a machine with nothing left to do. An update stays at its packages
+// until the test lets it finish.
+type browserDialer struct {
+	stubTendDialer
+	finish chan struct{}
+}
+
+func (d *browserDialer) Run(ctx context.Context, target bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
+	if strings.Contains(cmd, " run --non-interactive") {
+		opts.OnStderrLine("==> [dot-pull]")
+		opts.OnStderrLine("==> [packages]")
+		select {
+		case <-d.finish:
+		case <-time.After(30 * time.Second):
+		}
+	}
+	return d.stubTendDialer.Run(ctx, target, cmd, opts)
+}
+
+// addMachine adds a machine that Backplane may update, and records what its last check found.
+// tend holds more fields for the JSON of that check.
+func (e *browserEnv) addMachine(t *testing.T, name string, packages int, tend string) store.ManagedHost {
+	t.Helper()
+	ctx, sha, now := t.Context(), strings.Repeat("1", 40), time.Now().UTC()
+	h, err := e.st.CreateManagedHost(ctx, store.ManagedHost{
+		Name: name, Address: name + ".example.invalid", SSHPort: 22, SSHUser: "ops", Enabled: true, AllowRemoteApply: true,
+	})
+	if err != nil {
+		t.Fatalf("create %s: %v", name, err)
+	}
+	if err := e.st.UpsertManagedHostSnapshot(ctx, store.ManagedHostSnapshot{
+		HostID: h.ID, CheckedAt: now, Reachable: true, Answered: true, ArcusVersion: "0.22.0", OSBackend: "arch",
+		DotTracked: true, DotRepoRoot: "/opt/dot", DotBranch: "master", DotCommit: sha,
+	}, h.ConfigVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpdateManagedHostDotFetch(ctx, h.ID, h.ConfigVersion, "master", sha, "", false, "", 0, 0, "", "", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpdateManagedHostTendSnapshot(ctx, h.ID, h.ConfigVersion, store.TendSnapshotUpdate{
+		Version: "0.3.0", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, PackagesCount: packages,
+		TendJSON: fmt.Sprintf(`{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"packages_count":%d%s}`, packages, tend),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// require2FA turns on 2FA for changes to machines, signs in again and returns the next code to use.
+func (e *browserEnv) require2FA(t *testing.T, password string) string {
+	t.Helper()
+	ctx := t.Context()
+	const userID = 1 // made by the setup page
+	tok, err := e.st.CreateSession(ctx, userID, time.Hour, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := e.st.StartTOTPEnrollment(ctx, userID, password, tok, "127.0.0.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Codes are single use, so each step takes the next one from the accepted window.
+	step := -30 * time.Second
+	next := func() string {
+		c, err := store.TOTPCode(secret, time.Now().UTC().Add(step))
+		if err != nil {
+			t.Fatal(err)
+		}
+		step += 30 * time.Second
+		return c
+	}
+	if _, _, err := e.st.ConfirmTOTPEnrollment(ctx, userID, tok, next(), time.Hour, "test", "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpdateAuthPolicies(ctx, userID, store.AuthPolicyUpdate{TOTPOnFleet: true, IdleLockMinutes: 15}, next()); err != nil {
+		t.Fatal(err)
+	}
+	e.open(t, "/login")
+	if eval[string](t, e, `location.pathname`) == "/login" {
+		e.exec(t, fmt.Sprintf(`(() => {
+			const form = document.querySelector('form[action^="/login"]');
+			form.querySelector('input[name="username"]').value = "browseradmin";
+			form.querySelector('input[name="password"]').value = %q;
+			form.requestSubmit();
+		})()`, password))
+		e.waitJS(t, `location.pathname === "/" && document.readyState === "complete"`, "signed in again")
+	}
+	return next()
 }
 
 // findBrowser returns $CHROME_BIN or the first Chromium-family binary on PATH.
@@ -77,6 +170,8 @@ func newBrowserEnv(t *testing.T) *browserEnv {
 		BackupKeep:           5,
 		HistoryRetention:     24 * time.Hour,
 		FleetReadConcurrency: 2,
+		FleetUpdateAt:        4 * time.Hour,
+		SecureCookies:        true, // machines can only be changed with it, and browsers accept it on 127.0.0.1
 	}
 	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
@@ -102,7 +197,8 @@ func newBrowserEnv(t *testing.T) *browserEnv {
 	}
 	mon := monitor.NewRunner(st, broker, logger, cfg.ProbeInterval, cfg.HistoryRetention)
 	srv := New(cfg, st, intMgr, mon, broker, logger, "0.0.0-browser")
-	coord := fleet.NewCoordinator(cfg, st, nil, broker, logger)
+	dialer := &browserDialer{finish: make(chan struct{})}
+	coord := fleet.NewCoordinator(cfg, st, dialer, broker, logger)
 	t.Cleanup(coord.Shutdown)
 	srv.SetFleet(coord)
 
@@ -139,7 +235,7 @@ func newBrowserEnv(t *testing.T) *browserEnv {
 	bctx, cancelBrowser := chromedp.NewContext(allocCtx)
 	t.Cleanup(cancelBrowser)
 
-	env := &browserEnv{ts: ts, st: st, broker: broker, ctx: bctx}
+	env := &browserEnv{ts: ts, st: st, broker: broker, dialer: dialer, ctx: bctx}
 	err = chromedp.Listen(bctx, func(ev any) {
 		switch ev := ev.(type) {
 		case *runtime.EventExceptionThrown:
@@ -251,7 +347,7 @@ func TestBrowser(t *testing.T) {
 			form.querySelector('input[name="confirm_password"]').value = "browserpass123";
 			form.requestSubmit();
 		})()`)
-		env.waitJS(t, `location.pathname === "/racks" && document.readyState === "complete"`, "redirect to /racks")
+		env.waitJS(t, `location.pathname === "/" && document.readyState === "complete"`, "redirect to the home page")
 	})
 
 	t.Run("live SSE morph keeps zoom, selection, inspector and DOM identity", func(t *testing.T) {
@@ -486,34 +582,112 @@ func TestBrowser(t *testing.T) {
 		}
 	})
 
-	t.Run("fleet SSE refresh morphs regions out of band", func(t *testing.T) {
-		h, err := env.st.CreateManagedHost(ctx, store.ManagedHost{Name: "browser-host", Address: "192.0.2.10", SSHPort: 22, SSHUser: "tester", Enabled: true})
-		if err != nil {
-			t.Fatalf("create host: %v", err)
-		}
-		env.open(t, fmt.Sprintf("/fleet?host=%d&no_auto_refresh=1", h.ID))
+	commit := strings.Repeat("2", 40) // the one the dialer's diff is about
+	studio := env.addMachine(t, "studio", 3, `,"aur_outdated":[{"pkgbase":"demo-aur","names":["demo-aur"],"installed_version":"1.0-1","aur_version":"1.1-1","aur_commit":"`+commit+`","approved":false,"clean_bump":false,"clean_bump_reason":"adds a dependency"}]`)
+	attic := env.addMachine(t, "attic", 0, "")
+	const status = `document.querySelector('[data-machine="%s"] [data-machine-status]').textContent`
+	const focusOn = `(() => { const el = document.querySelector(%q); el.focus(); return el === document.activeElement; })()`
+
+	t.Run("a refresh leaves what is open on the home page alone", func(t *testing.T) {
+		env.open(t, "/")
 		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
-		env.exec(t, fmt.Sprintf(`(() => {
-			window.__bp = { swaps: 0 };
-			document.addEventListener("htmx:after:swap", (e) => { if (e.target?.id === "fleet-live") window.__bp.swaps++; });
-			window.__bp.row = document.getElementById("fleet-host-row-%d");
-			window.__bp.row.setAttribute("data-stale-marker", "dropped");
-			window.__bp.inspRoot = document.querySelector("#fleet-host-inspector [data-fleet-tabs-root]");
-		})()`, h.ID))
+		if got := eval[string](t, env, `getComputedStyle(document.querySelector('[data-ask="aur"] summary .not-group-open\\:hidden')).display`); got != "none" {
+			t.Errorf("a closed decision shows its Close button (display %s)", got)
+		}
+		env.exec(t, `document.querySelector('[data-ask="aur"] summary').click()`)
+		env.waitJS(t, `document.querySelector('[data-ask="aur"]').textContent.includes("+pkgver=1.1")`, "diff in the decision")
+		if !eval[bool](t, env, fmt.Sprintf(focusOn, `[data-machine="attic"] summary`)) {
+			t.Fatal("a machine's line can't be focused")
+		}
+		env.run(t, chromedp.KeyEvent(kb.Enter))
+		env.waitJS(t, `document.querySelector('[data-machine="attic"]').open`, "machine opened with the keyboard")
+		env.exec(t, `(() => {
+			window.__bp = { swaps: 0, aur: document.querySelector('[data-ask="aur"] details'), line: document.querySelector('[data-machine="attic"]') };
+			window.__bp.line.setAttribute("data-stale-marker", "dropped");
+			document.addEventListener("htmx:after:swap", (e) => { if (e.target?.id === "home-live") window.__bp.swaps++; });
+		})()`)
 		env.broker.Publish("fleet", "")
-		env.waitJS(t, `window.__bp.swaps >= 1`, "fleet live refresh")
-		got := eval[struct{ SameRow, StaleDropped, SameInspector bool }](t, env, fmt.Sprintf(`({
-			SameRow: document.getElementById("fleet-host-row-%d") === window.__bp.row,
-			StaleDropped: !window.__bp.row.hasAttribute("data-stale-marker"),
-			SameInspector: document.contains(window.__bp.inspRoot),
-		})`, h.ID))
-		if !got.SameRow || !got.StaleDropped || !got.SameInspector {
-			t.Errorf("fleet live refresh did not morph in place: %+v", got)
+		env.waitJS(t, `window.__bp.swaps >= 1`, "home page refresh")
+		got := eval[struct{ Same, Fresh, Open, Diff, Focus bool }](t, env, `({
+			Same: document.querySelector('[data-machine="attic"]') === window.__bp.line && document.querySelector('[data-ask="aur"] details') === window.__bp.aur,
+			Fresh: !window.__bp.line.hasAttribute("data-stale-marker"),
+			Open: window.__bp.line.open && window.__bp.aur.open,
+			Diff: window.__bp.aur.textContent.includes("+pkgver=1.1"),
+			Focus: document.activeElement === window.__bp.line.querySelector("summary"),
+		})`)
+		if !got.Same || !got.Fresh || !got.Open || !got.Diff || !got.Focus {
+			t.Errorf("home page refresh did not morph in place: %+v", got)
+		}
+	})
+
+	t.Run("a change can be approved after reading it", func(t *testing.T) {
+		env.exec(t, `[...document.querySelectorAll('[data-ask="aur"] form button')].find((b) => b.textContent.trim() === "Approve").click()`)
+		env.waitJS(t, `!document.querySelector('[data-ask="aur"]')`, "decision gone")
+		if eval[bool](t, env, `!document.getElementById("bp-confirm-modal").hidden`) {
+			t.Error("approving asked for a confirmation")
+		}
+		env.dialer.mu.Lock()
+		defer env.dialer.mu.Unlock()
+		if cmd := env.dialer.lastApproveCmd; !strings.Contains(cmd, "demo-aur") || !strings.Contains(cmd, commit) {
+			t.Errorf("approved with %q, want the package and commit of the diff", cmd)
+		}
+	})
+
+	t.Run("one click updates a machine", func(t *testing.T) {
+		env.waitJS(t, `!document.querySelector('[data-state="busy"]')`, "approval finished")
+		env.exec(t, `document.querySelector('[data-machine="studio"]').open = true`)
+		env.exec(t, `[...document.querySelectorAll('[data-machine="studio"] form button')].find((b) => b.textContent.trim() === "Update now").click()`)
+		env.waitJS(t, fmt.Sprintf(status, "studio")+` === "Updating: packages"`, "machine updating")
+		if eval[bool](t, env, `!document.getElementById("bp-confirm-modal").hidden`) {
+			t.Error("updating asked for a confirmation")
+		}
+		if got := eval[string](t, env, `document.getElementById("home-headline").textContent`); got != "Updating studio." {
+			t.Errorf("headline during the update = %q", got)
+		}
+		env.dialer.finish <- struct{}{}
+		env.waitJS(t, fmt.Sprintf(status, "studio")+`.startsWith("Updated today")`, "machine updated")
+	})
+
+	t.Run("the nightly switch works with the keyboard", func(t *testing.T) {
+		for _, on := range []bool{true, false} {
+			if !eval[bool](t, env, fmt.Sprintf(focusOn, `[data-machine="attic"] [role="switch"]`)) {
+				t.Fatal("the switch can't be focused")
+			}
+			env.run(t, chromedp.KeyEvent(" "))
+			env.waitJS(t, fmt.Sprintf(`document.querySelector('[data-machine="attic"] [role="switch"]').getAttribute("aria-checked") === "%t"`, on), fmt.Sprintf("switch shows %t", on))
+			h, err := env.st.GetManagedHost(ctx, attic.ID)
+			if err != nil || (h.AutoUpdateSince != nil) != on {
+				t.Fatalf("saved %v (err %v), want nightly updates %t", h.AutoUpdateSince, err, on)
+			}
+			if !eval[bool](t, env, `document.activeElement?.getAttribute("role") === "switch"`) {
+				t.Error("the switch lost the focus")
+			}
+		}
+	})
+
+	t.Run("a refresh leaves the open tab of a machine alone", func(t *testing.T) {
+		env.open(t, fmt.Sprintf("/machines/%d", studio.ID))
+		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
+		env.exec(t, `(() => {
+			document.querySelector('[data-fleet-tab="jobs"]').click();
+			window.__bp = { swaps: 0, root: document.querySelector("[data-fleet-tabs-root]") };
+			window.__bp.root.setAttribute("data-stale-marker", "dropped");
+			document.addEventListener("htmx:after:swap", (e) => { if (e.target?.id === "fleet-host-inspector") window.__bp.swaps++; });
+		})()`)
+		env.broker.Publish("fleet", "")
+		env.waitJS(t, `window.__bp.swaps >= 1`, "machine page refresh")
+		got := eval[struct{ Same, Fresh, Tab bool }](t, env, `({
+			Same: document.querySelector("[data-fleet-tabs-root]") === window.__bp.root,
+			Fresh: !window.__bp.root.hasAttribute("data-stale-marker"),
+			Tab: !document.querySelector('[data-fleet-panel="jobs"]').hidden && document.querySelector('[data-fleet-panel="overview"]').hidden,
+		})`)
+		if !got.Same || !got.Fresh || !got.Tab {
+			t.Errorf("machine page refresh did not morph in place: %+v", got)
 		}
 	})
 
 	t.Run("pages load without console or CSP errors", func(t *testing.T) {
-		for _, p := range []string{"/racks", "/racks/1?face=rear", "/racks/1?face=split", "/dashboards", "/dashboards/1", "/probes", "/ipam", "/clients", "/integrations", "/templates", "/backups", "/audit", "/account", "/fleet"} {
+		for _, p := range []string{"/racks", "/racks/1?face=rear", "/racks/1?face=split", "/dashboards", "/dashboards/1", "/probes", "/ipam", "/clients", "/integrations", "/templates", "/backups", "/audit", "/account", "/settings", fmt.Sprintf("/machines/%d", studio.ID), "/"} {
 			env.open(t, p)
 			want, _, _ := strings.Cut(p, "?")
 			if got := eval[string](t, env, `location.pathname`); got != want {
@@ -528,18 +702,48 @@ func TestBrowser(t *testing.T) {
 	t.Run("a new incident shows up in the navigation without a reload", func(t *testing.T) {
 		env.open(t, "/racks/1")
 		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
-		before := eval[string](t, env, `document.getElementById("bp-alert-badge").textContent.trim()`)
+		before := eval[string](t, env, `document.getElementById("bp-home-badge").textContent.trim()`)
 		inc := store.Incident{Key: "test:badge", Severity: "critical", Source: "test", Title: "Broken"}
 		if _, err := env.st.OpenIncident(ctx, inc); err != nil {
 			t.Fatal(err)
 		}
 		env.broker.Publish("alerts", inc.Key)
-		env.waitJS(t, `document.querySelector("#bp-alert-badge.bp-rail-badge")?.textContent.includes("open alerts") && document.getElementById("bp-alert-badge").textContent.trim() !== "`+before+`"`, "badge counts the incident")
+		env.waitJS(t, `document.getElementById("bp-home-badge").checkVisibility() && document.getElementById("bp-home-badge").textContent.includes("need you") && document.getElementById("bp-home-badge").textContent.trim() !== "`+before+`"`, "badge counts the incident")
 		if _, err := env.st.ResolveIncident(ctx, inc.Key, "Fixed", ""); err != nil {
 			t.Fatal(err)
 		}
 		env.broker.Publish("alerts", inc.Key)
-		env.waitJS(t, `document.getElementById("bp-alert-badge").textContent.trim() === "`+before+`"`, "badge drops the resolved incident")
+		env.waitJS(t, `document.getElementById("bp-home-badge").textContent.trim() === "`+before+`"`, "badge drops the resolved incident")
+	})
+
+	t.Run("2FA for machines asks for a code first", func(t *testing.T) {
+		code := env.require2FA(t, "browserpass123")
+		env.open(t, "/")
+		click := `document.querySelector('[data-machine="attic"] [role="switch"]').click()`
+		saved := func() bool {
+			h, err := env.st.GetManagedHost(ctx, attic.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return h.AutoUpdateSince != nil
+		}
+		env.exec(t, click)
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden && document.activeElement?.id === "bp-confirm-totp-input"`, "dialog asking for a code")
+		env.exec(t, `document.getElementById("bp-confirm-cancel-btn").click()`)
+		env.waitJS(t, `document.getElementById("bp-confirm-modal").hidden`, "dialog closed")
+		if saved() {
+			t.Fatal("a cancelled dialog still turned nightly updates on")
+		}
+		env.exec(t, click)
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden`, "dialog again")
+		env.run(t, chromedp.KeyEvent(code+kb.Enter))
+		env.waitJS(t, `document.querySelector('[data-machine="attic"] [role="switch"]').getAttribute("aria-checked") === "true"`, "switch on after the code")
+		// Turning it off takes away access, so it needs no code.
+		env.exec(t, click)
+		env.waitJS(t, `document.querySelector('[data-machine="attic"] [role="switch"]').getAttribute("aria-checked") === "false"`, "switch off without a code")
+		if saved() {
+			t.Error("nightly updates are still on")
+		}
 	})
 
 	t.Run("graceful shutdown with an open SSE stream", func(t *testing.T) {

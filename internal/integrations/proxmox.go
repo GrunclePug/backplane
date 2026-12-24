@@ -665,12 +665,13 @@ func (p *ProxmoxProvider) waitForUPID(ctx context.Context, client *http.Client, 
 		}
 		readErr = nil
 		if strings.EqualFold(st.Data.Status, "stopped") {
-			if strings.EqualFold(st.Data.ExitStatus, "OK") {
-				return ActionResult{
-					Status:  "ok",
-					TaskID:  upid,
-					Message: fmt.Sprintf("Proxmox %s %d (%s): %s completed", gtype, vmid, node, op),
-				}, true, nil
+			// "WARNINGS: 2" is a success too.
+			if exit := st.Data.ExitStatus; strings.EqualFold(exit, "OK") || strings.HasPrefix(exit, "WARNINGS:") {
+				msg := fmt.Sprintf("Proxmox %s %d (%s): %s completed", gtype, vmid, node, op)
+				if _, n, ok := strings.Cut(exit, ": "); ok {
+					msg += " with warnings (" + n + ")"
+				}
+				return ActionResult{Status: "ok", TaskID: upid, Message: msg}, true, nil
 			}
 			errMsg := st.Data.ExitStatus
 			if errMsg == "" {

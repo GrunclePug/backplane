@@ -3,6 +3,7 @@ package config
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLoadDefaultsAndStrictBool(t *testing.T) {
@@ -89,6 +90,7 @@ func TestFleetSSHConfigValidation(t *testing.T) {
 	t.Setenv("BACKPLANE_SSH_DIAL_TIMEOUT", "")
 	t.Setenv("BACKPLANE_FLEET_POLL_INTERVAL", "")
 	t.Setenv("BACKPLANE_FLEET_READ_CONCURRENCY", "")
+	t.Setenv("BACKPLANE_FLEET_UPDATE_AT", "")
 	t.Setenv("BACKPLANE_INSECURE_LOCAL_FLEET", "")
 
 	cfg, err := Load(filepath.Join(t.TempDir(), "nonexistent.env"))
@@ -101,8 +103,8 @@ func TestFleetSSHConfigValidation(t *testing.T) {
 	if cfg.FleetMutationTransportAllowed() {
 		t.Fatal("expected FleetMutationTransportAllowed=false by default")
 	}
-	if cfg.FleetReadConcurrency != 4 || cfg.FleetPollInterval != 0 {
-		t.Fatalf("unexpected defaults: concurrency=%d poll=%v", cfg.FleetReadConcurrency, cfg.FleetPollInterval)
+	if cfg.FleetReadConcurrency != 4 || cfg.FleetPollInterval != time.Hour || cfg.FleetUpdateAt != 4*time.Hour {
+		t.Fatalf("unexpected defaults: concurrency=%d poll=%v update at=%v", cfg.FleetReadConcurrency, cfg.FleetPollInterval, cfg.FleetUpdateAt)
 	}
 
 	// Setting key path without known_hosts must fail closed.
@@ -132,5 +134,25 @@ func TestFleetSSHConfigValidation(t *testing.T) {
 	}
 	if !cfg.FleetMutationTransportAllowed() {
 		t.Fatal("expected FleetMutationTransportAllowed=true with BACKPLANE_INSECURE_LOCAL_FLEET=true")
+	}
+}
+
+func TestFleetUpdateAt(t *testing.T) {
+	for in, want := range map[string]time.Duration{
+		"00:00": 0,
+		"02:30": 2*time.Hour + 30*time.Minute,
+		"23:59": 23*time.Hour + 59*time.Minute,
+	} {
+		t.Setenv("BACKPLANE_FLEET_UPDATE_AT", in)
+		cfg, err := Load(filepath.Join(t.TempDir(), "nonexistent.env"))
+		if err != nil || cfg.FleetUpdateAt != want {
+			t.Errorf("%q: got %v, %v, want %v", in, cfg.FleetUpdateAt, err, want)
+		}
+	}
+	for _, in := range []string{"4", "24:00", "04:60", "4am"} {
+		t.Setenv("BACKPLANE_FLEET_UPDATE_AT", in)
+		if _, err := Load(filepath.Join(t.TempDir(), "nonexistent.env")); err == nil {
+			t.Errorf("%q: expected an error", in)
+		}
 	}
 }

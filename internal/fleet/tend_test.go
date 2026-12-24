@@ -15,7 +15,6 @@ import (
 
 func TestTendCommandBuildersAndSanitization(t *testing.T) {
 	commit := "2222222222222222222222222222222222222222"
-	planHash := strings.Repeat("a", 64)
 
 	// Schema v1 must be refused by BuildTendRunCmd and BuildTendRestartServiceCmd (K3).
 	if _, err := BuildTendRunCmd(TendBinaryLocal, TendRunOptions{
@@ -67,14 +66,13 @@ func TestTendCommandBuildersAndSanitization(t *testing.T) {
 		t.Fatalf("v0.2.2 must not receive --apply-safe-arcus: %q", v2OldCmd)
 	}
 
-	// os_only mode emits --only packages,post-checks and omits dot-rev/plan-hash/approve-clean.
+	// os_only mode emits --only packages,post-checks and omits dot-rev/approve-clean.
 	osOnlyCmd, err := BuildTendRunCmd(TendBinaryPackage, TendRunOptions{
 		SchemaVersion: 2,
 		TendVersion:   "0.3.0",
 		RunID:         "bp-456",
 		Mode:          "os_only",
 		DotRev:        commit,
-		PlanHash:      planHash,
 		ApproveClean:  true,
 		Features:      TendFeatures{Packages: true, Dotfiles: true, Arcus: true, AUR: "aurlock"},
 	})
@@ -82,16 +80,15 @@ func TestTendCommandBuildersAndSanitization(t *testing.T) {
 		t.Fatalf("BuildTendRunCmd os_only: %v", err)
 	}
 	if !strings.Contains(osOnlyCmd, "--only packages,post-checks") ||
-		strings.Contains(osOnlyCmd, "--dot-rev") || strings.Contains(osOnlyCmd, "--plan-hash") || strings.Contains(osOnlyCmd, "--approve-clean") {
+		strings.Contains(osOnlyCmd, "--dot-rev") || strings.Contains(osOnlyCmd, "--approve-clean") {
 		t.Fatalf("unexpected os_only cmd: %q", osOnlyCmd)
 	}
 
-	// Schema v2 respects features (no dotfiles/arcus/aurlock => omits --dot-rev/--plan-hash/--approve-clean).
+	// Schema v2 respects features (no dotfiles/arcus/aurlock => omits --dot-rev/--approve-clean).
 	v2MinCmd, err := BuildTendRunCmd(TendBinaryPackage, TendRunOptions{
 		SchemaVersion: 2,
 		TendVersion:   "0.3.0",
 		RunID:         "bp-456",
-		PlanHash:      planHash,
 		ApproveClean:  true,
 		Features:      TendFeatures{Packages: true},
 	})
@@ -99,7 +96,7 @@ func TestTendCommandBuildersAndSanitization(t *testing.T) {
 		t.Fatalf("BuildTendRunCmd v2 minimal: %v", err)
 	}
 	if !strings.HasPrefix(v2MinCmd, "/usr/bin/tend run --non-interactive --json") ||
-		strings.Contains(v2MinCmd, "--dot-rev") || strings.Contains(v2MinCmd, "--plan-hash") || strings.Contains(v2MinCmd, "--approve-clean") {
+		strings.Contains(v2MinCmd, "--dot-rev") || strings.Contains(v2MinCmd, "--approve-clean") {
 		t.Fatalf("unexpected v2 minimal cmd: %q", v2MinCmd)
 	}
 
@@ -121,7 +118,7 @@ func TestTendCommandBuildersAndSanitization(t *testing.T) {
 	if _, err := BuildTendDiffAURCmd(TendBinaryPackage, "-evil", commit); err == nil {
 		t.Fatal("expected rejection for leading-dash pkgbase")
 	}
-	if _, err := BuildTendApproveAURCmd(TendBinaryPackage, "foo", "short", false, true); err == nil {
+	if _, err := BuildTendApproveAURCmd(TendBinaryPackage, "foo", "short", false); err == nil {
 		t.Fatal("expected rejection for short commit")
 	}
 	if _, err := BuildTendCheckCmd(TendBinaryPackage, true, "../escape"); err == nil {
@@ -269,7 +266,7 @@ func TestTendRefreshReconcileAndAURCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending := DeduplicatePendingAUR(allHosts)
+	pending := DeduplicatePendingAUR(allHosts, nil)
 	if len(pending) != 1 || pending[0].PkgBase != "foo-bin" || len(pending[0].Flags) != 1 {
 		t.Fatalf("unexpected DeduplicatePendingAUR: %+v", pending)
 	}
@@ -292,10 +289,11 @@ func TestTendRefreshReconcileAndAURCache(t *testing.T) {
 	mu.Lock()
 	failTendRunUncertain = true
 	mu.Unlock()
-	tJob, err := coord.EnqueueTendRun(ctx, host.ID, "admin", sess.TokenHash, "", dotSHA, "full", 0)
-	if err != nil {
-		t.Fatalf("EnqueueTendRun: %v", err)
+	_, jobs, skipped, err := coord.EnqueueFleetUpdate(ctx, []FleetUpdateTarget{{HostID: host.ID, Mode: "full", DotRev: dotSHA}}, "admin", sess.TokenHash)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("EnqueueFleetUpdate: jobs=%v skipped=%v err=%v", jobs, skipped, err)
 	}
+	tJob := jobs[0]
 	waitJobTerminal(t, st, tJob.ID)
 
 	gotTJob, _ := st.GetFleetJob(ctx, tJob.ID)
@@ -374,7 +372,7 @@ func TestFailedTendCheckMarksLockHeldAndApproveErrorSurfacesPushFailure(t *testi
 			case strings.HasPrefix(command, TendBinaryLocal+" approve-aur"):
 				return bpssh.ExecResult{
 					ExitCode: 1,
-					Stdout:   `{"schema_version":2,"pkgbase":"foo","commit":"` + aurSHA + `","status":"failed","approved":true,"install_state":"failed","install_error":"makepkg failed","approvals":{"status":"push_failed","message":"remote rejected"}}`,
+					Stdout:   `{"schema_version":2,"pkgbase":"foo","commit":"` + aurSHA + `","status":"failed","approved":true,"approvals":{"status":"push_failed","message":"remote rejected"}}`,
 				}, errors.New("exit status 1")
 			default:
 				return bpssh.ExecResult{ExitCode: 127}, errors.New("unexpected: " + command)
@@ -413,22 +411,22 @@ func TestFailedTendCheckMarksLockHeldAndApproveErrorSurfacesPushFailure(t *testi
 	}
 	waitJobTerminal(t, st, r2.ID)
 	snap, err := st.GetManagedHostSnapshot(ctx, host.ID)
-	if err != nil || !snap.TendLockHeld {
+	if err != nil || !snap.TendLockHeld || !snap.TendUnknown {
 		t.Fatalf("expected TendLockHeld=true after failed tend check, got snap=%+v err=%v", snap, err)
 	}
 
-	// 3. Failed approve-aur job still surfaces both install_error AND dot-push push_failed!
+	// 3. A failed approve-aur job says that the approval wasn't pushed.
 	mu.Lock()
 	tendCheckBadJSON = false
 	mu.Unlock()
-	aJob, err := coord.EnqueueAURApprove(ctx, host.ID, "admin", sess.TokenHash, "foo", aurSHA, false, true)
+	aJob, err := coord.EnqueueAURApprove(ctx, host.ID, "admin", sess.TokenHash, "foo", aurSHA, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitJobTerminal(t, st, aJob.ID)
 	gotA, _ := st.GetFleetJob(ctx, aJob.ID)
-	if gotA.Status != "failed" || !strings.Contains(gotA.ErrorText, "makepkg failed") || !strings.Contains(gotA.ErrorText, "push_failed") {
-		t.Fatalf("expected failed approve job with both install_error and push_failed, got status=%s err=%q", gotA.Status, gotA.ErrorText)
+	if gotA.Status != "failed" || !strings.Contains(gotA.ErrorText, "push_failed") {
+		t.Fatalf("expected failed approve job with push_failed, got status=%s err=%q", gotA.Status, gotA.ErrorText)
 	}
 
 	// 4. Advancing Arcus checked_at on a tend host via UpsertManagedHostSnapshot
@@ -648,7 +646,7 @@ func TestDeduplicatePendingAURApprovedInDotAndWillAutoApprove(t *testing.T) {
 		},
 	}
 
-	got := DeduplicatePendingAURWithApprovals(hosts, map[string]bool{"done-pkg@" + cApproved: true})
+	got := DeduplicatePendingAUR(hosts, map[string]bool{"done-pkg@" + cApproved: true})
 	if len(got) != 4 {
 		t.Fatalf("got %d items, want 4: %+v", len(got), got)
 	}
@@ -724,7 +722,7 @@ func TestCleanBumpReasonSanitizedAndMergedAcrossHosts(t *testing.T) {
 			},
 		},
 	}
-	got := DeduplicatePendingAURWithApprovals(hosts, nil)
+	got := DeduplicatePendingAUR(hosts, nil)
 	if len(got) != 1 || got[0].CleanBump {
 		t.Fatalf("expected merged item to be non-clean, got %+v", got)
 	}
@@ -767,7 +765,7 @@ func TestCleanBumpReasonSanitizedAndMergedAcrossHosts(t *testing.T) {
 			},
 		},
 	}
-	unioned := DeduplicatePendingAURWithApprovals(unionHosts, nil)
+	unioned := DeduplicatePendingAUR(unionHosts, nil)
 	if len(unioned) != 1 || len(unioned[0].Flags) != 2 || unioned[0].Flags[1].Text != "history rewritten" {
 		t.Fatalf("expected union of 2 sanitized flags across hosts, got %+v", unioned)
 	}

@@ -109,15 +109,6 @@ func (s *Store) ResolveOrphanIncidents(ctx context.Context) error {
 	return nil
 }
 
-// CountOpenIncidents returns how many ongoing problems nobody has acknowledged.
-func (s *Store) CountOpenIncidents(ctx context.Context) (int, error) {
-	var n int
-	err := s.read.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM alert_events WHERE source_key != '' AND resolved_at IS NULL AND acknowledged = 0`,
-	).Scan(&n)
-	return n, err
-}
-
 // PruneAlerts deletes incidents that were resolved before cutoff.
 func (s *Store) PruneAlerts(ctx context.Context, cutoff time.Time) error {
 	_, err := s.write.ExecContext(ctx, `DELETE FROM alert_events WHERE resolved_at < ?`, cutoff.UTC())

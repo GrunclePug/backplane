@@ -781,7 +781,7 @@ type RackLiveState struct {
 	ProbesByDev map[int64][]Probe
 }
 
-// ManagedHost represents an arcus-managed machine tracked on /fleet and optionally linked to a rack Device.
+// ManagedHost represents an arcus-managed machine that can be linked to a rack Device.
 type ManagedHost struct {
 	ID                       int64
 	Name                     string
@@ -791,6 +791,7 @@ type ManagedHost struct {
 	Enabled                  bool
 	AllowRemoteApply         bool
 	AllowAutoApproveCleanAUR bool
+	AutoUpdateSince          *time.Time // when the nightly update was turned on; nil when it's off
 	Tags                     string
 	Notes                    string
 	DeviceID                 *int64
@@ -862,8 +863,13 @@ type ManagedHostSnapshot struct {
 	TendAURFlagged      int
 	TendRebootRequired  bool
 	TendServicesPending int
-	TendLockHeld        bool
+	TendLockHeld        bool // also true when unknown
+	TendUnknown         bool // the last check couldn't ask tend
 	TendJSON            string
+	CompleteAt          *time.Time // last check that got everything it asked for
+	UnreachableSince    *time.Time // first failed check in a row; nil after a good one
+	TendSilentSince     *time.Time // first check in a row that tend didn't answer; nil once it has
+	Answered            bool       // false when nothing accepted the connection: the host is off
 }
 
 // FleetJob records a status, fetch, merge_plan, preview, apply, on, off, rollback, or tend job.
@@ -898,13 +904,13 @@ type FleetJob struct {
 	FinishedAt        *time.Time
 }
 
-// FleetBatch stores a durable one-button batch authorization for Update Fleet.
+// FleetBatch stores the authorization for one update of one or more hosts.
 type FleetBatch struct {
 	ID           string
 	Actor        string
 	AuthorizedAt time.Time
 	ExpiresAt    time.Time
-	Status       string // running | completed | partial | failed | cancelled
+	Scheduled    bool // started by the nightly update instead of a session
 }
 
 // AURAICacheEntry stores a cached on-demand AI second opinion for an AUR (pkgbase, commit).
@@ -931,6 +937,11 @@ func (j FleetJob) IsActiveStatus() bool {
 	return j.Status == "queued" || j.Status == "running"
 }
 
+// Changing reports whether the job is there and may still change its host.
+func (j *FleetJob) Changing() bool {
+	return j != nil && j.IsActiveStatus() && IsMutationKind(j.Kind)
+}
+
 // ManagedHostWithStatus combines host config with its latest snapshot and key jobs for UI views.
 type ManagedHostWithStatus struct {
 	Host          ManagedHost
@@ -938,4 +949,13 @@ type ManagedHostWithStatus struct {
 	ActiveJob     *FleetJob
 	LatestPreview *FleetJob
 	LatestUnknown *FleetJob
+}
+
+// SetActiveJob records what is running on the host. A running check forgets whether tend is busy
+// until it has asked, and that doesn't make the host busy.
+func (h *ManagedHostWithStatus) SetActiveJob(j FleetJob) {
+	h.ActiveJob = &j
+	if j.Kind == "status" && j.Status == "running" && h.Snapshot != nil {
+		h.Snapshot.TendLockHeld, h.Snapshot.TendUnknown = false, false
+	}
 }

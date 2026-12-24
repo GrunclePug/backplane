@@ -1,0 +1,385 @@
+package views
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/grunclepug/backplane/internal/fleet"
+	"github.com/grunclepug/backplane/internal/store"
+)
+
+// HomeData is everything on the home page.
+type HomeData struct {
+	Headline        string
+	Notes           []string // sentences below the headline
+	Asks            []HomeAsk
+	Machines        []HomeMachine
+	Nightly         string // when machines update themselves, if any does
+	Setup           string // what keeps Backplane from checking or changing machines at all
+	CanChange       bool
+	NeedCode        bool // changes need a 2FA code
+	LinkableDevices []store.LinkableDevice
+}
+
+// HomeAsk is one thing that needs a decision, with what can be done about it.
+type HomeAsk struct {
+	ID         string
+	Kind       string // incident | lost | blocked | dotfiles | arcus | aur | restart | update
+	Title      string
+	Detail     string
+	Failed     string // why the last try didn't work
+	Link       string
+	HostID     int64
+	HostIDs    []int64 // machines to update
+	AlertID    int64
+	Service    string
+	Settle     bool // a check couldn't settle it, so the operator has to
+	CheckAgain bool
+	Files      []string
+	Command    string
+	AUR        fleet.PendingAURItem
+}
+
+// HomeMachine is one line of the machine list and what it opens to.
+type HomeMachine struct {
+	ID          int64
+	Name        string
+	Icon        string // ok | wait | bad | busy | off
+	Status      string
+	Pending     bool // checked, and something is left to do
+	Step, Steps int  // progress of a running update
+	Managed     bool
+	RemoteApply bool
+	Nightly     bool
+	ByHand      bool // never updated by Backplane
+	CanUpdate   bool
+	Log         []HomeLogLine
+}
+
+// HomeLogLine is something that happened on a machine.
+type HomeLogLine struct{ At, Text string }
+
+templ HomePage(meta PageMeta, data HomeData) {
+	@AppShell(meta) {
+		<div class="mx-auto w-full max-w-[720px] text-sm pb-10">
+			if data.Setup != "" {
+				<div class="mb-6 rounded-md border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-amber-100">{ data.Setup }</div>
+			}
+			// Signals from the server make this fetch itself again and morph in place.
+			<div id="home-live" data-fleet-live hx-get="/home/fragment" hx-trigger="bp:fleet-refresh" hx-swap="innerMorph" hx-sync="this:replace">
+				@HomeLive(data)
+			</div>
+			@addMachine(data)
+		</div>
+	}
+}
+
+templ HomeLive(data HomeData) {
+	<h1 id="home-headline" class="mt-3 mb-1.5 text-[28px] leading-tight font-semibold tracking-tight text-ink text-balance" aria-live="polite">{ data.Headline }</h1>
+	<p id="home-notes" class="mb-6 text-mute">
+		for _, n := range data.Notes {
+			<span class="mr-1">{ n }</span>
+		}
+	</p>
+	<ul id="home-asks">
+		for _, a := range data.Asks {
+			<li id={ "ask-" + a.ID } data-ask={ a.Kind } class="border-t border-line">
+				@homeAsk(a, data)
+			</li>
+		}
+	</ul>
+	if len(data.Machines) > 0 {
+		<h2 class="mt-9 mb-1 font-semibold text-ink">Your machines</h2>
+		<ul id="home-machines">
+			for _, m := range data.Machines {
+				<li class="border-t border-line">
+					@homeMachine(m, data)
+				</li>
+			}
+		</ul>
+		if data.Nightly != "" {
+			<p class="border-t border-line pt-3 text-xs text-mute">{ data.Nightly }</p>
+		}
+	}
+}
+
+templ homeAsk(a HomeAsk, data HomeData) {
+	switch a.Kind {
+		case "aur":
+			// The id has the commit in it, so an open review stays open and a new commit starts a new one.
+			<details id={ a.ID + "-item" } class="group">
+				<summary
+					class="list-none cursor-pointer"
+					hx-get={ aurDiffURL(a.HostID, a.AUR.PkgBase, a.AUR.Commit) }
+					hx-target={ "#" + a.ID }
+					hx-swap="innerHTML"
+					hx-trigger="click once"
+				>
+					@askRow(a) {
+						@askToggle("See the change")
+					}
+				</summary>
+				<div id={ a.ID } class="pb-4" hx-morph-skip-children>
+					<p class="text-mute">Getting the change from { a.AUR.PrimaryHost }…</p>
+				</div>
+			</details>
+		case "dotfiles":
+			if a.CheckAgain || len(a.Files) == 0 && a.Command == "" {
+				@askRow(a) {
+					@checkAgain(a.HostID)
+				}
+			} else {
+				<details id={ a.ID + "-item" } class="group">
+					<summary class="list-none cursor-pointer">
+						@askRow(a) {
+							@askToggle("What to do")
+						}
+					</summary>
+					<div class="pb-4 space-y-2">
+						if len(a.Files) > 0 {
+							<ul class="max-h-48 overflow-auto rounded-md border border-line bg-well px-3 py-2 font-mono text-xs text-ink">
+								for _, f := range a.Files {
+									<li>{ f }</li>
+								}
+							</ul>
+						}
+						if a.Command != "" {
+							<p class="text-mute">Open them with this command:</p>
+							<code class="block rounded-md border border-line bg-well px-3 py-2 font-mono text-xs text-ink select-all break-all">{ a.Command }</code>
+						}
+					</div>
+				</details>
+			}
+		default:
+			@askRow(a) {
+				if a.Link != "" {
+					<a href={ templ.SafeURL(a.Link) } class={ btn(false) }>Details</a>
+				}
+				switch a.Kind {
+					case "incident":
+						if len(a.HostIDs) > 0 {
+							@updateButton(a.HostIDs, true, data)
+						}
+						if a.CheckAgain {
+							@checkAgain(a.HostID)
+						}
+						<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/%d/ack", a.AlertID)) } hx-post={ fmt.Sprintf("/alerts/%d/ack", a.AlertID) } hx-swap="none">
+							<button type="submit" class={ btn(false) }>I'm on it</button>
+						</form>
+					case "lost":
+						if a.Settle {
+							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/reconcile", a.HostID)) } hx-post={ fmt.Sprintf("/fleet/hosts/%d/reconcile", a.HostID) } hx-swap="none">
+								<button type="submit" class={ btn(false) }>Mark as settled</button>
+							</form>
+						}
+						@checkAgain(a.HostID)
+					case "blocked":
+						@checkAgain(a.HostID)
+					case "arcus":
+						// A fresh preview, shown on the machine's page as soon as it is there.
+						<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/preview", a.HostID)) }>
+							<input type="hidden" name="action" value="apply"/>
+							<button type="submit" class={ btn(false) }>See the changes</button>
+						</form>
+					case "restart":
+						@changeForm(fmt.Sprintf("/fleet/hosts/%d/tend/restart", a.HostID), "Restart "+a.Service+"?", data.NeedCode) {
+							<input type="hidden" name="service" value={ a.Service }/>
+							<button type="submit" class={ btn(false) } disabled?={ !data.CanChange }>Restart</button>
+						}
+					case "update":
+						@updateButton(a.HostIDs, true, data)
+				}
+			}
+	}
+}
+
+templ askRow(a HomeAsk) {
+	<div class="flex flex-col sm:flex-row sm:items-center gap-x-4 gap-y-2.5 py-3.5">
+		<div class="min-w-0 flex-1">
+			<strong class="text-[15px] font-semibold text-ink">{ a.Title }</strong>
+			if a.Detail != "" {
+				<p class="mt-0.5 text-mute break-words">{ a.Detail }</p>
+			}
+			if a.Failed != "" {
+				<p class="mt-0.5 text-red-300 break-words">The last try didn't work: { a.Failed }</p>
+			}
+		</div>
+		<div class="flex shrink-0 items-center gap-2">
+			{ children... }
+		</div>
+	</div>
+}
+
+templ askToggle(label string) {
+	<span class={ btn(false) + " group-open:hidden" }>{ label }</span>
+	<span class={ btn(false) + " not-group-open:hidden" }>Close</span>
+}
+
+templ homeMachine(m HomeMachine, data HomeData) {
+	<details id={ fmt.Sprintf("machine-%d", m.ID) } class="group" data-machine={ m.Name }>
+		<summary class="list-none cursor-pointer flex items-center gap-3 py-2.5">
+			@stateIcon(m.Icon)
+			<span class="w-28 sm:w-36 shrink-0 truncate font-medium text-ink">{ m.Name }</span>
+			<span class="min-w-0 flex-1 text-mute break-words" data-machine-status>{ m.Status }</span>
+			if m.Step > 0 {
+				<progress class="hidden sm:block h-1.5 w-36 appearance-none overflow-hidden rounded-full bg-raised [&::-webkit-progress-bar]:bg-raised [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" value={ strconv.Itoa(m.Step) } max={ strconv.Itoa(m.Steps) } aria-label={ "Step " + strconv.Itoa(m.Step) + " of " + strconv.Itoa(m.Steps) }></progress>
+			}
+			@chevron("text-faint transition-transform group-open:rotate-90")
+		</summary>
+		<div class="pl-7 pb-4 space-y-3">
+			if m.Managed && (!m.ByHand || m.Nightly) {
+				@nightlySwitch(m.ID, m.Name, m.Nightly, m.RemoteApply, data.CanChange, data.NeedCode)
+			}
+			if len(m.Log) > 0 {
+				<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-mute">
+					for _, l := range m.Log {
+						<dt class="tabular">{ l.At }</dt>
+						<dd class="min-w-0 break-words">{ l.Text }</dd>
+					}
+				</dl>
+			}
+			<div class="flex flex-wrap items-center gap-2">
+				if m.CanUpdate {
+					@updateButton([]int64{m.ID}, false, data)
+				}
+				<a href={ templ.SafeURL(fmt.Sprintf("/machines/%d", m.ID)) } class={ btn(false) }>Details</a>
+			</div>
+		</div>
+	</details>
+}
+
+// nightlySwitch is a button rather than a checkbox, so it only ever shows what the server saved.
+templ nightlySwitch(id int64, name string, on, remoteApply, canChange, needCode bool) {
+	@changeForm(fmt.Sprintf("/fleet/hosts/%d/nightly", id), "Update "+name+" every night?", needCode && !on) {
+		if !on {
+			<input type="hidden" name="on" value="1"/>
+		}
+		<button
+			type="submit"
+			role="switch"
+			aria-checked={ strconv.FormatBool(on) }
+			disabled?={ !on && (!remoteApply || !canChange) }
+			class="group/switch flex min-h-9 items-center gap-2.5 text-left text-ink cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+		>
+			<span class="relative h-5 w-9 shrink-0 rounded-full border border-line-strong bg-well transition-colors group-aria-checked/switch:border-accent group-aria-checked/switch:bg-accent" aria-hidden="true">
+				<span class="absolute left-0.5 top-0.5 h-3.5 w-3.5 rounded-full bg-ink transition-transform group-aria-checked/switch:translate-x-4"></span>
+			</span>
+			<span>Update every night</span>
+		</button>
+	}
+	if !on && !remoteApply {
+		<p class="text-xs text-mute">Allow remote apply in this machine's <a class="underline underline-offset-2 hover:text-ink" href={ templ.SafeURL(fmt.Sprintf("/machines/%d?tab=settings", id)) }>settings</a> first.</p>
+	} else if !on {
+		<p class="text-xs text-mute">For machines that are always on. Includes the AUR updates it approves automatically.</p>
+	}
+}
+
+templ updateButton(hostIDs []int64, primary bool, data HomeData) {
+	@changeForm("/fleet/update", "Update now?", data.NeedCode) {
+		for _, id := range hostIDs {
+			<input type="hidden" name="host_ids" value={ strconv.FormatInt(id, 10) }/>
+		}
+		<button type="submit" class={ btn(primary) } disabled?={ !data.CanChange }>Update now</button>
+	}
+}
+
+templ checkAgain(hostID int64) {
+	<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/hosts/%d/check", hostID)) } hx-post={ fmt.Sprintf("/fleet/hosts/%d/check", hostID) } hx-swap="none">
+		<button type="submit" class={ btn(false) }>Check again</button>
+	</form>
+}
+
+// changeForm posts a change at the click. It asks first only when a 2FA code is needed.
+templ changeForm(url, question string, needCode bool) {
+	<form
+		method="POST"
+		action={ templ.SafeURL(url) }
+		hx-post={ url }
+		hx-swap="none"
+		if needCode {
+			hx-confirm={ question }
+			data-confirm-totp="true"
+		}
+	>
+		{ children... }
+	</form>
+}
+
+templ stateIcon(state string) {
+	<span class="flex h-4 w-4 shrink-0 items-center justify-center" data-state={ state }>
+		switch state {
+			case "ok":
+				<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-good" role="img" aria-label="Fine"><path d="M3.5 8.5l3 3 6-7"></path></svg>
+			case "wait":
+				<span class="h-2 w-2 rounded-full bg-warn" role="img" aria-label="Something is left to do"></span>
+			case "bad":
+				<span class="h-2 w-2 rounded-full bg-bad" role="img" aria-label="Problem"></span>
+			case "busy":
+				<span class="h-2 w-2 rounded-full bg-accent animate-pulse" role="img" aria-label="Busy"></span>
+			default:
+				<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" class="text-faint" role="img" aria-label="Off"><path d="M13 9.8A5.6 5.6 0 016.2 3 5.6 5.6 0 1013 9.8z"></path></svg>
+		}
+	</span>
+}
+
+templ addMachine(data HomeData) {
+	<details id="add-machine" class="group mt-3 border-t border-line pt-4" open?={ len(data.Machines) == 0 }>
+		<summary class={ "list-none " + btn(false) }>Add a machine</summary>
+		<form method="POST" action="/fleet/hosts" class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+			<p class="sm:col-span-2 text-mute">It needs SSH access with Backplane's key, and its host key in Backplane's known_hosts file.</p>
+			@field("Name", "name", "app-01", true)
+			@field("Address", "address", "app-01.lan", true)
+			@field("SSH user", "ssh_user", "arcus", true)
+			<label class="block text-mute">
+				SSH port
+				<input type="number" name="ssh_port" value="22" min="1" max="65535" class={ inputClass }/>
+			</label>
+			<label class="block text-mute">
+				Device in a rack
+				<select name="device_id" class={ inputClass }>
+					<option value="">None</option>
+					for _, dev := range data.LinkableDevices {
+						<option value={ strconv.FormatInt(dev.DeviceID, 10) }>{ dev.RackName }: { dev.DeviceName }</option>
+					}
+				</select>
+			</label>
+			@field("Tags, separated by commas", "tags", "server, arch", false)
+			<input type="hidden" name="enabled" value="1"/>
+			if data.CanChange {
+				<label class="sm:col-span-2 flex items-start gap-2.5 text-ink">
+					<input type="checkbox" name="allow_remote_apply" value="1" class="mt-1"/>
+					<span>
+						Allow remote apply
+						<span class="block text-mute">Backplane may install updates on it. That is as much as root access.</span>
+					</span>
+				</label>
+			}
+			if data.NeedCode {
+				<label class="block text-mute">
+					2FA code, only for remote apply
+					<input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" class={ inputClass }/>
+				</label>
+			}
+			<div class="sm:col-span-2">
+				<button type="submit" class={ btn(true) }>Add</button>
+			</div>
+		</form>
+	</details>
+}
+
+templ field(label, name, placeholder string, required bool) {
+	<label class="block text-mute">
+		{ label }
+		<input type="text" name={ name } placeholder={ placeholder } required?={ required } autocomplete="off" class={ inputClass }/>
+	</label>
+}
+
+const inputClass = "mt-1 w-full rounded-md border border-line bg-well px-2.5 py-2 text-ink placeholder:text-faint focus:border-accent focus:outline-none"
+
+func btn(primary bool) string {
+	base := "inline-flex min-h-9 items-center justify-center rounded-md border px-3 py-1.5 font-medium whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 "
+	if primary {
+		return base + "border-accent bg-accent text-white hover:bg-accent-hover"
+	}
+	return base + "border-line-strong bg-raised text-ink hover:border-accent"
+}

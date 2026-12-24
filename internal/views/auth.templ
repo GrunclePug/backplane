@@ -191,7 +191,7 @@ templ AuthSchematicHero(version string) {
 			<div class="flex items-center gap-3">
 				<span class="inline-flex items-center gap-1.5"><span class="h-1.5 w-1.5 rounded-full bg-accent"></span>Rack Studio</span>
 				<span class="inline-flex items-center gap-1.5"><span class="h-1.5 w-1.5 rounded-full bg-fast"></span>Telemetry</span>
-				<span class="inline-flex items-center gap-1.5"><span class="h-1.5 w-1.5 rounded-full bg-good"></span>Arcus Fleet</span>
+				<span class="inline-flex items-center gap-1.5"><span class="h-1.5 w-1.5 rounded-full bg-good"></span>Updates</span>
 			</div>
 			<span class="text-faint">/d/&lt;slug&gt; kiosk displays stay public</span>
 		</div>
@@ -627,7 +627,7 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 			</div>
 			if !data.TOTPConfigured {
 				<div class="rounded-md border border-accent/30 bg-accent/8 px-4 py-3 text-xs text-ink/90 flex flex-wrap items-center justify-between gap-3">
-					<span>Two-factor authentication is optional, but strongly encouraged — especially if you manage hosts remotely with Fleet.</span>
+					<span>Two-factor authentication is optional, but strongly encouraged — especially if Backplane may change your machines.</span>
 					<a href="#totp" class="font-medium text-accent hover:underline shrink-0">Set up 2FA ↓</a>
 				</div>
 			}
@@ -836,8 +836,8 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 								<label class="flex items-start gap-2.5 cursor-pointer">
 									<input type="checkbox" name="totp_on_fleet" value="1" checked?={ data.TOTPOnFleet } class="mt-0.5 rounded border-line bg-well"/>
 									<span>
-										<span class="text-ink font-medium block">Remote Fleet apply &amp; merge</span>
-										<span class="text-[11px] text-mute">Prompt for a 6-digit 2FA code inside the confirmation dialog before running remote <code class="font-mono">arcus</code> mutations.</span>
+										<span class="text-ink font-medium block">Changes to machines</span>
+										<span class="text-[11px] text-mute">Ask for a 2FA code before an update, an approval, a restart or a setup change. Nightly updates only need it when you turn them on.</span>
 									</span>
 								</label>
 								<label class="flex items-start gap-2.5 cursor-pointer">

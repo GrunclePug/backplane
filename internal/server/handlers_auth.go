@@ -63,7 +63,7 @@ func (s *Server) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusInternalServerError, views.AuthPage("setup", "Could not start session", s.version))
 		return
 	}
-	http.Redirect(w, r, "/racks", http.StatusSeeOther)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) handleLoginForm(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +78,7 @@ func (s *Server) handleLoginForm(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, "/lock", http.StatusSeeOther)
 				return
 			}
-			http.Redirect(w, r, "/racks", http.StatusSeeOther)
+			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
 	}
@@ -120,7 +120,7 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	s.loginLimiter.Reset(ip)
 	s.setSessionCookie(w, res.SessionToken)
 	s.recordAuditBestEffort(r.Context(), res.User.Username, "login", "auth", res.User.Username, ip, "ok")
-	http.Redirect(w, r, "/racks", http.StatusSeeOther)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) handleLogin2FAForm(w http.ResponseWriter, r *http.Request) {
@@ -191,7 +191,7 @@ func (s *Server) handleLogin2FASubmit(w http.ResponseWriter, r *http.Request) {
 	s.totpLimiter.Reset(userKey)
 	s.setSessionCookie(w, rawSession)
 	s.recordAuditBestEffort(r.Context(), user.Username, "login", "auth", user.Username, fmt.Sprintf("%s via %s", ip, method), "ok")
-	http.Redirect(w, r, "/racks", http.StatusSeeOther)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -218,7 +218,7 @@ func (s *Server) handleLockPage(w http.ResponseWriter, r *http.Request) {
 	sess := currentSession(r)
 	nextURL := safeRelativeNext(r.URL.Query().Get("next"))
 	if nextURL == "" || nextURL == "/lock" {
-		nextURL = "/racks"
+		nextURL = "/"
 	}
 	if !sess.IsLocked(time.Now().UTC()) {
 		http.Redirect(w, r, nextURL, http.StatusSeeOther)
@@ -250,7 +250,7 @@ func (s *Server) handleLockSession(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"locked": false, "error": err.Error()})
 			return
 		}
-		redirectWithMsg(w, r, "/racks", "err", "Could not lock session: "+err.Error())
+		redirectWithMsg(w, r, "/", "err", "Could not lock session: "+err.Error())
 		return
 	}
 	if locked {
@@ -280,7 +280,7 @@ func (s *Server) handleUnlockSession(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	nextURL := safeRelativeNext(r.FormValue("next"))
 	if nextURL == "" || nextURL == "/lock" {
-		nextURL = "/racks"
+		nextURL = "/"
 	}
 	method := strings.ToLower(strings.TrimSpace(r.FormValue("method")))
 	if method == "" {

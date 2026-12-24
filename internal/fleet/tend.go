@@ -61,7 +61,6 @@ type TendRunOptions struct {
 	RunID          string
 	Mode           string // "full" (default) | "os_only"
 	DotRev         string
-	PlanHash       string
 	ApproveClean   bool
 	ApplySafeArcus bool
 	Features       TendFeatures
@@ -291,8 +290,6 @@ type TendAURApproveReport struct {
 	PkgBase       string           `json:"pkgbase"`
 	Commit        string           `json:"commit"`
 	Approved      bool             `json:"approved"`
-	InstallState  string           `json:"install_state"`
-	InstallError  string           `json:"install_error,omitempty"`
 	Approvals     TendApprovalSync `json:"approvals"`
 	Status        string           `json:"status"`
 	Error         string           `json:"error,omitempty"`
@@ -605,12 +602,7 @@ func BuildTendRunCmd(tendBin string, opts TendRunOptions) (string, error) {
 		parts = append(parts, "--skip", "packages")
 	}
 	if opts.Features.Arcus {
-		if opts.PlanHash != "" {
-			if err := store.ValidateHexSHA(opts.PlanHash, 64); err != nil {
-				return "", fmt.Errorf("invalid plan_hash: %w", err)
-			}
-			parts = append(parts, "--plan-hash", bpssh.ShellQuote(opts.PlanHash))
-		} else if opts.ApplySafeArcus && opts.Features.Dotfiles && TendVersionSupportsSafeArcus(opts.TendVersion) {
+		if opts.ApplySafeArcus && opts.Features.Dotfiles && TendVersionSupportsSafeArcus(opts.TendVersion) {
 			parts = append(parts, "--apply-safe-arcus")
 		}
 	}
@@ -655,7 +647,7 @@ func BuildTendAdviseAURCmd(tendBin, pkgbase, commit string) (string, error) {
 }
 
 // BuildTendApproveAURCmd builds the validated remote command for `tend approve-aur --json`.
-func BuildTendApproveAURCmd(tendBin, pkgbase, commit string, network, install bool) (string, error) {
+func BuildTendApproveAURCmd(tendBin, pkgbase, commit string, network bool) (string, error) {
 	if err := store.ValidateTendBin(tendBin); err != nil {
 		return "", err
 	}
@@ -668,9 +660,6 @@ func BuildTendApproveAURCmd(tendBin, pkgbase, commit string, network, install bo
 	parts := []string{tendBin, "approve-aur", "--json"}
 	if network {
 		parts = append(parts, "--network")
-	}
-	if install {
-		parts = append(parts, "--install")
 	}
 	parts = append(parts, "--", bpssh.ShellQuote(pkgbase), bpssh.ShellQuote(commit))
 	return strings.Join(parts, " "), nil
@@ -757,17 +746,11 @@ func ParseTargetAUR(targetRef string) (pkgbase, commit string, err error) {
 	return pkgbase, commit, nil
 }
 
-// DeduplicatePendingAUR aggregates unapproved AUR updates across all Arch hosts,
-// deduplicated by (pkgbase, commit), flagging red-flagged items first.
-func DeduplicatePendingAUR(hosts []store.ManagedHostWithStatus) []PendingAURItem {
-	return DeduplicatePendingAURWithApprovals(hosts, nil)
-}
-
-// DeduplicatePendingAURWithApprovals aggregates AUR updates across all Arch
+// DeduplicatePendingAUR aggregates AUR updates across all Arch
 // hosts, tagging entries already approved in dot (from succeeded pushed
 // tend_approve_aur jobs or another host's snapshot) and strict clean bumps that
 // will auto-approve during Full Update.
-func DeduplicatePendingAURWithApprovals(hosts []store.ManagedHostWithStatus, approvedInDot map[string]bool) []PendingAURItem {
+func DeduplicatePendingAUR(hosts []store.ManagedHostWithStatus, approvedInDot map[string]bool) []PendingAURItem {
 	type key struct {
 		pkgbase string
 		commit  string

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +14,6 @@ import (
 	"github.com/grunclepug/backplane/internal/fleet"
 	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
-	"github.com/grunclepug/backplane/internal/views"
 )
 
 type stubTendDialer struct {
@@ -129,30 +127,20 @@ func TestFleetTendDiffEscapingAndTruncatedApprovalGuard(t *testing.T) {
 	}
 
 	// 2. Forged POST /fleet/aur/approve while truncated=true MUST be rejected server-side BEFORE 2FA!
-	form := url.Values{
-		"host_id":         {"1"},
-		"pkgbase":         {"demo-aur"},
-		"commit":          {commit},
-		"confirm_pkgbase": {"demo-aur"},
-	}
+	form := url.Values{"host_id": {"1"}, "pkgbase": {"demo-aur"}, "commit": {commit}}
 	recTrunc := authReq(http.MethodPost, "/fleet/aur/approve", form, false)
 	if recTrunc.Code != http.StatusSeeOther || !strings.Contains(recTrunc.Header().Get("Location"), "truncated") {
 		t.Fatalf("expected server-side refusal on truncated approve, got %d loc=%s", recTrunc.Code, recTrunc.Header().Get("Location"))
 	}
 
-	// 3. Wrong typed package name rejected even when truncated=false.
+	// 3. Approving another commit than the one the diff shows is refused.
 	dialer.mu.Lock()
 	dialer.truncated = false
 	dialer.mu.Unlock()
-	badForm := url.Values{
-		"host_id":         {"1"},
-		"pkgbase":         {"demo-aur"},
-		"commit":          {commit},
-		"confirm_pkgbase": {"wrong-name"},
-	}
+	badForm := url.Values{"host_id": {"1"}, "pkgbase": {"demo-aur"}, "commit": {strings.Repeat("3", 40)}}
 	recBad := authReq(http.MethodPost, "/fleet/aur/approve", badForm, false)
-	if recBad.Code != http.StatusSeeOther || !strings.Contains(recBad.Header().Get("Location"), "Type+the+exact+package+name") {
-		t.Fatalf("expected typed-name rejection, got %d loc=%s", recBad.Code, recBad.Header().Get("Location"))
+	if recBad.Code != http.StatusSeeOther || !strings.Contains(recBad.Header().Get("Location"), "err=") {
+		t.Fatalf("expected refusal of a changed commit, got %d loc=%s", recBad.Code, recBad.Header().Get("Location"))
 	}
 
 	// 4. Advise endpoint runs and caches verdict with advisory label.
@@ -164,8 +152,8 @@ func TestFleetTendDiffEscapingAndTruncatedApprovalGuard(t *testing.T) {
 
 	// 5. Default Approve is dot-only (no --install flag) and returns HTMX 204 + HX-Trigger toast!
 	recOK := authReq(http.MethodPost, "/fleet/aur/approve", form, true)
-	if recOK.Code != http.StatusNoContent || !strings.Contains(recOK.Header().Get("HX-Trigger"), "Queued Approve #") {
-		t.Fatalf("expected HTMX 204 queued dot-only approve, got %d trig=%q", recOK.Code, recOK.Header().Get("HX-Trigger"))
+	if recOK.Code != http.StatusNoContent || !strings.Contains(recOK.Header().Get("HX-Trigger"), "Approving demo-aur") {
+		t.Fatalf("expected HTMX 204 for the approval, got %d trig=%q", recOK.Code, recOK.Header().Get("HX-Trigger"))
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -179,19 +167,6 @@ func TestFleetTendDiffEscapingAndTruncatedApprovalGuard(t *testing.T) {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
-	}
-
-	// 6. Missing or unknown mode on POST /fleet/update is rejected!
-	for _, badMode := range []string{"", "no_packages", "typo"} {
-		badRun := url.Values{
-			"host_ids": {"1"},
-			"mode":     {badMode},
-			"dot_rev":  {"1111111111111111111111111111111111111111"},
-		}
-		recBadMode := authReq(http.MethodPost, "/fleet/update", badRun, false)
-		if recBadMode.Code != http.StatusSeeOther || !strings.Contains(recBadMode.Header().Get("Location"), "Invalid+update+mode") {
-			t.Fatalf("mode=%q: expected Invalid update mode rejection, got %d loc=%s", badMode, recBadMode.Code, recBadMode.Header().Get("Location"))
-		}
 	}
 }
 
@@ -281,7 +256,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 		ServicesPending: 1,
 		TendJSON:        `{"schema_version":2,"tend_version":"0.3.0","tend_bin":"/usr/bin/tend","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","advisories":{"services_pending":[{"name":"t3code","unit":"t3code.service","have_version":"0.1.12","want_version":"0.1.13"}],"dual_binary_warning":"both /usr/bin/tend and /usr/local/bin/tend exist"},"lock_held":false}`,
 	})
-	recInsp := authReq(http.MethodGet, "/fleet/hosts/1/inspector", nil, false)
+	recInsp := authReq(http.MethodGet, "/machines/1/fragment", nil, false)
 	if recInsp.Code != http.StatusOK {
 		t.Fatalf("GET inspector = %d", recInsp.Code)
 	}
@@ -299,7 +274,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 		SudoReady:  true,
 		TendJSON:   `{"schema_version":2,"tend_version":"0.3.0","config_error":"unknown config key(s): bogus","os_backend":"pacman","lock_held":false}`,
 	})
-	recCfgErr := authReq(http.MethodGet, "/fleet/hosts/1/inspector", nil, false)
+	recCfgErr := authReq(http.MethodGet, "/machines/1/fragment", nil, false)
 	if recCfgErr.Code != http.StatusOK || !strings.Contains(recCfgErr.Body.String(), "data-tend-config-error") || !strings.Contains(recCfgErr.Body.String(), "unknown config key") {
 		t.Fatalf("expected config_error banner in inspector, got %d", recCfgErr.Code)
 	}
@@ -308,7 +283,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 		"mode":     {"full"},
 		"dot_rev":  {sha},
 	}, false)
-	if recBlockedRun.Code != http.StatusSeeOther || !strings.Contains(recBlockedRun.Header().Get("Location"), "tend+config+error") {
+	if recBlockedRun.Code != http.StatusSeeOther || !strings.Contains(recBlockedRun.Header().Get("Location"), "tend%27s+config+has+an+error") {
 		t.Fatalf("expected config_error to block /fleet/update, got %d loc=%s", recBlockedRun.Code, recBlockedRun.Header().Get("Location"))
 	}
 
@@ -323,7 +298,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 		TendJSON:        `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","advisories":{"services_pending":[{"name":"t3code","unit":"t3code.service"}]},"lock_held":false}`,
 	})
 	recSvcOK := authReq(http.MethodPost, "/fleet/hosts/1/tend/restart", url.Values{"service": {"t3code"}}, false)
-	if recSvcOK.Code != http.StatusSeeOther || !strings.Contains(recSvcOK.Header().Get("Location"), "Queued+Restart+t3code") {
+	if recSvcOK.Code != http.StatusSeeOther || !strings.Contains(recSvcOK.Header().Get("Location"), "Restarting+t3code") {
 		t.Fatalf("expected queued restart t3code, got %d loc=%s", recSvcOK.Code, recSvcOK.Header().Get("Location"))
 	}
 	// Wait for the async restart job (and its trailing snapshot refresh) to finish before mutating the host snapshot below.
@@ -359,7 +334,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 			`"aur_outdated":[{"pkgbase":"zen-browser-bin","names":["zen-browser-bin"],"installed_version":"1.0-1","aur_version":"1.1-1","aur_commit":"` + cleanCommit + `","approved":false,"clean_bump":true}],` +
 			`"advisories":{"pacnew_files":["/etc/locale.gen.pacnew"],"rebuild_packages":[{"package":"foo-bin","hint":"aurlock install foo-bin"}],"rebuild_stale":true}}`,
 	})
-	recInsp2 := authReq(http.MethodGet, "/fleet/hosts/1/inspector", nil, false)
+	recInsp2 := authReq(http.MethodGet, "/machines/1/fragment", nil, false)
 	if recInsp2.Code != http.StatusOK {
 		t.Fatalf("GET inspector 2 = %d", recInsp2.Code)
 	}
@@ -370,31 +345,38 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 		}
 	}
 
-	recLive := authReq(http.MethodGet, "/fleet/live-fragment", nil, false)
+	recLive := authReq(http.MethodGet, "/home/fragment", nil, false)
 	if recLive.Code != http.StatusOK {
-		t.Fatalf("GET /fleet/live-fragment = %d", recLive.Code)
+		t.Fatalf("GET /home/fragment = %d", recLive.Code)
 	}
 	liveHTML := recLive.Body.String()
-	for _, want := range []string{`id="fleet-verdict-bar" hx-swap-oob="innerMorph"`, `id="fleet-needs-you" hx-swap-oob="innerMorph"`, `id="fleet-host-table-body" hx-swap-oob="innerMorph"`, `id="fleet-active-jobs" hx-swap-oob="outerMorph"`, `id="fleet-host-row-1"`, "Update Fleet (1)", "config/arcus/mod.toml", "OS packages only"} {
+	for _, want := range []string{`id="home-headline"`, "arch-dirty has unsaved dotfiles", "config/arcus/mod.toml", "only its packages are updated", "Two machines have updates ready", "packages only"} {
 		if !strings.Contains(liveHTML, want) {
-			t.Fatalf("live-fragment missing %q:\n%s", want, liveHTML)
+			t.Fatalf("home fragment missing %q:\n%s", want, liveHTML)
 		}
 	}
 
-	// 6. Batch POST /fleet/update skips dirty host and queues only clean host; os_only works on dirty host!
-	recBatch := authReq(http.MethodPost, "/fleet/update", url.Values{
-		"host_ids": {"1", "2"},
-		"mode":     {"full"},
-	}, true)
-	if recBatch.Code != http.StatusNoContent || !strings.Contains(recBatch.Header().Get("HX-Trigger"), "1 skipped") {
-		t.Fatalf("expected batch update to queue clean host and skip dirty host, got %d trig=%q", recBatch.Code, recBatch.Header().Get("HX-Trigger"))
+	// 6. One click updates both, each as far as it can be updated.
+	recBatch := authReq(http.MethodPost, "/fleet/update", url.Values{"host_ids": {"1", "2"}}, true)
+	if recBatch.Code != http.StatusNoContent || !strings.Contains(recBatch.Header().Get("HX-Trigger"), "Updating arch-v2 and arch-dirty") {
+		t.Fatalf("expected both machines to update, got %d trig=%q", recBatch.Code, recBatch.Header().Get("HX-Trigger"))
 	}
-	recOSOnly := authReq(http.MethodPost, "/fleet/update", url.Values{
-		"host_ids": {"2"},
-		"mode":     {"os_only"},
-	}, true)
-	if recOSOnly.Code != http.StatusNoContent || !strings.Contains(recOSOnly.Header().Get("HX-Trigger"), "OS packages only") {
-		t.Fatalf("expected os_only queued on dirty host, got %d trig=%q", recOSOnly.Code, recOSOnly.Header().Get("HX-Trigger"))
+	deadline = time.Now().Add(5 * time.Second)
+	modes := map[int64]string{}
+	for len(modes) < 2 && time.Now().Before(deadline) {
+		runs, err := st.ListHostRuns(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, r := range runs {
+			if r.LastSucceeded != nil {
+				modes[id] = r.LastSucceeded.Action
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if modes[host.ID] != "full" || modes[dirtyHost.ID] != "os_only" {
+		t.Fatalf("updates ran as %v, want full on the clean machine and os_only on the dirty one", modes)
 	}
 }
 
@@ -447,7 +429,7 @@ func TestFleetOverviewResidualsClearedAfterFreshRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "bp-test-residuals", dotSHA, "full", 0, nil)
+	job, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "bp-test-residuals", dotSHA, "full")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +441,7 @@ func TestFleetOverviewResidualsClearedAfterFreshRefresh(t *testing.T) {
 	}
 
 	getInspector := func() string {
-		req := httptest.NewRequest(http.MethodGet, "/fleet/hosts/1/inspector", nil)
+		req := httptest.NewRequest(http.MethodGet, "/machines/1/fragment", nil)
 		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
@@ -579,16 +561,13 @@ func TestFleetAURDiffDrawerShowsCleanBumpReasonAndSnapshotFallback(t *testing.T)
 		t.Fatalf("expected secondary host clean_bump_reason in primary diff drawer:\n%s", body)
 	}
 
-	// Fleet page review pill should also carry the reason in its title attribute.
-	reqPage := httptest.NewRequest(http.MethodGet, "/fleet", nil)
+	// The home page asks for the same reason.
+	reqPage := httptest.NewRequest(http.MethodGet, "/", nil)
 	reqPage.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
 	recPage := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recPage, reqPage)
-	if recPage.Code != http.StatusOK {
-		t.Fatalf("GET /fleet = %d", recPage.Code)
-	}
-	if !strings.Contains(recPage.Body.String(), `title="candidate version is not newer than installed version"`) {
-		t.Fatalf("expected review pill tooltip with clean_bump_reason:\n%s", recPage.Body.String())
+	if recPage.Code != http.StatusOK || !strings.Contains(recPage.Body.String(), "Candidate version is not newer than installed version.") {
+		t.Fatalf("home page doesn't give the reason (%d):\n%s", recPage.Code, recPage.Body.String())
 	}
 
 	// If secondary host also reports red flags that primary host's diff-aur omitted,
@@ -606,205 +585,6 @@ func TestFleetAURDiffDrawerShowsCleanBumpReasonAndSnapshotFallback(t *testing.T)
 	}
 	if !strings.Contains(recFlagged.Body.String(), "Red flags (1)") || !strings.Contains(recFlagged.Body.String(), "history rewritten") {
 		t.Fatalf("expected secondary host red flag merged into diff drawer:\n%s", recFlagged.Body.String())
-	}
-}
-
-func TestFleetDoctorInboxSummaryPartitionAndUpdateCTA(t *testing.T) {
-	ctx := context.Background()
-	now := time.Now().UTC()
-	sha := strings.Repeat("a", 40)
-	tendCleanJSON := `{"schema_version":2,"tend_version":"0.3.2","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"lock_held":false}`
-
-	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, &funcTendDialer{fn: func(context.Context, bpssh.Target, string, bpssh.ExecOptions) (bpssh.ExecResult, error) {
-		return bpssh.ExecResult{}, nil
-	}})
-	u, err := st.CreateInitialUser(ctx, "admin", "secretpassword123")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok, err := st.CreateSession(ctx, u.ID, time.Hour, "test", "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	mkHost := func(name string, allowApply, enabled bool) store.ManagedHost {
-		h, err := st.CreateManagedHost(ctx, store.ManagedHost{
-			Name: name, Address: name + ".example.invalid", SSHPort: 22, SSHUser: "ops",
-			Enabled: enabled, AllowRemoteApply: allowApply, AllowAutoApproveCleanAUR: true,
-		})
-		if err != nil {
-			t.Fatalf("create %s: %v", name, err)
-		}
-		return h
-	}
-	setSnap := func(h store.ManagedHost, snap store.ManagedHostSnapshot, tendUpd store.TendSnapshotUpdate) {
-		snap.HostID = h.ID
-		snap.CheckedAt = now
-		if err := st.UpsertManagedHostSnapshot(ctx, snap, h.ConfigVersion); err != nil {
-			t.Fatalf("upsert snap %s: %v", h.Name, err)
-		}
-		if tendUpd.Version != "" {
-			if err := st.UpdateManagedHostTendSnapshot(ctx, h.ID, h.ConfigVersion, tendUpd); err != nil {
-				t.Fatalf("update tend %s: %v", h.Name, err)
-			}
-		}
-		if snap.DotTracked {
-			if err := st.UpdateManagedHostDotFetch(ctx, h.ID, h.ConfigVersion, "master", sha, "", false, "", 0, 0, "", "", now); err != nil {
-				t.Fatalf("dot fetch %s: %v", h.Name, err)
-			}
-		}
-	}
-
-	// 1. Clean host, doctor-only host, and arcus-review + doctor host (3-host fleet).
-	hClean := mkHost("node-clean", true, true)
-	setSnap(hClean, store.ManagedHostSnapshot{Reachable: true, DotTracked: true, DotCommit: sha}, store.TendSnapshotUpdate{
-		Version: "0.3.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, TendJSON: tendCleanJSON,
-	})
-
-	hDoctor := mkHost("node-doctor", true, true)
-	setSnap(hDoctor, store.ManagedHostSnapshot{
-		Reachable: true, DotTracked: true, DotCommit: sha, DoctorIssues: 1, DoctorRepairable: 1,
-		StatusJSON: `{"schema_version":1,"arcus_version":"0.22.1","os_backend":"arch","dot":{"tracked":true,"commit":"` + sha + `"},"plan":{"steps":[]},"doctor":{"issues":1,"repairable":1,"output":"broken symlink"}}`,
-	}, store.TendSnapshotUpdate{
-		Version: "0.3.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, TendJSON: tendCleanJSON,
-	})
-
-	hArcus := mkHost("node-arcus", true, true)
-	setSnap(hArcus, store.ManagedHostSnapshot{
-		Reachable: true, DotTracked: true, DotCommit: sha, PendingSteps: 2, DoctorIssues: 4,
-		StatusJSON: `{"schema_version":1,"arcus_version":"0.22.1","os_backend":"arch","dot":{"tracked":true,"commit":"` + sha + `"},"plan":{"steps":[{"stage":9,"stage_name":"user setup","description":"remove config"}],"review_reasons":["removes managed file: /etc/example.conf"]},"doctor":{"issues":4,"repairable":0,"output":"drift"}}`,
-	}, store.TendSnapshotUpdate{
-		Version: "0.3.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, TendJSON: tendCleanJSON,
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/fleet?host="+strconv.FormatInt(hDoctor.ID, 10)+"&no_auto_refresh=1", nil)
-	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
-	pageData, err := srv.buildFleetPageData(req)
-	if err != nil {
-		t.Fatalf("buildFleetPageData: %v", err)
-	}
-	if pageData.SummaryTotal != 3 || pageData.SummaryNeedsYouHosts != 2 || pageData.SummaryClean != 1 || pageData.SummaryNeedsYou != 2 {
-		t.Fatalf("unexpected 3-host summary: total=%d needsYouHosts=%d clean=%d needsYouItems=%d",
-			pageData.SummaryTotal, pageData.SummaryNeedsYouHosts, pageData.SummaryClean, pageData.SummaryNeedsYou)
-	}
-	if len(pageData.NeedsYouDoctor) != 1 || pageData.NeedsYouDoctor[0].Host.ID != hDoctor.ID {
-		t.Fatalf("expected only node-doctor in NeedsYouDoctor (node-arcus deduplicated), got %+v", pageData.NeedsYouDoctor)
-	}
-	if len(pageData.NeedsYouReviewArcus) != 1 || pageData.NeedsYouReviewArcus[0].Host.ID != hArcus.ID {
-		t.Fatalf("expected node-arcus in NeedsYouReviewArcus, got %+v", pageData.NeedsYouReviewArcus)
-	}
-
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /fleet = %d", rec.Code)
-	}
-	html := rec.Body.String()
-	for _, want := range []string{
-		"2 need you",
-		"1 clean",
-		"Needs you (2)",
-		"data-needs-doctor",
-		"Doctor findings (1)",
-		"1 repairable",
-		"arcus doctor -fix",
-		"· 4 doctor",
-		"/fleet/hosts/" + strconv.FormatInt(hDoctor.ID, 10) + "/inspector?tab=doctor",
-		`data-tend-update-btn="secondary"`,
-		"Run update",
-		"No pending updates were detected in the last check",
-	} {
-		if !strings.Contains(html, want) {
-			t.Fatalf("GET /fleet missing %q:\n%s", want, html)
-		}
-	}
-	if strings.Contains(html, "All systems clean") {
-		t.Fatalf("must not show All systems clean when doctor/arcus findings exist")
-	}
-	if strings.Contains(html, `data-tend-update-btn="primary"`) {
-		t.Fatalf("doctor-only host with 0 pending updates must not render primary blue Update button")
-	}
-
-	// 2. Bound reviewed preview on node-arcus (HasAutomatedWork==false, ArcusHasReview==true) must keep primary Update CTA.
-	planHash := strings.Repeat("b", 64)
-	prevJob, err := st.CreateFleetJob(ctx, store.FleetJob{
-		HostID: hArcus.ID, Kind: "preview", Actor: "admin", Status: "running",
-		Action: "apply", HostConfigVersion: hArcus.ConfigVersion, HostMutationSeq: hArcus.MutationSeq,
-	})
-	if err != nil {
-		t.Fatalf("create preview job: %v", err)
-	}
-	if err := st.CompleteFleetJob(ctx, prevJob.ID, store.FleetJobCompletion{
-		Status:         "succeeded",
-		ResultPlanHash: planHash,
-		PlanJSON:       `{"schema_version":1,"plan_hash":"` + planHash + `","requires_interactive":false,"dot":{"tracked":true,"dirty":false,"commit":"` + sha + `"},"steps":[{"stage":9,"stage_name":"user setup","description":"remove config"}]}`,
-	}); err != nil {
-		t.Fatalf("complete preview job: %v", err)
-	}
-	reqArcus := httptest.NewRequest(http.MethodGet, "/fleet/hosts/"+strconv.FormatInt(hArcus.ID, 10)+"/inspector", nil)
-	reqArcus.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
-	recArcus := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(recArcus, reqArcus)
-	if recArcus.Code != http.StatusOK || !strings.Contains(recArcus.Body.String(), `data-tend-update-btn="primary"`) {
-		t.Fatalf("expected primary Update button when reviewed preview is bound, code=%d body:\n%s", recArcus.Code, recArcus.Body.String())
-	}
-
-	// 3. Invariant test across all remaining host states: top-bar buckets always sum to SummaryTotal
-	//    and every host in a needs-you state appears in at least one inbox section.
-	hReady := mkHost("node-ready", true, true)
-	setSnap(hReady, store.ManagedHostSnapshot{Reachable: true, DotTracked: true, DotCommit: sha}, store.TendSnapshotUpdate{
-		Version: "0.3.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, PackagesCount: 3, TendJSON: tendCleanJSON,
-	})
-	hRO := mkHost("node-readonly", false, true)
-	setSnap(hRO, store.ManagedHostSnapshot{Reachable: true, DotTracked: true, DotCommit: sha}, store.TendSnapshotUpdate{
-		Version: "0.3.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, PackagesCount: 2, TendJSON: tendCleanJSON,
-	})
-	hOldTend := mkHost("node-oldtend", true, true)
-	setSnap(hOldTend, store.ManagedHostSnapshot{Reachable: true, DotTracked: true, DotCommit: sha, PendingSteps: 1}, store.TendSnapshotUpdate{
-		Version: "0.2.2", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true,
-		TendJSON: `{"schema_version":2,"tend_version":"0.2.2","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","sudo_ready":true,"lock_held":false}`,
-	})
-	hOffline := mkHost("node-offline", true, true)
-	setSnap(hOffline, store.ManagedHostSnapshot{Reachable: false, LastError: "connection refused"}, store.TendSnapshotUpdate{})
-	_ = mkHost("node-unchecked", true, true)
-	_ = mkHost("node-disabled", true, false)
-
-	reqAll := httptest.NewRequest(http.MethodGet, "/fleet?no_auto_refresh=1", nil)
-	reqAll.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
-	allData, err := srv.buildFleetPageData(reqAll)
-	if err != nil {
-		t.Fatalf("buildFleetPageData all: %v", err)
-	}
-	bucketSum := allData.SummaryClean + allData.SummaryReady + allData.SummaryUpdating + allData.SummaryNeedsYouHosts +
-		allData.SummaryOffline + allData.SummaryReconcile + allData.SummaryReadOnly + allData.SummaryUnchecked + allData.SummaryDisabled
-	if bucketSum != allData.SummaryTotal {
-		t.Fatalf("top-bar bucket sum %d != SummaryTotal %d (clean=%d ready=%d upd=%d needsYou=%d offline=%d rec=%d ro=%d unchk=%d dis=%d)",
-			bucketSum, allData.SummaryTotal, allData.SummaryClean, allData.SummaryReady, allData.SummaryUpdating,
-			allData.SummaryNeedsYouHosts, allData.SummaryOffline, allData.SummaryReconcile,
-			allData.SummaryReadOnly, allData.SummaryUnchecked, allData.SummaryDisabled)
-	}
-	inInbox := map[int64]bool{}
-	for _, list := range [][]views.FleetHostItem{allData.NeedsYouDirty, allData.NeedsYouReviewArcus, allData.NeedsYouRestarts, allData.NeedsYouBlockers, allData.NeedsYouDoctor} {
-		for _, it := range list {
-			inInbox[it.Host.ID] = true
-		}
-	}
-	for _, it := range allData.AllHosts {
-		switch it.Verdict.State {
-		case "review", "restart", "dirty", "error":
-			if !inInbox[it.Host.ID] && it.Verdict.AURNeedsReviewCount == 0 {
-				t.Fatalf("host %s has state=%q (%s) but is missing from all NeedsYou inbox sections", it.Host.Name, it.Verdict.State, it.Verdict.NeedsReason)
-			}
-		}
-	}
-
-	// Ready host inspector must render primary Update button.
-	reqReady := httptest.NewRequest(http.MethodGet, "/fleet/hosts/"+strconv.FormatInt(hReady.ID, 10)+"/inspector", nil)
-	reqReady.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
-	recReady := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(recReady, reqReady)
-	if recReady.Code != http.StatusOK || !strings.Contains(recReady.Body.String(), `data-tend-update-btn="primary"`) {
-		t.Fatalf("expected primary Update button on ready host, code=%d", recReady.Code)
 	}
 }
 

@@ -161,7 +161,7 @@ func TestHTTP2FALoginFlowRateLimitAndSSESessionRevocation(t *testing.T) {
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	sess2Cookie := findCookie(rec.Result().Cookies(), sessionCookieName)
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/racks" || sess2Cookie == nil {
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || sess2Cookie == nil {
 		t.Fatalf("login 2FA Step 2 failed: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 
@@ -366,20 +366,20 @@ func TestHTTPFleetHTTPSGuardAndRackArcusTab(t *testing.T) {
 		t.Fatalf("create managed host failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Verify /fleet renders host and Rack Studio device inspector renders the Arcus tab.
-	req = httptest.NewRequest(http.MethodGet, "/fleet", nil)
+	// Verify the home page renders host and Rack Studio device inspector renders the Arcus tab.
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "app-01") {
-		t.Fatalf("GET /fleet failed: %d", rec.Code)
+		t.Fatalf("GET / failed: %d", rec.Code)
 	}
 
 	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/racks/%d/devices/%d/inspector", rack.ID, dev.ID), nil)
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-inspector-tab="arcus"`) || !strings.Contains(rec.Body.String(), "Open in Fleet") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-inspector-tab="arcus"`) || !strings.Contains(rec.Body.String(), "Open machine") {
 		t.Fatalf("expected Arcus tab in Rack Studio device inspector, got %d", rec.Code)
 	}
 }
@@ -592,13 +592,13 @@ func TestHTTPIdleLockPINUnlockAndPublicDashboardExemption(t *testing.T) {
 		t.Fatalf("POST /account/lock failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// While locked: GET /fleet redirects to /lock, POST returns 423 Locked, and public /d/<slug> stays 200 OK!
-	req = httptest.NewRequest(http.MethodGet, "/fleet", nil)
+	// While locked: GET / redirects to /lock, POST returns 423 Locked, and public /d/<slug> stays 200 OK!
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/lock?next=%2Ffleet" {
-		t.Fatalf("expected locked GET /fleet to redirect to /lock, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/lock?next=%2F" {
+		t.Fatalf("expected locked GET / to redirect to /lock, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 
 	req = httptest.NewRequest(http.MethodPost, "/fleet/hosts", strings.NewReader("name=x"))
@@ -629,12 +629,12 @@ func TestHTTPIdleLockPINUnlockAndPublicDashboardExemption(t *testing.T) {
 		t.Fatalf("POST /account/unlock pin failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// GET /fleet is accessible again.
-	req = httptest.NewRequest(http.MethodGet, "/fleet", nil)
+	// The home page is accessible again.
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK on /fleet after PIN unlock, got %d", rec.Code)
+		t.Fatalf("expected 200 OK on / after PIN unlock, got %d", rec.Code)
 	}
 }

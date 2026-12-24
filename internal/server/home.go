@@ -1,0 +1,789 @@
+package server
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/grunclepug/backplane/internal/fleet"
+	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/views"
+)
+
+// tendPatience is how long tend may fail to answer before that needs a look.
+const tendPatience = 3 * time.Hour
+
+// homeInput is everything the home page is worked out from.
+type homeInput struct {
+	now       time.Time
+	hosts     []store.ManagedHostWithStatus
+	runs      map[int64]store.HostRuns
+	actions   []store.FleetJob // newest approval per AUR change and restart per service, oldest first
+	approved  map[string]bool
+	incidents []store.AlertEvent
+	live      map[int64]fleet.LiveStageProgress
+	next      fleet.Window
+}
+
+// homeMachine is a machine that takes part, with what is known about it.
+type homeMachine struct {
+	store.ManagedHostWithStatus
+	v      fleet.HostVerdict
+	runs   store.HostRuns
+	missed bool // there is an incident because it wasn't updated
+}
+
+func (m homeMachine) reachable() bool { return m.Snapshot != nil && m.Snapshot.Reachable }
+func (m homeMachine) nightly() bool   { return m.Host.AutoUpdateSince != nil }
+func (m homeMachine) off() bool {
+	return m.Snapshot != nil && !m.Snapshot.Reachable && !m.Snapshot.Answered
+}
+
+// buildHome turns the state on record into decisions and one line per machine.
+func buildHome(in homeInput) views.HomeData {
+	in.now = in.now.Local()
+	var data views.HomeData
+
+	var machines []homeMachine
+	var checked []store.ManagedHostWithStatus // those whose AUR changes can be asked about
+	missed := map[int64]bool{}
+	for _, a := range in.incidents {
+		if id, update := fleetIncident(a.SourceKey); update {
+			missed[id] = true
+		}
+	}
+	for _, h := range in.hosts {
+		var live *fleet.LiveStageProgress
+		if p, ok := in.live[h.Host.ID]; ok {
+			live = &p
+		}
+		m := homeMachine{h, fleet.EvaluateHost(h, in.approved, live), in.runs[h.Host.ID], missed[h.Host.ID]}
+		data.Machines = append(data.Machines, machineLine(m, in.now, in.next))
+		if h.Host.Enabled && h.Host.RackMode != "blueprint" {
+			machines = append(machines, m)
+			if m.nightly() {
+				data.Nightly = nightlyText(in.now, in.next)
+			}
+			if !h.Host.NeedsReconcile {
+				checked = append(checked, h)
+			}
+		}
+	}
+	byID := make(map[int64]homeMachine, len(machines))
+	for _, m := range machines {
+		byID[m.Host.ID] = m
+	}
+
+	aur, restarts, underWay := latestActions(in.actions)
+	var lost, blocked, dotfiles, arcus, services []views.HomeAsk
+	explained := map[int64]bool{} // machines with a decision that says why no update can run
+	for _, a := range in.incidents {
+		if id, update := fleetIncident(a.SourceKey); id != 0 && !update {
+			explained[id] = true
+		}
+	}
+	for _, m := range machines {
+		if m.Host.NeedsReconcile {
+			lost = append(lost, askLost(m))
+			explained[m.Host.ID] = true
+			continue
+		}
+		if !m.reachable() {
+			if ask, ok := askUnchecked(m, in.now); ok {
+				blocked = append(blocked, ask)
+			}
+			continue
+		}
+		if ask, ok := askBlocked(m, in.now); ok {
+			blocked = append(blocked, ask)
+			explained[m.Host.ID] = true
+		} else if arcusSudoMissing(m) {
+			// Updates still run, so this explains no missed one.
+			blocked = append(blocked, views.HomeAsk{
+				ID: fmt.Sprintf("blocked-%d", m.Host.ID), Kind: "blocked", HostID: m.Host.ID,
+				Title:  "arcus can't change the setup of " + m.Host.Name + ": its sudo rule is missing or outdated",
+				Detail: "Packages still update. The README shows the line to add to /etc/sudoers.d/tend.",
+			})
+		}
+		if m.v.DotProblem != "" {
+			dotfiles = append(dotfiles, askDotfiles(m))
+			explained[m.Host.ID] = explained[m.Host.ID] || m.v.UpdateMode == ""
+		} else if setupToReview(m.v) {
+			arcus = append(arcus, askArcus(m))
+		}
+		if m.Host.AllowRemoteApply && m.v.HasTend && !m.v.TendSchemaUnsupported && m.v.TendConfigError == "" {
+			for _, svc := range m.v.ServicesPending {
+				if job := restarts[restartKey(m.Host.ID, svc.Name)]; !job.IsActiveStatus() {
+					services = append(services, askRestart(m, svc, job))
+				}
+			}
+		}
+	}
+
+	var handled []string
+	offered := map[int64]bool{} // machines whose update is offered with the incident about it
+	for _, a := range in.incidents {
+		id, update := fleetIncident(a.SourceKey)
+		m, takesPart := byID[id]
+		if id != 0 && !takesPart {
+			continue // gone or turned off, so the next look at the fleet ends the incident
+		}
+		if a.Acknowledged {
+			handled = append(handled, a.Title)
+			continue
+		}
+		ask := views.HomeAsk{ID: fmt.Sprintf("alert-%d", a.ID), Kind: "incident", Title: a.Title, Detail: a.Message, AlertID: a.ID, Link: "/probes"}
+		if id != 0 {
+			if update && (explained[id] || m.ActiveJob.Changing()) {
+				continue
+			}
+			ask.Link, ask.HostID, ask.CheckAgain = machineURL(id), id, !update
+			if update && m.v.UpdateMode != "" {
+				ask.HostIDs, offered[id] = []int64{id}, true
+			}
+		}
+		data.Asks = append(data.Asks, ask)
+	}
+	data.Asks = slices.Concat(data.Asks, lost, blocked, dotfiles, arcus)
+	for _, item := range fleet.DeduplicatePendingAUR(checked, in.approved) {
+		if job := aur[item.PkgBase+"@"+item.Commit]; item.NeedsManualReview() && !job.IsActiveStatus() {
+			data.Asks = append(data.Asks, askAUR(item, job))
+		}
+	}
+	data.Asks = append(data.Asks, services...)
+	if ask, ok := askUpdate(machines, offered); ok {
+		data.Asks = append(data.Asks, ask)
+	}
+	headline(&data, in.now, machines, underWay, handled)
+	return data
+}
+
+// latestActions splits the newest approvals and restarts by what they were for, and names those
+// that are under way.
+func latestActions(jobs []store.FleetJob) (aur, restarts map[string]store.FleetJob, underWay []string) {
+	aur, restarts = map[string]store.FleetJob{}, map[string]store.FleetJob{}
+	for _, j := range jobs {
+		if j.Kind == "tend_approve_aur" {
+			aur[j.TargetRef] = j
+		} else {
+			restarts[restartKey(j.HostID, j.TargetRef)] = j
+		}
+		if j.IsActiveStatus() {
+			text := sentence(jobText(j, nil))
+			if j.Kind == "tend_restart_service" && j.HostName != "" {
+				text += " on " + j.HostName
+			}
+			underWay = append(underWay, text+".")
+		}
+	}
+	return aur, restarts, underWay
+}
+
+func restartKey(hostID int64, service string) string { return fmt.Sprintf("%d/%s", hostID, service) }
+
+func machineURL(id int64) string { return fmt.Sprintf("/machines/%d", id) }
+
+// fleetIncident returns the machine an incident is about, and whether it says that the machine
+// wasn't updated.
+func fleetIncident(key string) (hostID int64, update bool) {
+	rest, ok := strings.CutPrefix(key, "fleet:")
+	raw, kind, _ := strings.Cut(rest, ":")
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if !ok || err != nil {
+		return 0, false
+	}
+	return id, kind == "update"
+}
+
+func askLost(m homeMachine) views.HomeAsk {
+	ask := views.HomeAsk{
+		ID: fmt.Sprintf("lost-%d", m.Host.ID), Kind: "lost", HostID: m.Host.ID,
+		Title:  "Contact with " + m.Host.Name + " was lost during the last change",
+		Detail: "Backplane doesn't know how it ended, and leaves the machine alone until it does.",
+	}
+	if !m.reachable() {
+		ask.Detail += " It can't be reached right now."
+		return ask
+	}
+	if u, at := m.LatestUnknown, m.Snapshot.CompleteAt; at != nil && (u == nil || u.FinishedAt == nil || at.After(*u.FinishedAt)) {
+		ask.Detail = "A check couldn't tell how it ended. Have a look at the machine, then mark this as settled."
+		ask.Settle = true
+	}
+	return ask
+}
+
+// askUnchecked asks for a look at a machine that answers but can't be checked, for example because
+// its host key has changed. One that has worked before gets an hour, because it may be starting up. A machine that updates
+// itself has an incident for this.
+func askUnchecked(m homeMachine, now time.Time) (views.HomeAsk, bool) {
+	s := m.Snapshot
+	workedBefore := s != nil && (s.ArcusVersion != "" || s.TendVersion != "")
+	if s == nil || !s.Answered || m.nightly() ||
+		workedBefore && s.UnreachableSince != nil && now.Sub(*s.UnreachableSince) < time.Hour {
+		return views.HomeAsk{}, false
+	}
+	return views.HomeAsk{
+		ID: fmt.Sprintf("blocked-%d", m.Host.ID), Kind: "blocked", HostID: m.Host.ID,
+		Title:  "Backplane can't check " + m.Host.Name,
+		Detail: strings.TrimSpace(fullStop(s.LastError) + " The machine is on, but it isn't updated until this works."),
+	}, true
+}
+
+// askBlocked asks for whatever keeps updates from running on a machine at all.
+func askBlocked(m homeMachine, now time.Time) (views.HomeAsk, bool) {
+	v, name := m.v, m.Host.Name
+	ask := views.HomeAsk{ID: fmt.Sprintf("blocked-%d", m.Host.ID), Kind: "blocked", HostID: m.Host.ID}
+	switch {
+	case !m.Host.AllowRemoteApply:
+		return ask, false
+	case m.Snapshot.TendSilentSince != nil:
+		// It may pass by itself, unless tend has never answered.
+		if v.HasTend && now.Sub(*m.Snapshot.TendSilentSince) < tendPatience {
+			return ask, false
+		}
+		ask.Title = "Backplane can't check " + name + ": tend doesn't answer"
+		ask.Detail = "The machine isn't updated until this works. To see why, run tend check on it."
+	case !v.HasTend && (m.Snapshot.Busy || m.Snapshot.TendLockHeld):
+		return ask, false // the check didn't get as far as tend
+	case !v.HasTend:
+		ask.Title = name + " can't be updated: tend isn't installed"
+		ask.Detail = "Install it on the machine, then check again."
+	case v.TendSchemaUnsupported:
+		ask.Title = "tend on " + name + " is too old"
+		ask.Detail = fmt.Sprintf("It has %s. Backplane needs 0.2 or newer.", m.Snapshot.TendVersion)
+	case v.TendConfigError != "":
+		ask.Title = "tend's config on " + name + " has an error"
+		ask.Detail = fullStop(v.TendConfigError)
+	case v.Features.Packages && !v.TendProxmox && !m.Snapshot.TendSudoReady:
+		ask.Title = name + " can't be updated: tend's sudo rule is missing"
+		ask.Detail = "The README shows the lines to add to /etc/sudoers.d/tend."
+		if !m.Snapshot.TendSudoProbed {
+			ask.Title = "tend's sudo rule on " + name + " hasn't been tested"
+			ask.Detail = "Checking the machine tests it."
+		}
+	default:
+		return ask, false
+	}
+	return ask, true
+}
+
+func askDotfiles(m homeMachine) views.HomeAsk {
+	v, name := m.v, m.Host.Name
+	ask := views.HomeAsk{
+		ID: fmt.Sprintf("dotfiles-%d", m.Host.ID), Kind: "dotfiles", HostID: m.Host.ID,
+		Files: v.DotDirtyFiles, Command: v.DirtySSHCommand,
+	}
+	switch {
+	case v.DotDirty:
+		ask.Title = name + " has unsaved dotfiles"
+		ask.Detail = "Commit and push them, or throw them away."
+	case v.DotDiverged:
+		ask.Title = "The dotfiles on " + name + " have diverged"
+		ask.Detail = fmt.Sprintf("It has %s of its own and misses %d.", plural(v.DotAhead, "commit"), v.DotBehind)
+	case v.DotAhead > 0:
+		ask.Title = name + " has unpushed dotfiles"
+		ask.Detail = fmt.Sprintf("Push %s so that every machine gets them.", plural(v.DotAhead, "commit"))
+	case v.DotBlockedReason != "":
+		ask.Title = "The dotfiles on " + name + " can't be updated"
+		ask.Detail = fullStop(v.DotBlockedReason)
+	default:
+		ask.Title = "The dotfiles on " + name + " couldn't be fetched"
+		ask.Detail, ask.Command, ask.CheckAgain = fullStop(m.Snapshot.DotFetchError), "", true
+	}
+	if v.UpdateMode == "os_only" {
+		ask.Detail += " Until then, only its packages are updated."
+	}
+	return ask
+}
+
+func askArcus(m homeMachine) views.HomeAsk {
+	ask := views.HomeAsk{
+		ID: fmt.Sprintf("arcus-%d", m.Host.ID), Kind: "arcus", HostID: m.Host.ID,
+		Title:  fmt.Sprintf("%s has %s to review", m.Host.Name, plural(m.v.ArcusSteps, "setup change")),
+		Detail: "They aren't applied until you have seen them.",
+	}
+	if r := m.v.ArcusReviewReasons; len(r) > 0 {
+		ask.Detail = sentence(strings.Join(r[:min(len(r), 3)], "; "))
+		if len(r) > 3 {
+			ask.Detail += fmt.Sprintf("; and %d more", len(r)-3)
+		}
+	}
+	return ask
+}
+
+func askAUR(item fleet.PendingAURItem, last store.FleetJob) views.HomeAsk {
+	ask := views.HomeAsk{ID: views.AURDrawerID(item.PkgBase, item.Commit), Kind: "aur", HostID: item.PrimaryHostID, AUR: item, Failed: failure(last)}
+	switch {
+	case len(item.Flags) > 0:
+		ask.Title = item.PkgBase + " has " + plural(len(item.Flags), "warning")
+		texts := make([]string, len(item.Flags))
+		for i, f := range item.Flags {
+			texts[i] = f.Text
+		}
+		ask.Detail = fullStop(strings.Join(texts, "; "))
+	case item.CleanBumpReason != "":
+		ask.Title = item.PkgBase + " has a change to review"
+		ask.Detail = fullStop(item.CleanBumpReason)
+	case !item.CleanBump:
+		ask.Title = item.PkgBase + " has a change to review"
+		ask.Detail = "It changed more than its version."
+	default:
+		ask.Title = item.PkgBase + " has a new version"
+		ask.Detail = "AUR updates aren't approved automatically on " + list(item.AutoApproveDisabledHosts) + "."
+	}
+	ask.Detail += " Your answer counts for every machine."
+	return ask
+}
+
+func askRestart(m homeMachine, svc fleet.TendServicePending, last store.FleetJob) views.HomeAsk {
+	ask := views.HomeAsk{
+		ID: fmt.Sprintf("restart-%d-%s", m.Host.ID, svc.Name), Kind: "restart", HostID: m.Host.ID, Service: svc.Name,
+		Title: fmt.Sprintf("%s on %s needs a restart", svc.Name, m.Host.Name), Failed: failure(last),
+	}
+	switch {
+	case svc.HaveVersion != "" && svc.WantVersion != "":
+		ask.Detail = fmt.Sprintf("%s is running, %s is installed.", svc.HaveVersion, svc.WantVersion)
+	case svc.Reason != "":
+		ask.Detail = fullStop(svc.Reason)
+	}
+	ask.Detail = strings.TrimSpace(ask.Detail + " Whatever it is doing stops.")
+	return ask
+}
+
+// askUpdate offers every update that waits for a click at once, except those offered elsewhere.
+func askUpdate(machines []homeMachine, offered map[int64]bool) (views.HomeAsk, bool) {
+	ask := views.HomeAsk{ID: "update", Kind: "update"}
+	var names, what, reasons, left []string // reasons say why only packages are updated
+	for _, m := range machines {
+		text := updatesText(m.v)
+		if m.nightly() || text == "" || byHand(m.v) || m.ActiveJob.Changing() || m.Host.NeedsReconcile || offered[m.Host.ID] {
+			continue
+		}
+		if m.v.UpdateMode == "" {
+			left = append(left, fmt.Sprintf("%s (%s)", m.Host.Name, m.v.UpdateBlocked))
+			continue
+		}
+		ask.HostIDs = append(ask.HostIDs, m.Host.ID)
+		names = append(names, m.Host.Name)
+		what = append(what, text)
+		reasons = append(reasons, "")
+		if m.v.UpdateMode == "os_only" {
+			reasons[len(reasons)-1] = m.v.UpdateBlocked
+		}
+	}
+	if len(names) == 0 {
+		return ask, false
+	}
+	if len(names) == 1 {
+		ask.Title = fmt.Sprintf("%s has %s ready", names[0], what[0])
+		if reasons[0] != "" {
+			ask.Detail = "Packages only: " + reasons[0] + "."
+		}
+	} else {
+		ask.Title = fmt.Sprintf("%s machines have updates ready", numberWord(len(names)))
+		for i, n := range names {
+			what[i] = n + ": " + what[i]
+			if reasons[i] != "" {
+				what[i] += ", packages only"
+			}
+		}
+		ask.Detail = strings.Join(what, ". ") + "."
+	}
+	if len(left) > 0 {
+		ask.Detail = strings.TrimSpace(ask.Detail + " Left out: " + strings.Join(left, ", ") + ".")
+	}
+	return ask, true
+}
+
+func headline(data *views.HomeData, now time.Time, machines []homeMachine, underWay, handled []string) {
+	var updating, off, restart []string
+	calm := len(handled) == 0
+	oldest := time.Time{}
+	for _, m := range machines {
+		switch {
+		case m.ActiveJob.Changing() && m.ActiveJob.Kind == "tend_run":
+			updating = append(updating, m.Host.Name)
+		case m.off() && !m.nightly():
+			off = append(off, m.Host.Name)
+		}
+		if m.reachable() && m.v.RebootRequired {
+			restart = append(restart, m.Host.Name)
+		}
+		if m.Snapshot != nil && (oldest.IsZero() || m.Snapshot.CheckedAt.Before(oldest)) {
+			oldest = m.Snapshot.CheckedAt
+		}
+	}
+	for _, line := range data.Machines {
+		calm = calm && (!line.Managed || line.Icon == "ok" && !line.Pending)
+	}
+	n := len(data.Asks)
+	switch {
+	case len(data.Machines) == 0 && n == 0:
+		data.Headline = "Add your first machine."
+	case n == 1:
+		data.Headline = "One thing needs you."
+	case n > 1:
+		data.Headline = numberWord(n) + " things need you."
+	case len(updating) > 0:
+		data.Headline = "Updating " + list(updating) + "."
+	case calm:
+		data.Headline = "Everything is up to date."
+	default:
+		data.Headline = "Nothing needs you."
+	}
+	if n > 0 && len(updating) > 0 {
+		data.Notes = append(data.Notes, list(updating)+verb(len(updating), " is", " are")+" updating.")
+	}
+	data.Notes = append(data.Notes, underWay...)
+	if len(restart) > 0 {
+		data.Notes = append(data.Notes, list(restart)+verb(len(restart), " finishes updating when it restarts.", " finish updating when they restart."))
+	}
+	if len(off) > 0 {
+		data.Notes = append(data.Notes, list(off)+verb(len(off), " is off and gets checked when it's back.", " are off and get checked when they're back."))
+	}
+	if len(handled) > 0 {
+		data.Notes = append(data.Notes, "You're on it: "+strings.Join(handled, "; ")+".")
+	}
+	if len(data.Notes) == 0 && calm && !oldest.IsZero() {
+		data.Notes = append(data.Notes, "Last checked "+clock(oldest, now)+".")
+	}
+}
+
+// machineLine describes one machine: a state, a line of text and what it opens to.
+func machineLine(m homeMachine, now time.Time, next fleet.Window) views.HomeMachine {
+	h, v, snap := m.Host, m.v, m.Snapshot
+	line := views.HomeMachine{
+		ID: h.ID, Name: h.Name, Nightly: m.nightly(), CanUpdate: v.UpdateMode != "",
+		RemoteApply: h.AllowRemoteApply, Managed: h.Enabled && h.RackMode != "blueprint", ByHand: byHand(v), Log: machineLog(m, now),
+	}
+	set := func(icon, text string) { line.Icon, line.Status = icon, sentence(text) }
+	switch {
+	case !h.Enabled:
+		set("off", "turned off in Backplane")
+	case h.RackMode == "blueprint":
+		set("off", "part of a planned rack")
+	case m.ActiveJob.Changing():
+		set("busy", jobText(*m.ActiveJob, v.LiveStage))
+		if m.ActiveJob.Kind == "tend_run" && v.LiveStage != nil {
+			line.Step, line.Steps = stageProgress(v.LiveStage)
+		}
+	case h.NeedsReconcile:
+		set("bad", "lost contact during the last change")
+	case snap == nil && m.ActiveJob != nil:
+		set("busy", "checking")
+	case snap == nil:
+		set("off", "not checked yet")
+	case m.off():
+		icon, text := "off", "off"
+		if m.nightly() { // it should be on, so this may as well be the network
+			icon, text = "bad", "no contact"
+		}
+		if snap.UnreachableSince != nil {
+			text += " since " + clock(*snap.UnreachableSince, now)
+		}
+		set(icon, text)
+	case !snap.Reachable:
+		set("bad", strings.TrimSuffix("can't be checked: "+snap.LastError, ": "))
+	case snap.TendUnknown && !snap.Busy:
+		set("bad", "tend didn't answer the last check")
+	case snap.Busy || snap.TendLockHeld:
+		set("busy", "something else is running on it")
+	default:
+		line.Icon, line.Status, line.Pending = settledLine(m, now, next)
+	}
+	return line
+}
+
+// settledLine describes a machine that was checked and has nothing running.
+func settledLine(m homeMachine, now time.Time, next fleet.Window) (icon, text string, pending bool) {
+	v := m.v
+	var parts []string
+	switch {
+	case !v.HasTend:
+		parts = append(parts, "tend isn't installed")
+	case v.TendSchemaUnsupported:
+		parts = append(parts, "tend is too old")
+	case v.TendConfigError != "":
+		parts = append(parts, "tend's config has an error")
+	case v.UpdateBlocked != "" && (v.HasAutomatedWork || m.Host.AllowRemoteApply && !byHand(v)) && v.UpdateBlocked != v.DotProblem:
+		parts = append(parts, v.UpdateBlocked)
+	}
+	if arcusSudoMissing(m) {
+		parts = append(parts, "arcus's sudo rule is missing or outdated")
+	}
+	if v.CheckError != "" {
+		parts = append(parts, "couldn't look for updates")
+	}
+	if v.DotProblem != "" {
+		parts = append(parts, v.DotProblem)
+	}
+	if v.TendProxmox && v.PackagesCount > 0 {
+		parts = append(parts, plural(v.PackagesCount, "update")+" to install with pveupgrade")
+	}
+	if v.DotBehind > 0 && v.DotProblem == "" && !(v.HasTend && v.Features.Dotfiles) {
+		parts = append(parts, plural(v.DotBehind, "dotfiles change")+" to get")
+	}
+	if v.AURNeedsReviewCount > 0 {
+		parts = append(parts, plural(v.AURNeedsReviewCount, "AUR change")+" to review")
+	}
+	if setupToReview(v) {
+		parts = append(parts, plural(v.ArcusSteps, "setup change")+" to review")
+	} else if v.ArcusSteps > 0 && !(v.HasTend && v.Features.Arcus) {
+		parts = append(parts, plural(v.ArcusSteps, "setup change")+" to apply")
+	}
+	for _, svc := range v.ServicesPending {
+		parts = append(parts, svc.Name+" needs a restart")
+	}
+	if v.RebootRequired {
+		parts = append(parts, "finishes updating when it restarts")
+	}
+	if len(parts) == 0 && m.missed {
+		parts = append(parts, "wasn't updated")
+	}
+	icon = "ok"
+	if len(parts) > 0 {
+		icon = "wait"
+	}
+	if work := updatesText(v); work != "" {
+		switch {
+		case m.nightly() && v.UpdateMode != "":
+			work += ", " + due(m, now, next)
+		case v.UpdateMode != "":
+			icon = "wait"
+			work += " ready"
+		default:
+			icon = "wait"
+		}
+		parts = append([]string{work}, parts...)
+	}
+	if len(parts) > 0 {
+		return icon, sentence(strings.Join(parts, ", ")), true
+	}
+	if j := m.runs.LastSucceeded; j != nil && j.FinishedAt != nil && now.Sub(*j.FinishedAt) < 20*time.Hour {
+		if j.Actor == store.ActorSchedule {
+			return "ok", "Updated itself " + clock(*j.FinishedAt, now), false
+		}
+		return "ok", "Updated " + clock(*j.FinishedAt, now), false
+	}
+	return "ok", "Up to date", false
+}
+
+// due says when the nightly update of a machine starts.
+func due(m homeMachine, now time.Time, next fleet.Window) string {
+	if !now.Before(next.Open) && !fleet.RanSince(m.ManagedHostWithStatus, m.runs, next.Open) {
+		return "due now"
+	}
+	return "due at " + next.Open.Format("15:04")
+}
+
+// nightlyText says when machines update themselves. The window that is open counts as the next.
+func nightlyText(now time.Time, next fleet.Window) string {
+	if !now.Before(next.Open) {
+		return "Tonight's updates run until " + next.Close.Format("15:04 MST") + "."
+	}
+	return "Next nightly update " + clock(next.Open, now) + next.Open.Format(" MST") + "."
+}
+
+// byHand reports whether Backplane never updates a machine, because Proxmox VE has its own way.
+func byHand(v fleet.HostVerdict) bool { return v.TendProxmox && v.Features.Packages }
+
+// setupToReview reports whether arcus holds changes back until someone has seen them. A tend
+// that can't pick out the safe ones holds back all of them.
+func setupToReview(v fleet.HostVerdict) bool {
+	return v.ArcusHasReview || v.HasTend && v.Features.Arcus && v.ArcusSteps > 0 && !v.TendSafeArcusCapable
+}
+
+// arcusSudoMissing reports whether tend's runs can't apply setup changes. An unprobed rule isn't
+// known to be missing.
+func arcusSudoMissing(m homeMachine) bool {
+	s := m.Snapshot
+	return m.Host.AllowRemoteApply && m.v.HasTend && m.v.Features.Arcus && s.ArcusVersion != "" && s.SudoProbed && !s.SudoReady
+}
+
+func machineLog(m homeMachine, now time.Time) []views.HomeLogLine {
+	var out []views.HomeLogLine
+	add := func(at time.Time, text string) {
+		out = append(out, views.HomeLogLine{At: sentence(clock(at, now)), Text: text})
+	}
+	if s := m.Snapshot; s != nil {
+		switch {
+		case s.Reachable:
+			add(s.CheckedAt, "Checked")
+		case s.Answered:
+			add(s.CheckedAt, "Couldn't be checked")
+		default:
+			add(s.CheckedAt, "Couldn't be reached")
+		}
+	}
+	last, good := m.runs.Last, m.runs.LastSucceeded
+	if last != nil && last.FinishedAt != nil && last.Status != "succeeded" {
+		text := strings.TrimSuffix("Update failed: "+last.ErrorText, ": ")
+		if last.Status == "outcome_unknown" {
+			text = "Lost contact during the update"
+		}
+		add(*last.FinishedAt, text)
+	}
+	if good != nil && good.StartedAt != nil && good.FinishedAt != nil {
+		text := "Updated in " + minutes(good.FinishedAt.Sub(*good.StartedAt))
+		if good.Action == "os_only" {
+			text += ", packages only"
+		}
+		add(*good.FinishedAt, text)
+	}
+	return out
+}
+
+// jobText says what a job is doing to its machine.
+func jobText(j store.FleetJob, live *fleet.LiveStageProgress) string {
+	switch j.Kind {
+	case "tend_run":
+		if j.Status == "queued" {
+			return "waiting to update"
+		}
+		if live != nil {
+			for _, s := range live.StepperSlots() {
+				if s.State == "active" {
+					return "updating: " + stageNames[s.Key]
+				}
+			}
+		}
+		return "updating"
+	case "tend_approve_aur":
+		pkg, _, _ := fleet.ParseTargetAUR(j.TargetRef)
+		return "approving " + pkg
+	case "tend_restart_service":
+		return "restarting " + j.TargetRef
+	case "merge_plan":
+		return "getting the latest dotfiles"
+	}
+	return "applying setup changes"
+}
+
+var stageNames = map[string]string{
+	"dot-pull": "dotfiles", "packages": "packages", "arcus": "setup", "aur": "AUR packages", "steps": "tools", "post-checks": "last checks",
+}
+
+func stageProgress(p *fleet.LiveStageProgress) (step, steps int) {
+	slots := p.StepperSlots()
+	for i, s := range slots {
+		if s.State == "active" {
+			step = i + 1
+		}
+	}
+	return step, len(slots)
+}
+
+// updatesText counts what an update would bring: "91 updates and 2 dotfiles changes". It is empty
+// when there is nothing an update could install.
+func updatesText(v fleet.HostVerdict) string {
+	full := v.DotProblem == "" && v.UpdateMode != "os_only"
+	if !v.HasAutomatedWork {
+		return ""
+	}
+	pkgs := 0
+	if v.Features.Packages && !v.TendProxmox {
+		pkgs = v.PackagesCount
+	}
+	if full && v.Features.AUR == "aurlock" {
+		pkgs += v.AURCleanAutoCount + v.AURApprovedInDotCount
+	}
+	var parts []string
+	if pkgs > 0 {
+		parts = append(parts, plural(pkgs, "update"))
+	}
+	if full && v.Features.Dotfiles && v.DotBehind > 0 {
+		parts = append(parts, plural(v.DotBehind, "dotfiles change"))
+	}
+	if full && v.Features.Arcus && v.ArcusSteps > 0 && !setupToReview(v) {
+		parts = append(parts, plural(v.ArcusSteps, "setup change"))
+	}
+	return list(parts)
+}
+
+func failure(j store.FleetJob) string {
+	switch j.Status {
+	case "failed":
+		return j.ErrorText
+	case "outcome_unknown":
+		return "contact was lost, so the result is unknown"
+	}
+	return ""
+}
+
+// clock names a moment the way someone would say it, in the server's time zone.
+func clock(t, now time.Time) string {
+	t = t.In(now.Location())
+	day := func(t time.Time) time.Time {
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	}
+	switch days := int(day(t).Sub(day(now)).Hours() / 24); {
+	case days == 0:
+		return "today at " + t.Format("15:04")
+	case days == -1:
+		return "yesterday at " + t.Format("15:04")
+	case days == 1:
+		return "tomorrow at " + t.Format("15:04")
+	case days < 0 && days > -7:
+		return t.Format("Mon 15:04")
+	}
+	return t.Format("2 Jan 15:04")
+}
+
+func minutes(d time.Duration) string {
+	if d < time.Minute {
+		return "under a minute"
+	}
+	return plural(int(d.Round(time.Minute)/time.Minute), "minute")
+}
+
+func numberWord(n int) string {
+	words := []string{"No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"}
+	if n < len(words) {
+		return words[n]
+	}
+	return strconv.Itoa(n)
+}
+
+func plural(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return fmt.Sprintf("%d %s", n, noun)
+}
+
+func verb(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// list joins words as in a sentence: "a, b and c".
+func list(items []string) string {
+	if len(items) < 2 {
+		return strings.Join(items, "")
+	}
+	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+}
+
+// fullStop makes a sentence of text that comes from a machine.
+func fullStop(s string) string {
+	if s = strings.TrimRight(sentence(s), ". "); s == "" {
+		return ""
+	}
+	return s + "."
+}
+
+// sentence starts text with a capital, unless it starts with a name of its own spelling.
+func sentence(s string) string {
+	s = strings.TrimSpace(s)
+	word, _, _ := strings.Cut(s, " ")
+	switch strings.Trim(word, ":'") {
+	case "", "tend", "tend's", "arcus", "arcus's", "aurlock", "git", "ssh", "sudo", "pkgver":
+		return s
+	}
+	r := []rune(s)
+	return strings.ToUpper(string(r[0])) + string(r[1:])
+}

@@ -243,7 +243,7 @@ func TestIncidentEscalatesAndEndsWithItsMonitor(t *testing.T) {
 	if err := st.UpdateIntegration(t.Context(), it); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := st.CountOpenIncidents(t.Context()); err != nil || n != 0 {
-		t.Fatalf("after turning the integration off: %d open, %v", n, err)
+	if got := openTitles(t, st); got != "" {
+		t.Fatalf("after turning the integration off: %q", got)
 	}
 }

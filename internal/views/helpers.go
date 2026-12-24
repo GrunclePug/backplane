@@ -16,13 +16,14 @@ import (
 // PageMeta holds shared shell metadata for authenticated pages.
 type PageMeta struct {
 	Title               string
-	Active              string // racks, fleet, dashboards, integrations, ipam, probes, audit, account
+	Active              string          // key of the page in navPages or settingsPages
+	InUse               map[string]bool // pages that can be empty and aren't
 	Username            string
 	Version             string
 	SSEURL              string
 	Flash               string
 	FlashErr            string
-	OpenAlerts          int
+	Waiting             int // decisions on the home page
 	FullBleed           bool
 	TOTPConfigured      bool
 	TOTPEnabled         bool

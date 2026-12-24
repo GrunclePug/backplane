@@ -33,6 +33,13 @@ const (
 	defaultKeepaliveStall = 90 * time.Second
 )
 
+var (
+	// ErrNotConnected marks a Run that failed before any command could reach the target.
+	ErrNotConnected = errors.New("not connected")
+	// ErrNoAnswer marks a Run whose target didn't even accept the connection.
+	ErrNoAnswer = fmt.Errorf("%w: no answer", ErrNotConnected)
+)
+
 // Target identifies a remote SSH host.
 type Target struct {
 	Address string
@@ -98,6 +105,14 @@ func NewClient(keyPath, knownHostsPath string, dialTimeout time.Duration) (*Clie
 	}, nil
 }
 
+// connectError keeps the message of its cause and also matches kind.
+type connectError struct {
+	error
+	kind error
+}
+
+func (e connectError) Unwrap() []error { return []error{e.kind, e.error} }
+
 // Run dials target, executes cmd, and returns bounded stdout/stderr.
 // For Mutation=true, dial/handshake/Start() are bounded by dialTimeout (reporting StartUncertain
 // if Start() times out or disconnects), while Wait() is not cancelled by ctx and instead relies
@@ -129,7 +144,7 @@ func (c *Client) Run(ctx context.Context, target Target, cmd string, opts ExecOp
 	dialer.Timeout = c.dialTimeout
 	rawConn, err := dialer.DialContext(startCtx, "tcp", addr)
 	if err != nil {
-		return ExecResult{}, fmt.Errorf("ssh dial %s: %w", addr, err)
+		return ExecResult{}, connectError{fmt.Errorf("ssh dial %s: %w", addr, err), ErrNoAnswer}
 	}
 
 	hostKeyAlgos := hostKeyAlgorithmsFor(hostKeyCB, target.Address, port, rawConn.RemoteAddr())
@@ -151,14 +166,14 @@ func (c *Client) Run(ctx context.Context, target Target, cmd string, opts ExecOp
 	cConn, chans, reqs, err := xssh.NewClientConn(rawConn, addr, sshCfg)
 	if err != nil {
 		_ = rawConn.Close()
-		return ExecResult{}, fmt.Errorf("ssh handshake %s: %w", addr, err)
+		return ExecResult{}, connectError{fmt.Errorf("ssh handshake %s: %w", addr, err), ErrNotConnected}
 	}
 	client := xssh.NewClient(cConn, chans, reqs)
 	defer func() { _ = client.Close() }()
 
 	sess, err := client.NewSession()
 	if err != nil {
-		return ExecResult{}, fmt.Errorf("ssh new session %s: %w", addr, err)
+		return ExecResult{}, connectError{fmt.Errorf("ssh new session %s: %w", addr, err), ErrNotConnected}
 	}
 	defer func() { _ = sess.Close() }()
 

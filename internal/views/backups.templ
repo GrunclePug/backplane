@@ -59,7 +59,7 @@ templ BackupsPage(meta PageMeta, data BackupsViewData) {
 				<div class="font-mono text-[15px] font-semibold text-ink tabular mt-0.5">{ fmt.Sprintf("%d / %d", data.Counts.Devices, data.Counts.Cables) }</div>
 			</div>
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">
-				<div class="text-[11px] text-mute">Fleet Hosts</div>
+				<div class="text-[11px] text-mute">Machines</div>
 				<div class="font-mono text-[15px] font-semibold text-ink tabular mt-0.5">{ strconv.Itoa(data.Counts.ManagedHosts) }</div>
 			</div>
 			<div class="rounded-md border border-line bg-panel px-3.5 py-2.5">

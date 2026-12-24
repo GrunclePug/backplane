@@ -30,7 +30,7 @@ func TestEvaluateHostVerdictsAndEligibility(t *testing.T) {
 		TendJSON: `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","lock_held":false}`,
 	}
 	vClean := EvaluateHost(store.ManagedHostWithStatus{Host: baseHost, Snapshot: cleanSnap}, nil, nil)
-	if vClean.State != "clean" || vClean.Tone != "green" || vClean.UpdateEligible || !vClean.CanRunTendFull {
+	if vClean.State != "clean" || vClean.Tone != "green" || vClean.UpdateEligible || vClean.UpdateMode != "full" {
 		t.Fatalf("expected clean verdict, got %+v", vClean)
 	}
 
@@ -45,26 +45,26 @@ func TestEvaluateHostVerdictsAndEligibility(t *testing.T) {
 		t.Fatalf("expected ready verdict pinned to upstream, got %+v", vReady)
 	}
 
-	// 3. Dirty host with OS packages -> amber / !UpdateEligible / OSOnlyEligible (T2 Option B)
+	// 3. Dirty host with OS packages -> amber, and an update leaves the dotfiles alone
 	dirtySnap := *cleanSnap
 	dirtySnap.TendPackagesCount = 4
 	dirtySnap.DotDirty = true
 	dirtySnap.DotDirtyFiles = " M config/arcus/host.toml\n?? config/arcus/new.toml"
 	dirtySnap.TendJSON = `{"schema_version":2,"tend_version":"0.3.0","features":{"packages":true,"dotfiles":true,"arcus":true,"aur":"aurlock"},"os_backend":"pacman","packages_count":4,"dot":{"tracked":true,"dirty":true,"dirty_files":[" M config/arcus/host.toml","?? config/arcus/new.toml"]},"lock_held":false}`
 	vDirty := EvaluateHost(store.ManagedHostWithStatus{Host: baseHost, Snapshot: &dirtySnap}, nil, nil)
-	if vDirty.State != "dirty" || vDirty.Tone != "amber" || vDirty.UpdateEligible || !vDirty.OSOnlyEligible || len(vDirty.DotDirtyFiles) != 2 || vDirty.PinnedDotRev != "" {
-		t.Fatalf("expected dirty verdict with OSOnlyEligible and dirty files, got %+v", vDirty)
+	if vDirty.State != "dirty" || vDirty.Tone != "amber" || !vDirty.UpdateEligible || vDirty.UpdateMode != "os_only" || len(vDirty.DotDirtyFiles) != 2 || vDirty.PinnedDotRev != "" {
+		t.Fatalf("expected dirty verdict with an OS-only update and dirty files, got %+v", vDirty)
 	}
 	if !strings.Contains(vDirty.DirtySSHCommand, "/opt/dot") {
 		t.Fatalf("expected DirtySSHCommand using snapshot dot_repo_root, got %q", vDirty.DirtySSHCommand)
 	}
 
-	// 4. Unsupported Schema v1 host -> red / error / !CanRunTendFull (K3)
+	// 4. Unsupported Schema v1 host -> red / error / no update
 	v1Snap := *cleanSnap
 	v1Snap.TendVersion = "0.1.0"
 	v1Snap.TendJSON = `{"schema_version":1,"tend_version":"0.1.0","lock_held":false}`
 	vOld := EvaluateHost(store.ManagedHostWithStatus{Host: baseHost, Snapshot: &v1Snap}, nil, nil)
-	if vOld.State != "error" || vOld.Tone != "red" || !vOld.TendSchemaUnsupported || vOld.CanRunTendFull {
+	if vOld.State != "error" || vOld.Tone != "red" || !vOld.TendSchemaUnsupported || vOld.UpdateMode != "" {
 		t.Fatalf("expected Schema v1 error verdict, got %+v", vOld)
 	}
 
@@ -82,7 +82,7 @@ func TestEvaluateHostVerdictsAndEligibility(t *testing.T) {
 	docSnap.DoctorIssues = 2
 	docSnap.DoctorRepairable = 1
 	vDoc := EvaluateHost(store.ManagedHostWithStatus{Host: baseHost, Snapshot: &docSnap}, nil, nil)
-	if vDoc.State != "review" || vDoc.Label != "Needs review" || vDoc.Tone != "amber" || !vDoc.NeedsHumanAction || vDoc.DoctorIssues != 2 || vDoc.DoctorRepairable != 1 || vDoc.UpdateEligible || !vDoc.CanRunTendFull {
+	if vDoc.State != "review" || vDoc.Label != "Needs review" || vDoc.Tone != "amber" || !vDoc.NeedsHumanAction || vDoc.DoctorIssues != 2 || vDoc.DoctorRepairable != 1 || vDoc.UpdateEligible || vDoc.UpdateMode != "full" {
 		t.Fatalf("expected doctor-only review verdict, got %+v", vDoc)
 	}
 

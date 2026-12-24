@@ -145,9 +145,9 @@ func TestFleetFullWorkflow_StatusFetchMergePlanApplyAndReconcile(t *testing.T) {
 	}
 
 	// 1. Check with probeSudo=true sets sudo_ready=true and dot_repo_root.
-	jCheck, err := coord.EnqueueCheck(ctx, host.ID, "admin", "", true)
+	jCheck, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
 	if err != nil {
-		t.Fatalf("EnqueueCheck: %v", err)
+		t.Fatalf("EnqueueRefresh: %v", err)
 	}
 	if res := waitJobTerminal(t, st, jCheck.ID); res.Status != "succeeded" {
 		t.Fatalf("status job failed: %+v", res)
@@ -157,14 +157,9 @@ func TestFleetFullWorkflow_StatusFetchMergePlanApplyAndReconcile(t *testing.T) {
 		t.Fatalf("unexpected snapshot: %+v", snap)
 	}
 
-	// 2. Fetch discovers shaAfter.
-	jFetch, err := coord.EnqueueFetch(ctx, host.ID, "admin", "")
-	if err != nil {
-		t.Fatalf("EnqueueFetch: %v", err)
-	}
-	rFetch := waitJobTerminal(t, st, jFetch.ID)
-	if rFetch.Status != "succeeded" || rFetch.DotCommitAfter != shaAfter {
-		t.Fatalf("fetch failed: %+v", rFetch)
+	// 2. The check fetched too, and discovered shaAfter.
+	if snap.DotUpstreamCommit != shaAfter {
+		t.Fatalf("upstream = %s, want %s", snap.DotUpstreamCommit, shaAfter)
 	}
 
 	// 3. Merge & Plan merges pinned shaAfter and produces an unconsumed preview matching the bumped mutation_seq!
@@ -214,7 +209,7 @@ func TestFleetDetachMarksOutcomeUnknownAndRequiresFreshReconcile(t *testing.T) {
 			b, _ := json.Marshal(st)
 			return bpssh.ExecResult{Stdout: string(b)}, nil
 		}
-		if strings.HasPrefix(cmd, TendBinaryPackage+" ") || strings.HasPrefix(cmd, TendBinaryLocal+" ") {
+		if strings.HasPrefix(cmd, TendBinaryPackage+" ") || strings.HasPrefix(cmd, TendBinaryLocal+" ") || strings.Contains(opts.Stdin, "fetch --prune") {
 			return bpssh.ExecResult{ExitCode: 127, Stderr: "not found"}, errors.New("exit status 127")
 		}
 		if opts.OnDetachReady != nil {
@@ -276,9 +271,9 @@ func TestFleetDetachMarksOutcomeUnknownAndRequiresFreshReconcile(t *testing.T) {
 
 	// Run fresh check after outcome_unknown, then clear reconcile succeeds.
 	time.Sleep(15 * time.Millisecond)
-	jCheck, err := coord.EnqueueCheck(ctx, host.ID, "admin", "", true)
+	jCheck, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
 	if err != nil {
-		t.Fatalf("EnqueueCheck: %v", err)
+		t.Fatalf("EnqueueRefresh: %v", err)
 	}
 	if r := waitJobTerminal(t, st, jCheck.ID); r.Status != "succeeded" {
 		t.Fatalf("post-detach check failed: %+v", r)

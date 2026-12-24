@@ -224,8 +224,9 @@ func (s *Server) handleAckAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.AcknowledgeAlert(r.Context(), id); err != nil {
-		redirectWithMsg(w, r, "/probes", "err", err.Error())
+		fleetActionReply(w, r, "/probes", "err", err.Error())
 		return
 	}
-	http.Redirect(w, r, "/probes", http.StatusSeeOther)
+	s.broker.Publish("alerts", "acknowledged")
+	fleetActionReply(w, r, "/probes", "ok", "")
 }

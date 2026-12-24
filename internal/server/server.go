@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/a-h/templ"
@@ -37,21 +36,19 @@ const ctxSessionKey ctxKey = "session"
 
 // Server holds shared dependencies for HTTP handlers.
 type Server struct {
-	cfg                config.Config
-	store              *store.Store
-	ints               *integrations.Manager
-	mon                *monitor.Runner
-	fleet              *fleet.Coordinator
-	broker             *events.Broker
-	logger             *slog.Logger
-	version            string
-	loginLimiter       *loginRateLimiter
-	passwordLimiter    *loginRateLimiter
-	totpLimiter        *loginRateLimiter
-	fleetAutoRefreshMu sync.Mutex
-	fleetAutoRefreshAt map[int64]time.Time
-	mux                *http.ServeMux
-	handler            http.Handler
+	cfg             config.Config
+	store           *store.Store
+	ints            *integrations.Manager
+	mon             *monitor.Runner
+	fleet           *fleet.Coordinator
+	broker          *events.Broker
+	logger          *slog.Logger
+	version         string
+	loginLimiter    *loginRateLimiter
+	passwordLimiter *loginRateLimiter
+	totpLimiter     *loginRateLimiter
+	mux             *http.ServeMux
+	handler         http.Handler
 }
 
 // New wires routes and middleware into a ready-to-serve Server.
@@ -65,19 +62,18 @@ func New(
 	version string,
 ) *Server {
 	s := &Server{
-		cfg:                cfg,
-		store:              st,
-		ints:               ints,
-		mon:                mon,
-		fleet:              fleet.NewCoordinator(cfg, st, nil, broker, logger),
-		broker:             broker,
-		logger:             logger,
-		version:            version,
-		loginLimiter:       newLoginRateLimiter(10, 5*time.Minute),
-		passwordLimiter:    newLoginRateLimiter(5, 5*time.Minute),
-		totpLimiter:        newLoginRateLimiter(5, 5*time.Minute),
-		fleetAutoRefreshAt: make(map[int64]time.Time),
-		mux:                http.NewServeMux(),
+		cfg:             cfg,
+		store:           st,
+		ints:            ints,
+		mon:             mon,
+		fleet:           fleet.NewCoordinator(cfg, st, nil, broker, logger),
+		broker:          broker,
+		logger:          logger,
+		version:         version,
+		loginLimiter:    newLoginRateLimiter(10, 5*time.Minute),
+		passwordLimiter: newLoginRateLimiter(5, 5*time.Minute),
+		totpLimiter:     newLoginRateLimiter(5, 5*time.Minute),
+		mux:             http.NewServeMux(),
 	}
 	s.routes()
 
@@ -130,9 +126,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /d/{slug}/fragment", s.handlePublicDashboardFragment)
 	s.mux.HandleFunc("GET /d/{slug}/events", s.handlePublicDashboardEvents)
 
-	auth("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/racks", http.StatusSeeOther)
+	auth("GET /{$}", s.handleHome)
+	auth("GET /home/fragment", s.handleHomeFragment)
+	auth("GET /machines/{id}", s.handleMachine)
+	auth("GET /machines/{id}/fragment", s.handleMachineFragment)
+	auth("GET /fleet", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/", http.StatusSeeOther) // bookmarks from before the home page
 	})
+	auth("GET /settings", s.handleSettings)
 	auth("GET /events", s.handleEvents)
 	auth("POST /account/activity", s.handleSessionActivity)
 	auth("GET /account", s.handleAccountPage)
@@ -150,20 +151,16 @@ func (s *Server) routes() {
 	auth("POST /account/sessions/revoke", s.handleRevokeSession)
 	auth("POST /account/sessions/revoke-others", s.handleRevokeOtherSessions)
 
-	// Fleet (arcus + tend) management.
-	auth("GET /fleet", s.handleFleetPage)
-	auth("GET /fleet/live-fragment", s.handleFleetLiveFragment)
+	// Machines (arcus + tend).
 	auth("POST /fleet/update", s.handleFleetUpdate)
 	auth("GET /fleet/aur/diff", s.handleFleetAURDiff)
 	auth("POST /fleet/aur/advise", s.handleFleetAURAdvise)
 	auth("POST /fleet/aur/approve", s.handleFleetAURApprove)
-	auth("GET /fleet/hosts/{id}/inspector", s.handleFleetHostInspector)
+	auth("POST /fleet/hosts/{id}/nightly", s.handleFleetNightly)
 	auth("POST /fleet/hosts/{id}/check", s.handleFleetCheckHost)
-	auth("POST /fleet/hosts/{id}/fetch", s.handleFleetFetchHost)
 	auth("POST /fleet/hosts/{id}/preview", s.handleFleetPreviewHost)
 	auth("POST /fleet/hosts/{id}/tend/restart", s.handleFleetTendRestartService)
 	auth("POST /fleet/jobs/{id}/cancel", s.handleFleetCancelJob)
-	auth("POST /fleet/batch/check", s.handleFleetBatchCheck)
 	auth("POST /fleet/hosts", s.handleFleetCreateHost)
 	auth("POST /fleet/hosts/{id}/update", s.handleFleetUpdateHost)
 	auth("POST /fleet/hosts/{id}/delete", s.handleFleetDeleteHost)
@@ -264,7 +261,7 @@ func (s *Server) routes() {
 	auth("POST /alerts/webhooks", s.handleCreateWebhook)
 	auth("POST /alerts/webhooks/{id}/test", s.handleTestWebhook)
 	auth("POST /alerts/webhooks/{id}/delete", s.handleDeleteWebhook)
-	auth("GET /alerts/badge", s.handleAlertBadge)
+	auth("GET /home/badge", s.handleHomeBadge)
 	auth("POST /alerts/{id}/ack", s.handleAckAlert)
 
 	// Dashboards.
@@ -346,9 +343,8 @@ func isPassiveBackgroundRequest(r *http.Request) bool {
 		return true
 	}
 	p := r.URL.Path
-	return p == "/events" ||
-		strings.HasSuffix(p, "/fragment") ||
-		strings.HasSuffix(p, "-fragment")
+	return p == "/events" || p == "/home/badge" ||
+		strings.HasSuffix(p, "/fragment")
 }
 
 func (s *Server) respondSessionLocked(w http.ResponseWriter, r *http.Request) {
@@ -392,29 +388,43 @@ func sessionFromContext(ctx context.Context) store.Session {
 	return store.Session{}
 }
 
-func (s *Server) openAlerts(r *http.Request) int {
-	n, err := s.store.CountOpenIncidents(r.Context())
+// waiting counts the decisions on the home page.
+func (s *Server) waiting(r *http.Request) int {
+	data, err := s.homeData(r.Context(), currentSession(r))
 	if err != nil {
-		s.logger.Warn("count open alerts", "err", err)
+		s.logger.Warn("count what needs the user", "err", err)
 	}
-	return n
+	return len(data.Asks)
 }
 
-func (s *Server) handleAlertBadge(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, http.StatusOK, views.AlertBadge(s.openAlerts(r)))
+func (s *Server) handleHomeBadge(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, http.StatusOK, views.HomeBadge(s.waiting(r)))
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, http.StatusOK, views.SettingsPage(s.pageMeta(r, "Settings", "settings")))
 }
 
 func (s *Server) pageMeta(r *http.Request, title, active string) views.PageMeta {
+	return s.pageMetaWaiting(r, title, active, s.waiting(r))
+}
+
+func (s *Server) pageMetaWaiting(r *http.Request, title, active string, waiting int) views.PageMeta {
 	sess := currentSession(r)
+	inUse, err := s.store.PagesInUse(r.Context())
+	if err != nil {
+		s.logger.Warn("load navigation", "err", err)
+	}
 	return views.PageMeta{
 		Title:               title,
 		Active:              active,
+		InUse:               inUse,
 		Username:            sess.Username,
 		Version:             s.version,
 		SSEURL:              "/events",
 		Flash:               r.URL.Query().Get("ok"),
 		FlashErr:            r.URL.Query().Get("err"),
-		OpenAlerts:          s.openAlerts(r),
+		Waiting:             waiting,
 		TOTPConfigured:      sess.TOTPConfigured,
 		TOTPEnabled:         sess.TOTPEnabled,
 		TOTPOnLogin:         sess.TOTPOnLogin,

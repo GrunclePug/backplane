@@ -1,17 +1,22 @@
 # backplane
 
-A self-hosted server rack designer, live UniFi/homelab visualizer, and control plane.
+Keeps your homelab machines up to date, and shows your racks, network and services live.
 
-![Backplane Rack Studio](docs/rack-studio.png)
+![The home page with five decisions and one line per machine](docs/home.png)
+
+![The rack studio](docs/rack-studio.png)
 
 ## Overview
 
-`backplane` combines an interactive 19-inch rack elevation and patch-cable designer with live hardware telemetry, IPAM, health probes, alerting, and public LAN kiosk displays. Bind mounted rack units to UniFi Network, Proxmox VE, and TrueNAS to see real-time switch port LEDs, PoE status, connected clients, VMs, and ZFS pool health, and execute audited actions such as PoE port power-cycles, VM power controls, and Wake-on-LAN. Live telemetry is kept in memory so background polling never churns SQLite, and Rack Studio morphs LEDs and meters in place without interrupting zoom, drag-and-drop, or patch mode. It ships as a single static pure-Go binary with embedded assets and SQLite persistence.
+`backplane` is one place to look after a homelab. It keeps your Linux machines up to date over SSH and only asks when it needs a decision. It also shows your racks, cables, addresses and services with live data from UniFi Network, Proxmox VE, TrueNAS, Prometheus and SNMP, and can act on them, for example power-cycle a PoE port or restart a VM. It ships as a single static pure-Go binary with embedded assets and SQLite persistence.
 
 ## Features
 
+* **Machines that stay up to date**: always-on machines update themselves every night and the others take one click, using [`arcus`](https://github.com/grunclepug/arcus) and [`tend`](https://github.com/grunclepug/tend) over SSH.
+* **A home page that asks only for decisions**: it lists what needs you, then one line per machine, and says so when nothing does.
+* **Reviews that count for every machine**: AUR changes show their diff, warnings and optional AI advice before you approve them once for all machines with [`aurlock`](https://github.com/grunclepug/aurlock).
 * **Interactive rack studio**: three-pane front, rear, and split front/rear U-elevation bench with multi-U drag-and-drop smart swap/reflow (including 1U nudging and full-depth rail preservation), top-anchored smart height resizing, resizable **rack monitors** and **rack shelves** that host attached/mounted child devices (e.g., Raspberry Pi behind a monitor or ISP modem on a shelf with clickable patchable ports and live telemetry), click-to-mount empty slots, searchable hardware palette with a custom template builder, zoom, keyboard shortcuts (`F`/`R`/`S`, `C`, `P`, `/`, `Esc`), and power/weight/space rollups.
-* **In-place live updates**: SSE signals re-render rack elevations, Fleet tables, and inspectors with htmx morph swaps, so port LEDs, PoE badges, LCM screens, CPU/RAM bars, and probe status dots update in place without resetting zoom, selection, drag state, or patch mode.
+* **In-place live updates**: SSE signals re-render the home page, rack elevations, and inspectors with htmx morph swaps, so port LEDs, PoE badges, LCM screens, CPU/RAM bars, and probe status dots update in place without resetting zoom, selection, drag state, or patch mode.
 * **Live patch cabling**: interactive rubber-band Bezier cable patching between physical ports with one-cable-per-port validation, one-click LLDP-discovered cable suggestions, hover cable tracing, and instant port hover telemetry cards (including SFP optical DOM RX/TX dBm and LLDP neighbors).
 * **Deep UniFi Network integration (vendor-neutral core)**: paginated official UniFi Network Integration API v1 (`X-API-Key`, auto-detecting both UniFi OS `/proxy/network/integration/v1` and self-hosted `/integration/v1` controllers) with networks/VLANs→IPAM sync, WAN uplinks, Wi-Fi broadcasts, client reconnect/block, device Locate LED, and PoE port power-cycling. Adding optional local controller credentials unlocks per-port PoE watts, SFP optical DOM metrics, LLDP neighbor cable suggestions, AP radio utilization, `USP-Plug`/`USP-PDU-Pro` live metered power outlets (cycle & on/off), PoE/port admin toggles, and real-time WebSocket event push (`/wss/s/{site}/events`). Every feature uses vendor-neutral core capabilities so non-UniFi hardware stays first-class.
 * **Unified Clients explorer (`/clients`)**: searchable wired and wireless client inventory across all network integrations with SSID, signal dBm, throughput, audited Reconnect/Block controls, and one-click jump links directly to the rack switch port.
@@ -21,8 +26,7 @@ A self-hosted server rack designer, live UniFi/homelab visualizer, and control p
 * **Site-scoped IPAM & VLANs**: numeric IPv4/IPv6 sorting, one-click Next Free IP allocation, in-place editing, live conflict detection without overwriting static/reserved allocations, and site-scoped reconciliation from live inventory.
 * **Health probes & incident alerting**: hybrid ICMP, TCP, and HTTP monitors with optional self-signed TLS skip, consecutive-failure flap damping, device-linked health badges in the rack elevation, and incidents for failed probes, unreachable integrations, offline devices, unhealthy storage pools, and TrueNAS's own warnings. The navigation shows how many are open. Discord or generic JSON webhooks are queued on disk and retried for up to a day, so an outage or restart doesn't lose them.
 * **Custom & public LAN kiosk dashboards**: compose live rack elevations, switch port strips, metric tiles with editable warning/danger thresholds, probe groups, IPAM summaries, and editable quick-link cards. Dashboards start private by default and can be toggled to read-only public LAN kiosks at `/d/<slug>` (with optional `?token=` and iframe support).
-* **Fleet (`arcus` & `tend` over SSH)**: manage Arch and Debian/Ubuntu machines running [`arcus`](https://github.com/grunclepug/arcus) and [`tend`](https://github.com/grunclepug/tend) from **Fleet** (`/fleet`) and the shared **Arcus** tab inside Rack Studio. Hosts default to read-only status, doctor, fetch, pending-update checks, and secret-safe diff previews; opted-in hosts support reviewed `-plan-hash`-bound remote apply, fast-forward dot merges, full or no-package system updates, configured service restarts, and a deduplicated Fleet-wide Pending AUR Review queue (diff inspection, on-demand cached AI advice, and typed-name approval via [`aurlock`](https://github.com/grunclepug/aurlock)).
-* **Hardened session auth, idle lock, 2FA & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login, automatic idle session locking with optional quick-unlock PIN, optional RFC 6238 TOTP 2FA (inline SVG QR enrollment, single-use recovery codes, and per-action policies under `/account` for login, unlock, Fleet mutations, and security changes and database downloads), active session revocation, per-IP and per-user rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging with entries kept for a year.
+* **Hardened session auth, idle lock, 2FA & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login, automatic idle session locking with optional quick-unlock PIN, optional RFC 6238 TOTP 2FA (inline SVG QR enrollment, single-use recovery codes, and per-action policies under `/account` for login, unlock, changes to machines, and security changes and database downloads), active session revocation, per-IP and per-user rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging with entries kept for a year.
 * **Backups, JSON export/import & SQLite snapshots**: one-click `VACUUM INTO` hot SQLite downloads, scheduled local snapshots with automatic retention pruning, a copy of the database before every schema upgrade, and portable secret-free JSON config export/import (atomic `merge` or `replace` with automatic pre-import safety snapshots) under **Backups** (`/backups`).
 * **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS (auto-detected x64/arm64 with pinned SHA-256 verification), vendored htmx 4.0.2, and SQLite via `modernc.org/sqlite`.
 
@@ -85,6 +89,8 @@ backplane -addr :9090         # override listen address
 backplane -db /path/to/bp.db  # override SQLite database path
 ```
 
+Signing in opens the home page. The navigation has Home, Racks and Settings, and adds Clients, Dashboards, Networks and Monitors once there is something in them. Settings leads to everything else, such as integrations, backups and your account.
+
 ### Configuration
 
 Settings are read from environment variables, loaded from `-env` (default `.env`) if present. Existing environment variables take precedence. Boolean values are strictly parsed (`true`/`false`/`1`/`0`).
@@ -101,55 +107,109 @@ Settings are read from environment variables, loaded from `-env` (default `.env`
 | `BACKPLANE_POLL_INTERVAL` | | `15s` | Default polling interval for external integrations |
 | `BACKPLANE_PROBE_INTERVAL` | | `30s` | Default interval for health probes |
 | `BACKPLANE_PROBE_TIMEOUT` | | `5s` | Timeout per health probe execution |
-| `BACKPLANE_HISTORY_RETENTION` | | `168h` | Retention window for probe latency history |
+| `BACKPLANE_HISTORY_RETENTION` | | `168h` | How long probe history and finished jobs are kept |
 | `BACKPLANE_DEMO_SEED` | `-demo` | `false` | Seed a sample rack and simulator feed on an empty database |
 | `BACKPLANE_BACKUP_DIR` | | `<db-dir>/backups` | Directory for scheduled and manual local SQLite snapshots |
 | `BACKPLANE_BACKUP_INTERVAL` | | `24h` | Scheduled SQLite snapshot interval (`0` disables; minimum `5m`) |
 | `BACKPLANE_BACKUP_KEEP` | | `7` | Number of local SQLite snapshots retained after pruning (`1`–`365`) |
-| `BACKPLANE_SSH_KEY_PATH` | | | Path to Backplane's SSH private key for Fleet hosts (empty disables Fleet SSH) |
+| `BACKPLANE_SSH_KEY_PATH` | | | Path to Backplane's SSH private key for your machines (empty turns checks and updates off) |
 | `BACKPLANE_SSH_KNOWN_HOSTS` | | | Path to OpenSSH `known_hosts` file (required whenever `BACKPLANE_SSH_KEY_PATH` is set) |
 | `BACKPLANE_SSH_DIAL_TIMEOUT` | | `10s` | Timeout for SSH TCP dial, handshake, and remote command start |
-| `BACKPLANE_FLEET_POLL_INTERVAL` | | `0` | Periodic background `arcus status -json` interval (`0` disables; minimum `1m`) |
-| `BACKPLANE_FLEET_READ_CONCURRENCY` | | `4` | Maximum concurrent read-only Fleet SSH jobs (updates run on up to 4 hosts at once, and never twice on the same host) |
+| `BACKPLANE_FLEET_POLL_INTERVAL` | | `1h` | How often machines are checked in the background (`0` disables; minimum `1m`) |
+| `BACKPLANE_FLEET_UPDATE_AT` | | `04:00` | When nightly updates start, as a 24-hour time |
+| `TZ` | | system | Time zone of nightly updates and of the times on the home page (in Docker it is UTC unless you set this, for example to `Europe/Paris`) |
+| `BACKPLANE_FLEET_READ_CONCURRENCY` | | `4` | How many machines are checked at once (updates run on up to 4 machines at once) |
 | `BACKPLANE_TRUSTED_PROXIES` | | | Optional comma-separated trusted reverse-proxy IPs/CIDRs for `X-Forwarded-For` rate-limit extraction |
-| `BACKPLANE_INSECURE_LOCAL_FLEET` | | `false` | Dev-only override allowing remote Fleet mutations without `BACKPLANE_SECURE_COOKIES=true` (never use in production) |
+| `BACKPLANE_INSECURE_LOCAL_FLEET` | | `false` | Dev-only override that lets Backplane change machines without `BACKPLANE_SECURE_COOKIES=true` (never use in production) |
 | | `-env` | `.env` | Path to optional `.env` file |
 | | `-reset-2fa <username>` | | CLI break-glass reset of administrator 2FA and active sessions for `<username>`, then exit |
 | | `-healthcheck` | | Probe the running instance's `/healthz` endpoint and exit `0` if healthy |
 | | `-version` | | Print version and exit |
 
-## Fleet (`arcus` & `tend`) & Security Model
+## Keeping Machines Updated
 
-Backplane can monitor and operate Linux hosts running [`arcus`](https://github.com/grunclepug/arcus) and [`tend`](https://github.com/grunclepug/tend) over SSH using pure-Go `golang.org/x/crypto/ssh`:
+Backplane updates Arch, Debian and Ubuntu machines over SSH. It runs `tend`, which installs OS packages and, where its config says so, gets the latest dotfiles, applies routine `arcus` steps, installs approved AUR updates and runs steps of your own. Proxmox VE hosts are checked, but you update them by hand with `pveupgrade`.
 
-* **Trust model**: Enabling **Allow Remote Apply** on a managed host paired with the `arcus` or `tend` AUR `sudoers` rules grants Backplane **root-equivalent execution** on that host (the same trust class as Ansible, Salt, or root SSH). Managed hosts default to **plan-only / read-only** (`allow_remote_apply = false`), where Backplane runs status, doctor, fetch, pending-update checks, and diff previews and renders validated copyable `ssh -t` commands to run interactively.
-* **Mutation gates**: Enabling remote apply or running any remote mutation requires an unlocked administrator session, per-host `allow_remote_apply` opt-in, an inline TOTP code when **Fleet mutations** 2FA is enabled under `/account`, and HTTPS transport (`BACKPLANE_SECURE_COOKIES=true`; `BACKPLANE_INSECURE_LOCAL_FLEET=true` is strictly for local development). In addition:
-  * **`Merge & Plan`** requires a tracked `dot` repository recorded by `Check` and pins the exact commit SHA from this host's latest succeeded `Fetch` (verifying expected branch and clean tree; runs as the SSH user without requiring `sudo_ready` or a prior plan hash).
-  * **`Apply` / `on` / `off` / `rollback` / batch apply** additionally require a verified `sudo_ready` probe, a clean tracked `dot` repository, a non-interactive plan, and a freshly reviewed single-use `-plan-hash`.
-  * **System updates (`tend`) & AUR review**: hosts with `/usr/bin/tend` (package-managed, e.g. Arch own-build) or `/usr/local/bin/tend` (standalone release, e.g. Debian/Ubuntu) report pending OS/AUR updates, advisories (`.pacnew`/`.dpkg-dist`, rebuilds, reboot-required, watched user service drift), and support **Full Update** (pinned to a `dot` commit; `arcus` applies only routine changes and holds the rest, unless you confirm a specific preview), **Update (no packages)**, and per-service **Restart** actions. Clean-bump AUR auto-approval (`allow_auto_approve_clean_aur`) is explicit per-host opt-in, defaults to off (and resets on backup import or SSH target change), and propagates approvals fleet-wide through `dot`. Non-clean or flagged AUR updates appear in the deduplicated **Pending AUR Review** card with diff inspection, on-demand cached AI advice, and typed package-name approval (disabled on truncated diffs in favor of copyable `ssh -t`).
-* **SSH key & `known_hosts`**: Set both `BACKPLANE_SSH_KEY_PATH` (dedicated service key, mounted read-only under `/ssh` in `docker-compose.yml` with mode `0600`) and `BACKPLANE_SSH_KNOWN_HOSTS`. Backplane never performs trust-on-first-use; verify each host's public key fingerprint out-of-band against a trusted source before adding it to `known_hosts`. Because `golang.org/x/crypto/ssh` connects directly over TCP to each host's address and port, **`~/.ssh/config` and `ProxyJump` are not used** — managed hosts must be directly reachable over LAN, VPN, or Tailscale.
-* **Remote host setup**: Install `arcus` at `/usr/local/bin/arcus` and optionally `tend` at `/usr/bin/tend` (package-managed) or `/usr/local/bin/tend` (standalone), and grant passwordless sudo only for the explicit `exec-system` operations matching the installed path on hosts where you want remote mutations:
+### Home Page
+
+The home page lists what needs you, most urgent first. A decision is one of these:
+
+| Decision | What you can do |
+| --- | --- |
+| A problem, such as a failed update or probe | **I'm on it** takes it off the list until it ends or gets worse |
+| Contact was lost during a change | **Check again**, or **Mark as settled** if a check can't tell how it ended |
+| A machine can't be updated, for example because `tend` is missing | Fix the reason it gives, then **Check again** |
+| Dotfiles with unsaved, unpushed or diverged changes | See the files, and copy the command that opens them |
+| Setup changes that `arcus` marks for review | **See the changes** opens a fresh preview, which you can apply |
+| An AUR change | **See the change** shows the diff, with **Approve** below it |
+| A service that runs an old version | **Restart** |
+| Updates that are ready | **Update now** updates all of these machines |
+
+Below that, each machine has one line. Open it for its last check and update, its own **Update now**, and the nightly switch. **Details** leads to the machine's page, with its packages, dotfiles, planned setup changes, modules, Doctor findings, jobs and settings.
+
+Every machine is checked once an hour (`BACKPLANE_FLEET_POLL_INTERVAL`). One that is off is tried every minute and checked as soon as it answers. With the interval at `0`, only you and nightly updates start checks.
+
+### Updating
+
+**Update now** starts at the click. It asks for a code only if you turned on 2FA for changes to machines.
+
+* If the dotfiles have unsaved or unpushed changes, or can't be fetched, only OS packages are updated.
+* `arcus` steps that need a review, and AUR changes you haven't approved, are left out.
+* Backplane never restarts a machine. The home page names those that finish updating with a restart.
+
+### Every Night
+
+Turn on **Update every night** for machines that are always on. From 04:00 (`BACKPLANE_FLEET_UPDATE_AT`, in the time zone `TZ`), Backplane has three hours to check each of them and update it once.
+
+* The same rules apply as for a click. Clean AUR version bumps are included if the machine approves them automatically, which is a setting on its page.
+* A machine that is off or busy is tried again every ten minutes. If the window closes first, it waits for the next night or for a click.
+* An update you start during the window is the one for that night.
+* If the dotfiles can't be fetched, it keeps trying for the first hour before it updates the packages alone.
+* The machine Backplane runs on goes last, because its update may restart Backplane. In Docker, give that machine the tag `controller` in its settings, so that Backplane knows which one it is.
+* The switch turns itself off when you disallow remote apply or change the machine's SSH target.
+
+A failed update, a night without one, and a machine with the switch on that can't be reached or checked for an hour each open an incident. It shows on the home page, goes to your webhooks, and closes by itself when the problem is gone.
+
+### AUR Changes
+
+A change waits for you if it does more than raise the version, has warnings, or if the machine doesn't approve clean version bumps automatically. Your approval is pushed with the dotfiles, so it counts for every machine, and the next update installs the package. A diff that is too large to show in full can't be approved here. Backplane shows the command to review it over SSH instead.
+
+### Adding a Machine
+
+1. Once, for the first machine: create an SSH key for Backplane and set `BACKPLANE_SSH_KEY_PATH` and `BACKPLANE_SSH_KNOWN_HOSTS`. In Docker, mount both files as `docker-compose.yml` shows.
+2. Install `arcus` at `/usr/local/bin/arcus`, and `tend` 0.3 or newer at `/usr/bin/tend` (package) or `/usr/local/bin/tend` (release binary).
+3. Allow that key to log in to the machine, and add the machine's host key to the `known_hosts` file. Compare its fingerprint on the machine itself first, because Backplane never trusts a new key on its own.
+4. For updates, add the sudo rules below, for example in `/etc/sudoers.d/tend`.
+5. Choose **Add a machine** on the home page. **Allow remote apply** lets Backplane change the machine. Without it, Backplane only checks.
+
+Backplane connects straight to the address and port you enter. It doesn't read `~/.ssh/config`, so `ProxyJump` and host aliases don't work.
 
 ```sudoers
-# arcus remote apply
-<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/arcus exec-system -stage *
+# arcus 0.23 or newer: setup changes
+<ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/arcus exec-system --proto 1 --op stage -- *
 
-# tend — Arch package-managed (/usr/bin/tend): repo upgrades only
+# tend on Arch, from a package (/usr/bin/tend): OS packages
 <ssh_user> ALL=(root) NOPASSWD: /usr/bin/tend exec-system -proto 1 -op probe
 <ssh_user> ALL=(root) NOPASSWD: /usr/bin/tend exec-system -proto 1 -op pacman-upgrade
 
-# tend — Arch optional remote AUR installs (root-equivalent; opted-in hosts only)
+# tend on Arch: AUR packages (optional, equal to root)
 <ssh_user> ALL=(root) NOPASSWD: /usr/bin/tend exec-system -proto 1 -op pacman-deps -- *
 <ssh_user> ALL=(root) NOPASSWD: /usr/bin/tend exec-system -proto 1 -op pacman-install-aur -- *
 <ssh_user> ALL=(root) NOPASSWD: /usr/bin/tend exec-system -proto 1 -op pacman-remove -- *
 
-# tend — Debian / Ubuntu standalone (/usr/local/bin/tend): repo upgrades
+# tend on Debian and Ubuntu, release binary (/usr/local/bin/tend): OS packages
 <ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/tend exec-system -proto 1 -op probe
 <ssh_user> ALL=(root) NOPASSWD: /usr/local/bin/tend exec-system -proto 1 -op apt-upgrade
 ```
 
-*(On hosts running `sudo-rs` builds that reject trailing wildcards after flags, fall back to `/usr/local/bin/arcus exec-system *` — never bare `/usr/local/bin/arcus`, `/usr/bin/tend`, or `/usr/local/bin/tend`.)*
-* **Reverse proxy**: Always terminate TLS in front of Backplane with `BACKPLANE_SECURE_COOKIES=true` when enabling Fleet mutations. If deploying behind a reverse proxy, set `BACKPLANE_TRUSTED_PROXIES` to the proxy's IP/CIDR so login rate limiting reads the right-most untrusted `X-Forwarded-For` hop instead of sharing one bucket across all users.
+If `sudo-rs` rejects a wildcard after flags, use `/usr/local/bin/arcus exec-system *`. Never allow a bare `arcus` or `tend`.
+
+### Security
+
+* **Trust**: remote apply together with these sudo rules gives Backplane as much power over a machine as root SSH access.
+* **Changes**: every change needs HTTPS (`BACKPLANE_SECURE_COOKIES=true`), remote apply for that machine, and an unlocked session, plus a 2FA code if you turned that on. Nightly updates have no session: they rest on the machine's switch and can do nothing but update. All changes are in the audit log.
+* **Setup changes**: applying a preview runs exactly the plan you saw, once. If the machine or its dotfiles changed since, you need a new preview.
+* **Reverse proxy**: terminate TLS in front of Backplane, and set `BACKPLANE_TRUSTED_PROXIES` to the proxy's address so that login rate limits count each client on its own.
 
 ## Restoring a Backup
 
@@ -166,7 +226,7 @@ Keep the file owned by the user Backplane runs as, then start Backplane again. S
 
 ## Integrations
 
-Configure, edit, and test integrations under **Integrations** in the web UI:
+Configure, edit, and test integrations under **Settings**, **Integrations**:
 
 * **UniFi Network (v1 API)**: enter your console or self-hosted controller base URL (for example `https://gateway.example.local`) and an API key created under UniFi Network Settings > Integrations. Leave Site Ref blank (or enter `default`) to auto-resolve the site UUID. Because official v1 omits per-port PoE wattage and switch-port client mappings, you may optionally configure local controller credentials to enrich ports with live PoE watts, custom port names, VLANs, and connected clients.
 * **Proxmox VE**: enter your Proxmox base URL (for example `https://pve.example.local:8006`), token ID in Username (`user@pam!tokenname`), and token secret in API Key. Uses `/cluster/resources` for cluster-aware node/VM/LXC discovery (filtering templates) and polls task UPIDs to confirm guest start, graceful shutdown, force stop, and reboot.

@@ -27,6 +27,7 @@ func TestProxmoxTaskResult(t *testing.T) {
 		message string
 	}{
 		{"finishes", []string{running, done}, 10 * time.Second, "ok", "completed"},
+		{"finishes with warnings", []string{`{"data":{"status":"stopped","exitstatus":"WARNINGS: 2"}}`}, 10 * time.Second, "ok", "completed with warnings (2)"},
 		{"one failed check doesn't matter", []string{broken, done}, 10 * time.Second, "ok", "completed"},
 		{"still running", []string{running}, time.Second, "running", "still running"},
 		{"never readable", []string{broken}, time.Second, "unknown", "no such task"},

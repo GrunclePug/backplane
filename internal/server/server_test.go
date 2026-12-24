@@ -76,7 +76,7 @@ func setupAdminCookie(t *testing.T, srv *Server) *http.Cookie {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/racks" {
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
 		t.Fatalf("setup failed: %d %s", rec.Code, rec.Body.String())
 	}
 	cookies := rec.Result().Cookies()

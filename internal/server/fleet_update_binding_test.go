@@ -16,19 +16,17 @@ import (
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-// A bound --plan-hash tells arcus that every step was reviewed. These tests follow an
-// update from what the operator is shown to the command that reaches the host, so a
-// stored preview can never be applied by a confirmation that does not name it.
-func TestFleetUpdateBindsPreviewOnlyWhenConfirmed(t *testing.T) {
+// A --plan-hash tells arcus that every step was reviewed. An update never carries one, so a
+// change that needs a review can't slip in with it, whatever previews are stored.
+func TestFleetUpdateNeverAppliesReviewedPlans(t *testing.T) {
 	const reason = "removes managed file: /etc/example.conf"
 	sha, planHash := strings.Repeat("a", 40), strings.Repeat("b", 64)
 
 	type env struct {
-		srv     *Server
-		tok     string
-		hosts   []store.ManagedHost
-		preview int64
-		cmds    chan string
+		srv   *Server
+		tok   string
+		hosts []store.ManagedHost
+		cmds  chan string
 	}
 	setup := func(t *testing.T, tendVersion string, hostCount int) env {
 		t.Helper()
@@ -86,7 +84,7 @@ func TestFleetUpdateBindsPreviewOnlyWhenConfirmed(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			e.hosts, e.preview = append(e.hosts, h), j.ID
+			e.hosts = append(e.hosts, h)
 		}
 		return e
 	}
@@ -114,57 +112,39 @@ func TestFleetUpdateBindsPreviewOnlyWhenConfirmed(t *testing.T) {
 		}
 	}
 
-	for _, hostCount := range []int{1, 2} {
-		t.Run("fleet dialog holds reviewed plans on "+strconv.Itoa(hostCount)+" host(s)", func(t *testing.T) {
-			e := setup(t, "0.3.2", hostCount)
-			page := do(e, http.MethodGet, "/fleet?no_auto_refresh=1", nil).Body.String()
-			_, modal, ok := strings.Cut(page, "data-fleet-update-modal-form")
-			if !ok {
-				t.Fatalf("update dialog has no form:\n%s", page)
-			}
-			modal, _, _ = strings.Cut(modal, "</form>")
-			if got := strings.Count(modal, "data-fleet-update-held"); got != hostCount {
-				t.Fatalf("dialog marks %d held plans, want %d:\n%s", got, hostCount, modal)
-			}
-			form := url.Values{"mode": {"full"}}
-			for _, h := range e.hosts {
-				form.Add("host_ids", strconv.FormatInt(h.ID, 10))
-			}
-			if rec := do(e, http.MethodPost, "/fleet/update", form); rec.Code != http.StatusNoContent {
-				t.Fatalf("POST /fleet/update = %d: %s", rec.Code, rec.Body.String())
-			}
-			for range hostCount {
-				cmd := nextCmd(t, e)
-				if strings.Contains(cmd, "--plan-hash") || !strings.Contains(cmd, "--apply-safe-arcus") {
-					t.Fatalf("dialog update must leave reviewed plans to arcus, got %q", cmd)
-				}
-			}
-		})
+	update := func(t *testing.T, e env, extra url.Values) {
+		t.Helper()
+		form := url.Values{}
+		for k, v := range extra {
+			form[k] = v
+		}
+		for _, h := range e.hosts {
+			form.Add("host_ids", strconv.FormatInt(h.ID, 10))
+		}
+		if rec := do(e, http.MethodPost, "/fleet/update", form); rec.Code != http.StatusNoContent {
+			t.Fatalf("POST /fleet/update = %d: %s", rec.Code, rec.Body.String())
+		}
 	}
 
-	t.Run("inspector names what a bound preview applies", func(t *testing.T) {
-		e := setup(t, "0.3.2", 1)
-		id := strconv.FormatInt(e.hosts[0].ID, 10)
-		html := do(e, http.MethodGet, "/fleet/hosts/"+id+"/inspector", nil).Body.String()
-		_, confirm, ok := strings.Cut(html, `hx-confirm="Run Update on node-1`)
-		if !ok {
-			t.Fatalf("inspector has no update confirmation:\n%s", html)
+	t.Run("two machines with reviewed plans", func(t *testing.T) {
+		e := setup(t, "0.3.2", 2)
+		page := do(e, http.MethodGet, "/", nil).Body.String()
+		for _, h := range e.hosts {
+			if !strings.Contains(page, h.Name+" has 1 setup change to review") {
+				t.Fatalf("home page doesn't ask to review the change on %s:\n%s", h.Name, page)
+			}
 		}
-		confirm, _, _ = strings.Cut(confirm, `"`)
-		if !strings.Contains(confirm, reason) {
-			t.Fatalf("confirmation does not name the reviewed change: %q", confirm)
-		}
-		do(e, http.MethodPost, "/fleet/update", url.Values{
-			"mode": {"full"}, "host_ids": {id}, "dot_rev": {sha}, "preview_job_id": {strconv.FormatInt(e.preview, 10)},
-		})
-		if cmd := nextCmd(t, e); !strings.Contains(cmd, "--plan-hash '"+planHash+"'") {
-			t.Fatalf("confirmed preview was not bound: %q", cmd)
+		update(t, e, url.Values{"preview_job_id": {"1"}, "plan_hash": {planHash}})
+		for range e.hosts {
+			if cmd := nextCmd(t, e); strings.Contains(cmd, "--plan-hash") || !strings.Contains(cmd, "--apply-safe-arcus") {
+				t.Fatalf("an update must leave reviewed plans to arcus, got %q", cmd)
+			}
 		}
 	})
 
-	t.Run("old tend never counts a preview as automatic work", func(t *testing.T) {
+	t.Run("tend without safe apply only checks arcus", func(t *testing.T) {
 		e := setup(t, "0.2.2", 1)
-		do(e, http.MethodPost, "/fleet/update", url.Values{"mode": {"full"}, "host_ids": {strconv.FormatInt(e.hosts[0].ID, 10)}})
+		update(t, e, nil)
 		if cmd := nextCmd(t, e); strings.Contains(cmd, "--plan-hash") || strings.Contains(cmd, "--apply-safe-arcus") {
 			t.Fatalf("tend without safe apply must run arcus check-only, got %q", cmd)
 		}

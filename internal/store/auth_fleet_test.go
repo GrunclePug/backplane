@@ -735,11 +735,11 @@ func TestFleetBatchAuthSurvivesIdleLockAndDirtyProxmoxGates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFleetBatch: %v", err)
 	}
-	batchJob, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, batch.ID, "run-batch-1", sha, "full", 0, nil)
+	batchJob, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, batch.ID, "run-batch-1", sha, "full")
 	if err != nil {
 		t.Fatalf("CreateTendRunJob batch: %v", err)
 	}
-	standaloneJob, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-single-1", sha, "full", 0, nil)
+	standaloneJob, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-single-1", sha, "full")
 	if err != nil {
 		t.Fatalf("CreateTendRunJob standalone: %v", err)
 	}
@@ -762,10 +762,10 @@ func TestFleetBatchAuthSurvivesIdleLockAndDirtyProxmoxGates(t *testing.T) {
 		Version: "0.3.0", TendBin: TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true,
 		DotDirtySet: true, DotDirty: true, DotDirtyFiles: " M config/arcus/foo", TendJSON: v2JSON,
 	})
-	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-dirty-full", sha, "full", 0, nil); err == nil {
+	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-dirty-full", sha, "full"); err == nil {
 		t.Fatal("expected full tend_run rejected on dirty dot")
 	}
-	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-dirty-os", "", "os_only", 0, nil); err != nil {
+	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-dirty-os", "", "os_only"); err != nil {
 		t.Fatalf("expected os_only allowed on dirty dot, got %v", err)
 	}
 
@@ -774,14 +774,14 @@ func TestFleetBatchAuthSurvivesIdleLockAndDirtyProxmoxGates(t *testing.T) {
 		Version: "0.3.0", TendBin: TendBinaryPackage, OSBackend: "apt", Proxmox: true, SudoProbed: true, SudoReady: true,
 		DotDirtySet: true, DotDirty: false, TendJSON: v2JSON,
 	})
-	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-pve", sha, "full", 0, nil); err == nil {
+	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-pve", sha, "full"); err == nil {
 		t.Fatal("expected Proxmox host rejected for tend_run")
 	}
 	_ = st.UpdateManagedHostTendSnapshot(ctx, host.ID, host.ConfigVersion, TendSnapshotUpdate{
 		Version: "0.1.0", TendBin: TendBinaryLocal, OSBackend: "pacman", Proxmox: false, SudoProbed: true, SudoReady: true,
 		TendJSON: `{"schema_version":1,"tend_version":"0.1.0","lock_held":false}`,
 	})
-	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-v1", sha, "full", 0, nil); err == nil {
+	if _, err := st.CreateTendRunJob(ctx, host.ID, "admin", sess.TokenHash, "", "run-v1", sha, "full"); err == nil {
 		t.Fatal("expected Schema v1 host rejected for tend_run")
 	}
 }

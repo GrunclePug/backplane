@@ -100,84 +100,6 @@ body {
   scrollbar-color: #2d333d transparent;
 }
 
-/* UniFi-inspired Slim Left Icon Rail */
-.bp-rail-item {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  color: var(--color-mute);
-  transition: color 120ms ease, background-color 120ms ease;
-}
-
-.bp-rail-item:hover {
-  color: var(--color-ink);
-  background-color: rgba(255, 255, 255, 0.055);
-}
-
-.bp-rail-item.bp-rail-active {
-  color: #60a5fa;
-  background-color: rgba(47, 124, 246, 0.14);
-}
-
-.bp-rail-item.bp-rail-active::before {
-  content: "";
-  position: absolute;
-  left: -8px;
-  top: 7px;
-  bottom: 7px;
-  width: 2.5px;
-  border-radius: 0 2px 2px 0;
-  background: var(--color-accent);
-}
-
-.bp-rail-badge {
-  position: absolute;
-  top: 0;
-  right: 0;
-  min-width: 15px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: var(--color-bad);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 15px;
-  text-align: center;
-}
-
-.bp-rail-item[data-tooltip]::after {
-  content: attr(data-tooltip);
-  position: absolute;
-  left: calc(100% + 10px);
-  top: 50%;
-  transform: translateY(-50%) translateX(-4px);
-  opacity: 0;
-  pointer-events: none;
-  white-space: nowrap;
-  padding: 5px 9px;
-  border-radius: 6px;
-  background: var(--color-raised);
-  border: 1px solid var(--color-line-strong);
-  color: var(--color-ink);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.2;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
-  transition: opacity 100ms ease, transform 100ms ease;
-  z-index: 60;
-}
-
-.bp-rail-item[data-tooltip]:hover::after,
-.bp-rail-item[data-tooltip]:focus-visible::after {
-  opacity: 1;
-  transform: translateY(-50%) translateX(0);
-}
-
 /* Rack Studio Responsive Flex Workbench */
 .studio-body {
   display: flex;
@@ -214,13 +136,6 @@ body {
 @media (min-width: 1024px) {
   #rack-studio[data-palette-collapsed="true"] .studio-palette {
     display: none;
-  }
-}
-
-@media (max-height: 600px) {
-  .bp-rail-item {
-    height: 30px;
-    width: 34px;
   }
 }
 
@@ -282,25 +197,7 @@ body {
   padding-inline: 16px;
 }
 
-/* Fleet Workbench Surfaces */
-.fleet-row {
-  cursor: pointer;
-  transition: background-color 110ms ease;
-}
-
-.fleet-row:hover {
-  background-color: rgba(255, 255, 255, 0.028);
-}
-
-.fleet-row.fleet-row-selected {
-  background-color: rgba(47, 124, 246, 0.07);
-  box-shadow: inset 2.5px 0 0 var(--color-accent);
-}
-
-.fleet-row.fleet-row-selected:hover {
-  background-color: rgba(47, 124, 246, 0.1);
-}
-
+/* Section labels on a machine's page */
 .fleet-section-label {
   font-size: 11px;
   font-weight: 500;

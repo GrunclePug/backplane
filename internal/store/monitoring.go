@@ -410,11 +410,18 @@ func (s *Store) ListAlerts(ctx context.Context, limit int) ([]AlertEvent, error)
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	return s.queryAlerts(ctx, `ORDER BY id DESC LIMIT ?`, limit)
+}
+
+// ListOpenIncidents returns the ongoing problems, critical ones first, then the oldest.
+func (s *Store) ListOpenIncidents(ctx context.Context) ([]AlertEvent, error) {
+	return s.queryAlerts(ctx, `WHERE source_key != '' AND resolved_at IS NULL ORDER BY severity != 'critical', id`)
+}
+
+func (s *Store) queryAlerts(ctx context.Context, rest string, args ...any) ([]AlertEvent, error) {
 	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, source_key, severity, source, title, message, acknowledged, resolved_at, created_at
-		 FROM alert_events ORDER BY id DESC LIMIT ?`,
-		limit,
-	)
+		 FROM alert_events `+rest, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list alerts: %w", err)
 	}

@@ -106,7 +106,15 @@ func TestUpgradeKeepsCopyOfDatabase(t *testing.T) {
 		t.Fatalf("a new database was copied: %v", err)
 	}
 	// Step back to the previous schema.
-	for _, q := range []string{`DROP TABLE alert_deliveries`, `ALTER TABLE alert_webhooks DROP COLUMN last_error`, `PRAGMA user_version = 13`} {
+	for _, q := range []string{
+		`ALTER TABLE managed_hosts DROP COLUMN auto_update_since`,
+		`ALTER TABLE fleet_batches DROP COLUMN scheduled`,
+		`ALTER TABLE managed_host_snapshots DROP COLUMN complete_at`,
+		`ALTER TABLE managed_host_snapshots DROP COLUMN tend_silent_since`,
+		`ALTER TABLE managed_host_snapshots DROP COLUMN unreachable_since`,
+		`ALTER TABLE managed_host_snapshots DROP COLUMN answered`,
+		`PRAGMA user_version = 14`,
+	} {
 		if _, err := st.write.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}

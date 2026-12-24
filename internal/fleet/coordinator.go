@@ -79,6 +79,7 @@ type Coordinator struct {
 
 	mu                sync.Mutex
 	admitMu           sync.RWMutex
+	batchMu           sync.Mutex // held while updates are being queued
 	admitStopped      bool
 	inFlight          int
 	shuttingDown      bool
@@ -86,7 +87,11 @@ type Coordinator struct {
 	hostBlocked       map[int64]bool
 	running           map[int64]*runningHandle
 	liveStages        map[int64]LiveStageProgress
+	runEnded          chan struct{} // a batch of updates is done, so its problems show at once
 	reconcileWatching map[int64]bool
+	wakeRetryAt       map[int64]time.Time // when a host whose last wake check failed may be tried again
+
+	answers func(ctx context.Context, h store.ManagedHost) bool // whether the SSH port accepts a connection
 
 	bgCtx         context.Context
 	bgCancel      context.CancelFunc
@@ -120,7 +125,10 @@ func NewCoordinator(cfg config.Config, st *store.Store, dialer bpssh.Dialer, bro
 		hostBlocked:       make(map[int64]bool),
 		running:           make(map[int64]*runningHandle),
 		liveStages:        make(map[int64]LiveStageProgress),
+		runEnded:          make(chan struct{}, 1),
 		reconcileWatching: make(map[int64]bool),
+		wakeRetryAt:       make(map[int64]time.Time),
+		answers:           answersTCP,
 		bgCtx:             bgCtx,
 		bgCancel:          bgCancel,
 	}
@@ -156,17 +164,12 @@ func (c *Coordinator) RecoverOrphans(ctx context.Context) error {
 	return nil
 }
 
-// Start runs optional periodic background status checks (never probing sudo) and periodic job pruning.
+// Start runs the minute-by-minute schedule (see tick) and periodic job pruning.
 func (c *Coordinator) Start(ctx context.Context) {
 	pruneTicker := time.NewTicker(6 * time.Hour)
 	defer pruneTicker.Stop()
-
-	var pollCh <-chan time.Time
-	if c.cfg.FleetPollInterval > 0 && c.dialer != nil {
-		pollTicker := time.NewTicker(c.cfg.FleetPollInterval)
-		defer pollTicker.Stop()
-		pollCh = pollTicker.C
-	}
+	minute := time.NewTicker(time.Minute)
+	defer minute.Stop()
 
 	for {
 		select {
@@ -180,8 +183,10 @@ func (c *Coordinator) Start(ctx context.Context) {
 			} else if n > 0 {
 				c.logger.Debug("pruned old fleet jobs", "count", n)
 			}
-		case <-pollCh:
-			c.pollAllEnabled(ctx)
+		case now := <-minute.C:
+			c.tick(ctx, now)
+		case <-c.runEnded:
+			c.tick(ctx, time.Now())
 		}
 	}
 }
@@ -203,27 +208,6 @@ func (c *Coordinator) StopAdmission() {
 func (c *Coordinator) Shutdown() {
 	c.StopAdmission()
 	c.wg.Wait()
-}
-
-func (c *Coordinator) pollAllEnabled(ctx context.Context) {
-	hosts, err := c.store.ListManagedHosts(ctx)
-	if err != nil {
-		c.logger.Warn("fleet poll list hosts", "err", err)
-		return
-	}
-	for _, h := range hosts {
-		if !h.Enabled || h.RackMode == "blueprint" {
-			continue
-		}
-		if c.isHostBusy(h.ID) {
-			continue
-		}
-		if _, err := c.EnqueueCheck(ctx, h.ID, "poller", "", false); err != nil {
-			if errors.Is(err, ErrQueueFull) || errors.Is(err, ErrShuttingDown) {
-				return
-			}
-		}
-	}
 }
 
 func (c *Coordinator) reserveSlot() error {
@@ -385,19 +369,10 @@ func (c *Coordinator) scheduleReconcileWatch(hostID int64) {
 	}()
 }
 
-// EnqueueCheck schedules a read-only offline `arcus status -json` check (used by background polling).
-// probeSudo is set true on manual checks for hosts with allow_remote_apply=true.
-func (c *Coordinator) EnqueueCheck(ctx context.Context, hostID int64, actor, batchID string, probeSudo bool) (store.FleetJob, error) {
-	return c.enqueueStatusJob(ctx, hostID, actor, batchID, probeSudo, false)
-}
-
-// EnqueueRefresh schedules a manual read-only refresh: `arcus status -json [-probe-sudo]` followed
-// automatically by a read-only `git fetch --prune` when the host has a tracked dot repository.
+// EnqueueRefresh schedules a full read-only check of a host: `arcus status`, a `git fetch` when it
+// has a tracked dot repository, and `tend check`. probeSudo also tests the sudo rules of hosts that
+// allow remote apply, which only checks someone asked for do.
 func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor, batchID string, probeSudo bool) (store.FleetJob, error) {
-	return c.enqueueStatusJob(ctx, hostID, actor, batchID, probeSudo, true)
-}
-
-func (c *Coordinator) enqueueStatusJob(ctx context.Context, hostID int64, actor, batchID string, probeSudo, refreshUpstream bool) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
@@ -415,13 +390,8 @@ func (c *Coordinator) enqueueStatusJob(ctx context.Context, hostID int64, actor,
 		return store.FleetJob{}, err
 	}
 	targetRef := ""
-	switch {
-	case probeSudo && host.AllowRemoteApply && refreshUpstream:
-		targetRef = "probe-sudo+refresh"
-	case probeSudo && host.AllowRemoteApply:
+	if probeSudo && host.AllowRemoteApply {
 		targetRef = "probe-sudo"
-	case refreshUpstream:
-		targetRef = "refresh"
 	}
 	job, err := c.store.CreateFleetJob(ctx, store.FleetJob{
 		HostID:            host.ID,
@@ -432,46 +402,6 @@ func (c *Coordinator) enqueueStatusJob(ctx context.Context, hostID int64, actor,
 		TargetRef:         targetRef,
 		HostConfigVersion: host.ConfigVersion,
 		HostMutationSeq:   host.MutationSeq,
-	})
-	if err != nil {
-		c.releaseSlot()
-		return store.FleetJob{}, err
-	}
-	c.spawn(job)
-	return job, nil
-}
-
-// EnqueueFetch schedules a read-only `git fetch --prune` check on a host's dot repo.
-func (c *Coordinator) EnqueueFetch(ctx context.Context, hostID int64, actor, batchID string) (store.FleetJob, error) {
-	if c.dialer == nil {
-		return store.FleetJob{}, ErrFleetNotConfigured
-	}
-	host, err := c.store.GetManagedHost(ctx, hostID)
-	if err != nil {
-		return store.FleetJob{}, err
-	}
-	if !host.Enabled {
-		return store.FleetJob{}, fmt.Errorf("%w: host %s is disabled", store.ErrConflict, host.Name)
-	}
-	if host.RackMode == "blueprint" {
-		return store.FleetJob{}, fmt.Errorf("%w: host %s is linked to a Blueprint rack", store.ErrConflict, host.Name)
-	}
-	snap, err := c.store.GetManagedHostSnapshot(ctx, host.ID)
-	if err != nil || !snap.DotTracked || strings.TrimSpace(snap.DotRepoRoot) == "" {
-		return store.FleetJob{}, fmt.Errorf("%w: run Check first on a host with a tracked dot git repository", store.ErrConflict)
-	}
-	if err := c.reserveSlot(); err != nil {
-		return store.FleetJob{}, err
-	}
-	job, err := c.store.CreateFleetJob(ctx, store.FleetJob{
-		HostID:            host.ID,
-		BatchID:           batchID,
-		Kind:              "fetch",
-		Actor:             actor,
-		Status:            "queued",
-		HostConfigVersion: host.ConfigVersion,
-		HostMutationSeq:   host.MutationSeq,
-		DotCommitBefore:   snap.DotCommit,
 	})
 	if err != nil {
 		c.releaseSlot()
@@ -734,7 +664,12 @@ func (c *Coordinator) runJob(job store.FleetJob) {
 	var startedJob store.FleetJob
 	var host store.ManagedHost
 	var err error
-	if isMut {
+	if job.Kind == "tend_run" {
+		err = c.planRun(c.bgCtx, job)
+	}
+	if err != nil {
+		// Refused below.
+	} else if isMut {
 		startedJob, host, err = c.store.StartMutationJob(c.bgCtx, jobID)
 	} else {
 		startedJob, host, err = c.store.StartReadJob(c.bgCtx, jobID)
@@ -789,8 +724,6 @@ func (c *Coordinator) runJob(job store.FleetJob) {
 	switch job.Kind {
 	case "status":
 		c.execStatus(runCtx, host, job)
-	case "fetch":
-		c.execFetch(runCtx, host, job)
 	case "preview":
 		c.execPreview(runCtx, host, job)
 	case "merge_plan":
@@ -834,8 +767,8 @@ func (c *Coordinator) mutOpts(h *runningHandle) bpssh.ExecOptions {
 }
 
 func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, job store.FleetJob) {
-	probeSudo := (job.TargetRef == "probe-sudo" || job.TargetRef == "probe-sudo+refresh") && host.AllowRemoteApply
-	refreshUpstream := job.TargetRef == "refresh" || job.TargetRef == "probe-sudo+refresh"
+	probeSudo := job.TargetRef == "probe-sudo" && host.AllowRemoteApply
+	started := time.Now()
 	res, err := c.dialer.Run(ctx, sshTarget(host), BuildStatusCmd(probeSudo), c.readOpts())
 	if err != nil || res.StdoutTruncated {
 		errText := formatSSHError(err, res)
@@ -847,12 +780,7 @@ func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, jo
 			status = "cancelled"
 			errText = "cancelled"
 		} else {
-			_ = c.store.UpsertManagedHostSnapshot(context.Background(), store.ManagedHostSnapshot{
-				HostID:    host.ID,
-				CheckedAt: time.Now().UTC(),
-				Reachable: false,
-				LastError: errText,
-			}, host.ConfigVersion)
+			c.markUnreachable(host, errText, !errors.Is(err, bpssh.ErrNoAnswer))
 		}
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 			Status:    status,
@@ -865,12 +793,7 @@ func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, jo
 
 	st, parseErr := ParseArcusStatus(res.Stdout)
 	if parseErr != nil {
-		_ = c.store.UpsertManagedHostSnapshot(context.Background(), store.ManagedHostSnapshot{
-			HostID:    host.ID,
-			CheckedAt: time.Now().UTC(),
-			Reachable: false,
-			LastError: parseErr.Error(),
-		}, host.ConfigVersion)
+		c.markUnreachable(host, parseErr.Error(), true)
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 			Status:    "failed",
 			StdoutLog: CapJobLog(res.Stdout),
@@ -880,21 +803,7 @@ func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, jo
 		return
 	}
 
-	snap := snapshotFromStatus(host.ID, st, res.Stdout)
-	_ = c.store.UpsertManagedHostSnapshot(context.Background(), snap, host.ConfigVersion)
-
-	// On manual Refresh, also run a read-only `git fetch --prune` while holding the host slot so
-	// upstream dot freshness (behind/ahead/incoming log/dirty files) is immediately stored on the snapshot.
-	// Fetch failures are recorded on dot_fetch_error without failing the overall status check.
-	if refreshUpstream && st.Dot.Tracked && !st.Busy && strings.TrimSpace(st.Dot.RepoRoot) != "" && ctx.Err() == nil {
-		c.runInlineDotFetch(ctx, host, st.Dot.RepoRoot)
-	}
-
-	// Gracefully probe allowlisted tend paths (/usr/bin/tend, /usr/local/bin/tend) if installed.
-	// Missing or older tend falls back cleanly to pure arcus without failing the Refresh job.
-	if !st.Busy && ctx.Err() == nil {
-		c.runInlineTendCheck(ctx, host, probeSudo)
-	}
+	c.finishCheck(ctx, host, st, res.Stdout, started, probeSudo)
 
 	_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 		Status:         "succeeded",
@@ -903,6 +812,36 @@ func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, jo
 		StdoutLog:      CapJobLog(res.Stdout),
 		StderrLog:      CapJobLog(res.Stderr),
 	})
+}
+
+// markUnreachable records a failed check. answered tells a host that can't be checked from
+// one that is off.
+func (c *Coordinator) markUnreachable(host store.ManagedHost, reason string, answered bool) {
+	_ = c.store.UpsertManagedHostSnapshot(context.Background(), store.ManagedHostSnapshot{
+		HostID:    host.ID,
+		CheckedAt: time.Now().UTC(),
+		LastError: reason,
+		Answered:  answered,
+	}, host.ConfigVersion)
+}
+
+// finishCheck stores a host's status and, unless another run holds it, adds the state of its
+// dotfiles upstream and of tend while the host slot is still held. A failed part is recorded
+// on the snapshot without failing the check. The check counts as complete once tend has
+// answered: without the dotfiles, packages can still be updated.
+func (c *Coordinator) finishCheck(ctx context.Context, host store.ManagedHost, st ArcusStatus, raw string, started time.Time, probeSudo bool) {
+	_ = c.store.UpsertManagedHostSnapshot(context.Background(), snapshotFromStatus(host.ID, st, raw), host.ConfigVersion)
+	if st.Busy {
+		return
+	}
+	if st.Dot.Tracked && strings.TrimSpace(st.Dot.RepoRoot) != "" && ctx.Err() == nil {
+		c.runInlineDotFetch(ctx, host, st.Dot.RepoRoot)
+	}
+	if ctx.Err() == nil && c.runInlineTendCheck(ctx, host, probeSudo) && ctx.Err() == nil {
+		if err := c.store.MarkHostCheckComplete(context.Background(), host.ID, host.ConfigVersion, started); err != nil {
+			c.logger.Warn("record complete check", "host", host.Name, "err", err)
+		}
+	}
 }
 
 func (c *Coordinator) runInlineDotFetch(ctx context.Context, host store.ManagedHost, dotRepoRoot string) {
@@ -986,78 +925,6 @@ func snapshotFromStatus(hostID int64, st ArcusStatus, rawJSON string) store.Mana
 	}
 }
 
-func (c *Coordinator) execFetch(ctx context.Context, host store.ManagedHost, job store.FleetJob) {
-	snap, err := c.store.GetManagedHostSnapshot(context.Background(), host.ID)
-	if err != nil || !snap.DotTracked || strings.TrimSpace(snap.DotRepoRoot) == "" {
-		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
-			Status:    "failed",
-			ErrorText: "host snapshot has no tracked dot_repo_root; run Check first",
-		})
-		return
-	}
-	script, err := BuildFetchScript(snap.DotRepoRoot)
-	if err != nil {
-		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
-			Status:    "failed",
-			ErrorText: err.Error(),
-		})
-		return
-	}
-	res, runErr := bpssh.RunShell(ctx, c.dialer, sshTarget(host), script, c.readOpts())
-	if runErr != nil || res.StdoutTruncated {
-		status := "failed"
-		errText := formatSSHError(runErr, res)
-		if res.StdoutTruncated {
-			errText = "fetch output exceeded 4 MiB limit"
-		}
-		if ctx.Err() != nil {
-			status = "cancelled"
-			errText = "cancelled"
-		} else {
-			_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, "", 0, 0, "", errText, time.Now().UTC())
-		}
-		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
-			Status:    status,
-			StdoutLog: CapJobLog(res.Stdout),
-			StderrLog: CapJobLog(res.Stderr),
-			ErrorText: errText,
-		})
-		return
-	}
-	parsed, err := ParseFetchOutput(res.Stdout)
-	if err != nil {
-		_ = c.store.UpdateManagedHostDotFetch(context.Background(), host.ID, host.ConfigVersion, "", "", "", false, "", 0, 0, "", err.Error(), time.Now().UTC())
-		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
-			Status:    "failed",
-			StdoutLog: CapJobLog(res.Stdout),
-			StderrLog: CapJobLog(res.Stderr),
-			ErrorText: err.Error(),
-		})
-		return
-	}
-	incomingJSON := ""
-	if len(parsed.IncomingLog) > 0 {
-		if b, mErr := json.Marshal(parsed.IncomingLog); mErr == nil {
-			incomingJSON = string(b)
-		}
-	}
-	_ = c.store.UpdateManagedHostDotFetch(
-		context.Background(), host.ID, host.ConfigVersion,
-		parsed.Branch, parsed.LocalCommit, parsed.UpstreamCommit,
-		parsed.Dirty, strings.Join(parsed.DirtyFiles, "\n"),
-		parsed.Behind, parsed.Ahead, incomingJSON, "", time.Now().UTC(),
-	)
-	rawParsed, _ := json.Marshal(parsed)
-	_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
-		Status:          "succeeded",
-		DotCommitBefore: parsed.LocalCommit,
-		DotCommitAfter:  parsed.UpstreamCommit,
-		PlanJSON:        string(rawParsed),
-		StdoutLog:       CapJobLog(res.Stdout),
-		StderrLog:       CapJobLog(res.Stderr),
-	})
-}
-
 func (c *Coordinator) execPreview(ctx context.Context, host store.ManagedHost, job store.FleetJob) {
 	action := job.Action
 	if action == "" {
@@ -1117,7 +984,7 @@ func (c *Coordinator) execMergePlan(ctx context.Context, host store.ManagedHost,
 	if err != nil || !snap.DotTracked || strings.TrimSpace(snap.DotRepoRoot) == "" || strings.TrimSpace(snap.StateDir) == "" {
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 			Status:    "failed",
-			ErrorText: "host snapshot missing dot_repo_root or state_dir; run Check first",
+			ErrorText: "host snapshot missing dot_repo_root or state_dir; check it first",
 		})
 		return
 	}
@@ -1367,6 +1234,7 @@ func (c *Coordinator) refreshSnapshotQuietly(ctx context.Context, host store.Man
 	// never gets cut off mid-flight and leaves tend_lock_held=1.
 	rCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	started := time.Now()
 	res, err := c.dialer.Run(rCtx, sshTarget(host), BuildStatusCmd(false), c.readOpts())
 	if err != nil || res.StdoutTruncated {
 		return
@@ -1375,13 +1243,7 @@ func (c *Coordinator) refreshSnapshotQuietly(ctx context.Context, host store.Man
 	if err != nil {
 		return
 	}
-	_ = c.store.UpsertManagedHostSnapshot(rCtx, snapshotFromStatus(host.ID, st, res.Stdout), host.ConfigVersion)
-	if st.Dot.Tracked && !st.Busy && strings.TrimSpace(st.Dot.RepoRoot) != "" && rCtx.Err() == nil {
-		c.runInlineDotFetch(rCtx, host, st.Dot.RepoRoot)
-	}
-	if !st.Busy && rCtx.Err() == nil {
-		c.runInlineTendCheck(rCtx, host, false)
-	}
+	c.finishCheck(rCtx, host, st, res.Stdout, started, false)
 }
 
 func formatSSHError(err error, res bpssh.ExecResult) string {

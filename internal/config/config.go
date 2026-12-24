@@ -38,6 +38,7 @@ type Config struct {
 	SSHKnownHosts        string
 	SSHDialTimeout       time.Duration
 	FleetPollInterval    time.Duration
+	FleetUpdateAt        time.Duration // when the nightly window opens, counted from local midnight
 	FleetReadConcurrency int
 	TrustedProxies       []netip.Prefix
 }
@@ -98,7 +99,10 @@ func Load(envFile string) (Config, error) {
 	if cfg.SSHDialTimeout, err = envDuration("BACKPLANE_SSH_DIAL_TIMEOUT", 10*time.Second); err != nil {
 		return Config{}, err
 	}
-	if cfg.FleetPollInterval, err = envDuration("BACKPLANE_FLEET_POLL_INTERVAL", 0); err != nil {
+	if cfg.FleetPollInterval, err = envDuration("BACKPLANE_FLEET_POLL_INTERVAL", time.Hour); err != nil {
+		return Config{}, err
+	}
+	if cfg.FleetUpdateAt, err = envClock("BACKPLANE_FLEET_UPDATE_AT", 4*time.Hour); err != nil {
 		return Config{}, err
 	}
 	if cfg.FleetReadConcurrency, err = envInt("BACKPLANE_FLEET_READ_CONCURRENCY", 4); err != nil {
@@ -242,6 +246,18 @@ func envDuration(key string, fallback time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("invalid %s=%q: %w", key, v, err)
 	}
 	return d, nil
+}
+
+func envClock(key string, fallback time.Duration) (time.Duration, error) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback, nil
+	}
+	t, err := time.Parse("15:04", v)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s=%q: use a 24-hour time such as 04:00", key, v)
+	}
+	return time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute, nil
 }
 
 func envInt(key string, fallback int) (int, error) {
