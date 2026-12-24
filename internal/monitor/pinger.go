@@ -107,7 +107,7 @@ func checkHTTP(ctx context.Context, target string, timeout time.Duration, expect
 }
 
 func checkTCP(ctx context.Context, target string, timeout time.Duration) Result {
-	if _, _, err := net.SplitHostPort(target); err != nil {
+	if _, _, err := net.SplitHostPort(target); err != nil || !store.PlainTarget(target) {
 		return Result{Status: "down", LossPct: 100, Err: "the target isn't host:port"}
 	}
 	const attempts = 3

@@ -258,6 +258,10 @@ func TestMistypedTargetStaysOutOfAlerts(t *testing.T) {
 		{"http", "http://user:s3#cret@127.0.0.1", "App: the address isn't a valid URL"},
 		{"http", "http://user:s3%zzcret@127.0.0.1", "App: the address isn't a valid URL"},
 		{"tcp", "http://user:s3cret@127.0.0.1/?key=s3cret", "App: the target isn't host:port"},
+		{"tcp", "127.0.0.1:1/health?key=s3cret", "App: the target isn't host:port"},
+		{"tcp", "s3cret@127.0.0.1:1", "App: the target isn't host:port"},
+		{"tcp", "127.0.0.1:1#s3cret", "App: the target isn't host:port"},
+		{"icmp", "127.0.0.1#s3cret", "App: invalid character '#' in ICMP target"},
 		{"icmp", "user:s3cret@127.0.0.1", "App: invalid character '@' in ICMP target"},
 	} {
 		st, r, _ := newAlertEnv(t)

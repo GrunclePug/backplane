@@ -43,6 +43,7 @@ type AccountViewData struct {
 	FreshRecoveryCodes  []string
 	Sessions            []store.Session
 	NextURL             string
+	LoadFailed          bool // only what is shown once is there
 }
 
 // nightPage is a page from before the app opens: the night, and one form that stands in it.
@@ -292,32 +293,40 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 					</ul>
 				</section>
 			}
-			@accountLock(data)
-			@accountTOTP(data)
-			<section>
-				<h2>Password</h2>
-				<p class="part-about">A new password signs out every other device.</p>
-				<form method="POST" action="/account/password" class="part-form">
-					<label>
-						<span class="field-label">Current password</span>
-						<input type="password" name="current_password" required autocomplete="current-password" class="field"/>
-					</label>
-					<label>
-						<span class="field-label">New password, at least 8 characters</span>
-						<input type="password" name="new_password" required minlength="8" autocomplete="new-password" class="field"/>
-					</label>
-					<label>
-						<span class="field-label">The new password again</span>
-						<input type="password" name="confirm_password" required minlength="8" autocomplete="new-password" class="field"/>
-					</label>
-					<div>
-						<button type="submit" class="btn">Change password</button>
-					</div>
-				</form>
-			</section>
-			@accountDevices(data.Sessions)
+			if data.LoadFailed {
+				<p class="part-about">Your settings could not be loaded. Backplane's log says why. <a class="underline underline-offset-2 hover:text-ink" href="/account">Try again</a> once you have saved what is above.</p>
+			} else {
+				@accountSettings(data)
+			}
 		</div>
 	}
+}
+
+templ accountSettings(data AccountViewData) {
+	@accountLock(data)
+	@accountTOTP(data)
+	<section>
+		<h2>Password</h2>
+		<p class="part-about">A new password signs out every other device.</p>
+		<form method="POST" action="/account/password" class="part-form">
+			<label>
+				<span class="field-label">Current password</span>
+				<input type="password" name="current_password" required autocomplete="current-password" class="field"/>
+			</label>
+			<label>
+				<span class="field-label">New password, at least 8 characters</span>
+				<input type="password" name="new_password" required minlength="8" autocomplete="new-password" class="field"/>
+			</label>
+			<label>
+				<span class="field-label">The new password again</span>
+				<input type="password" name="confirm_password" required minlength="8" autocomplete="new-password" class="field"/>
+			</label>
+			<div>
+				<button type="submit" class="btn">Change password</button>
+			</div>
+		</form>
+	</section>
+	@accountDevices(data.Sessions)
 }
 
 // accountAction is a slab that opens to the form for something done rarely.

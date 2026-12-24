@@ -417,7 +417,8 @@ func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, rawTok, f
 	w.Header().Set("Cache-Control", "no-store")
 	data, err := s.buildAccountView(r, rawTok)
 	if err != nil && fresh != nil {
-		s.logger.Error("load account", "err", err) // the page still has to show what it shows only once
+		s.logger.Error("load account", "err", err)
+		data.LoadFailed = true // the page still has to show what it shows only once
 	} else if err != nil {
 		http.Error(w, "load account: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -426,7 +427,9 @@ func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, rawTok, f
 		fresh(&data)
 	}
 	meta := s.pageMeta(r, "Account", "account")
-	meta.TOTPConfigured, meta.TOTPEnabled = data.TOTPConfigured, data.TOTPEnabled
+	if !data.LoadFailed {
+		meta.TOTPConfigured, meta.TOTPEnabled = data.TOTPConfigured, data.TOTPEnabled
+	}
 	if flash != "" {
 		meta.Flash = flash
 	}

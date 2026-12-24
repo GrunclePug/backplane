@@ -238,10 +238,14 @@ func TestLastSyncIsStoredOnlyOnChange(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	failure := "timeout"
+	failure := "Gateway Timeout"
 	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if failure != "" {
-			http.Error(w, failure, http.StatusInternalServerError)
+		switch failure {
+		case "Gateway Timeout":
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		case "Insufficient Storage":
+			w.WriteHeader(http.StatusInsufficientStorage)
 			return
 		}
 		_, _ = io.WriteString(w, "node_memory_MemTotal_bytes 100\nnode_memory_MemAvailable_bytes 50\nnode_uname_info{nodename=\"h\"} 1\n")
@@ -264,15 +268,15 @@ func TestLastSyncIsStoredOnlyOnChange(t *testing.T) {
 		restart bool
 		write   bool
 	}{
-		{name: "first poll fails", failure: "timeout", write: true},
-		{name: "same failure", failure: "timeout"},
+		{name: "first poll fails", failure: "Gateway Timeout", write: true},
+		{name: "same failure", failure: "Gateway Timeout"},
 		{name: "first answer", write: true},
 		{name: "still fine"},
 		{name: "still fine again"},
-		{name: "starts failing", failure: "timeout", write: true},
-		{name: "same failure again", failure: "timeout"},
-		{name: "fails after a restart", failure: "timeout", restart: true},
-		{name: "another failure", failure: "disk full", write: true},
+		{name: "starts failing", failure: "Gateway Timeout", write: true},
+		{name: "same failure again", failure: "Gateway Timeout"},
+		{name: "fails after a restart", failure: "Gateway Timeout", restart: true},
+		{name: "another failure", failure: "Insufficient Storage", write: true},
 		{name: "recovers", write: true},
 		{name: "fine after a restart", restart: true},
 	}

@@ -41,11 +41,15 @@ func (p Probe) ShownTarget() string {
 	if p.Kind == "http" {
 		return cmp.Or(BareURL(WebURL(p.Target)), p.Name)
 	}
-	if strings.ContainsAny(p.Target, "/@?") {
+	if !PlainTarget(p.Target) {
 		return p.Name
 	}
 	return p.Target
 }
+
+// PlainTarget reports whether the target of a port check or a ping has nothing in it that belongs to
+// a URL, where a password or a key could be.
+func PlainTarget(target string) bool { return !strings.ContainsAny(target, "/@?#") }
 
 // WithoutURL is the reason why a request failed, without the URL that the error repeats.
 func WithoutURL(err error) error {
