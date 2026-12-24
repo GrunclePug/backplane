@@ -325,13 +325,7 @@ func (ls *LiveStore) ListDevices(integrationID int64) []store.LiveDevice {
 		}
 	}
 	slices.SortFunc(out, func(a, b store.LiveDevice) int {
-		if a.IntegrationID != b.IntegrationID {
-			if a.IntegrationID < b.IntegrationID {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.Name, b.Name)
+		return cmp.Or(cmp.Compare(a.IntegrationID, b.IntegrationID), strings.Compare(a.Name, b.Name), strings.Compare(a.ExternalID, b.ExternalID))
 	})
 	return out
 }

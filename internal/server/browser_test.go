@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/log"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
@@ -668,6 +669,40 @@ func TestBrowser(t *testing.T) {
 		env.waitJS(t, fmt.Sprintf(`window.__swaps > %d`, before), "a live refresh after the download")
 	})
 
+	t.Run("the network map lights up the way to the gateway and leads to the rack", func(t *testing.T) {
+		// Without a window, a page only gets focus events when it's told that it has the focus.
+		if _, err := chromedp.Call(env.ctx, emulation.SetFocusEmulationEnabled, emulation.SetFocusEmulationEnabledParams{Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		env.open(t, "/topology")
+		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
+		lit := `[...document.querySelectorAll(".topo-node[data-ui-lit] .unit-name")].map((n) => n.textContent.trim()).join()`
+		env.exec(t, `(() => {
+			window.__swaps = 0;
+			document.addEventListener("htmx:after:swap", (e) => { if (e.detail?.ctx?.target?.id === "topology-live") window.__swaps++; });
+			window.__node = [...document.querySelectorAll(".topo-node")].find((n) => n.textContent.includes("nas-01"));
+			window.__node.focus();
+		})()`)
+		want := "gw-core-01,sw-agg-10g,nas-01"
+		if got := eval[string](t, env, lit); got != want {
+			t.Errorf("lit up %q, want %q", got, want)
+		}
+		env.broker.Publish("live", "")
+		env.waitJS(t, `window.__swaps > 0`, "map refreshed")
+		if got := eval[string](t, env, lit); got != want || !eval[bool](t, env, `document.activeElement === window.__node`) {
+			t.Errorf("after a refresh %q is lit up, want %q with the focus still on it", got, want)
+		}
+		env.exec(t, `window.__node.blur()`)
+		if eval[bool](t, env, `document.getElementById("topo").hasAttribute("data-ui-trace") || !!document.querySelector("[data-ui-lit]")`) {
+			t.Error("the map stays lit up")
+		}
+		env.exec(t, `window.__node.click()`)
+		env.waitJS(t, `location.pathname === "/racks/1" && document.querySelector("#inspector-panel")?.textContent.includes("nas-01")`, "the device is open in its rack")
+		if problems := env.takeProblems(); len(problems) > 0 {
+			t.Errorf("browser console/CSP problems:\n%s", strings.Join(problems, "\n"))
+		}
+	})
+
 	t.Run("a refresh leaves what is open on the home page alone", func(t *testing.T) {
 		env.open(t, "/")
 		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
@@ -863,7 +898,7 @@ func TestBrowser(t *testing.T) {
 	})
 
 	t.Run("pages load without console or CSP errors and fit the window", func(t *testing.T) {
-		for _, p := range []string{"/racks", "/racks/1?face=rear", "/racks/1?face=split", "/dashboards", "/dashboards/1", "/probes", "/ipam", "/clients", "/integrations", "/templates", "/backups", "/audit", "/account", "/settings", fmt.Sprintf("/machines/%d", studio.ID), "/"} {
+		for _, p := range []string{"/racks", "/topology", "/racks/1?face=rear", "/racks/1?face=split", "/dashboards", "/dashboards/1", "/probes", "/ipam", "/clients", "/integrations", "/templates", "/backups", "/audit", "/account", "/settings", fmt.Sprintf("/machines/%d", studio.ID), "/"} {
 			env.open(t, p)
 			want, _, _ := strings.Cut(p, "?")
 			if got := eval[string](t, env, `location.pathname`); got != want {

@@ -2795,6 +2795,144 @@ button.rack-slot-empty:focus-visible > span {
     }
   }
 
+  /* Network map: devices in columns, lines behind them */
+  .topo-frame {
+    padding: 28px 24px;
+    overflow-x: auto;
+    border-radius: 5px;
+    background: var(--color-well);
+  }
+
+  .topo {
+    position: relative;
+    margin-inline: auto;
+  }
+
+  .topo-lines {
+    position: absolute;
+    inset: 0;
+    overflow: visible;
+  }
+
+  .topo-line {
+    --line: #4a7fa8;
+  }
+
+  .topo-line[data-state="undrawn"] {
+    --line: var(--color-warn);
+  }
+
+  .topo-line[data-state="unsure"] {
+    --line: #4d6a83;
+  }
+
+  .topo-line[data-state="down"] {
+    --line: var(--color-bad);
+  }
+
+  .topo-line path {
+    fill: none;
+    stroke: var(--line);
+    stroke-width: 2;
+  }
+
+  .topo-line[data-state="undrawn"] path {
+    stroke-dasharray: 7 4;
+  }
+
+  .topo-line[data-state="unsure"] path {
+    stroke-dasharray: 2 4;
+  }
+
+  .topo-line .topo-hit {
+    stroke: transparent;
+    stroke-dasharray: none;
+    stroke-width: 14;
+  }
+
+  .topo-line text {
+    fill: var(--color-mute);
+    stroke: var(--color-well);
+    stroke-width: 5px;
+    dominant-baseline: central;
+    font-size: 13px;
+    font-stretch: 88%;
+    font-variant-numeric: tabular-nums;
+    paint-order: stroke;
+  }
+
+  .topo-node {
+    position: absolute;
+    width: 184px;
+  }
+
+  .topo-node .unit-face {
+    height: 46px;
+    border-bottom: 0;
+    border-radius: 4px;
+  }
+
+  .topo-text {
+    display: grid;
+    min-width: 0;
+    line-height: 1.25;
+  }
+
+  .topo-node .unit-status {
+    font-size: 13px;
+  }
+
+  .topo[data-ui-trace] [data-topo]:not([data-ui-lit]) {
+    opacity: 0.25;
+  }
+
+  .topo[data-ui-trace] .topo-line[data-ui-lit] text {
+    fill: var(--color-ink);
+  }
+
+  .topo-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 24px;
+    margin: 12px 0 40px;
+    color: var(--color-mute);
+    font-size: 14px;
+  }
+
+  .topo-legend li {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  @media (max-width: 767px) {
+    .topo-frame {
+      padding: 18px 14px;
+    }
+
+    .topo {
+      zoom: 0.8;
+    }
+  }
+
+  @media (max-width: 1199px) {
+    .topo-table td:not(:has(*)) {
+      display: none;
+    }
+
+    .topo-table td[data-cell="speed"] .slab-more {
+      display: inline;
+    }
+
+    .topo-table td[data-cell="speed"] span + .slab-more {
+      margin-left: 8px;
+    }
+
+    .topo-table td[data-cell="state"] {
+      width: 100%;
+    }
+  }
+
   /* Hardware templates and activity: a name on the left, its slabs on the right */
   .shelves {
     display: grid;

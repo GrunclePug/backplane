@@ -1,0 +1,165 @@
+package views
+
+import "strconv"
+
+templ TopologyPage(meta PageMeta, data TopologyData) {
+	@AppShell(meta) {
+		<a href="/racks" class="page-back">Racks</a>
+		<div class="lists">
+			@listHead("Network map", "How your devices are connected, from the gateway outwards.") {
+				if len(data.Sites) > 1 {
+					<nav class="picks" aria-label="Site">
+						for _, st := range data.Sites {
+							<a
+								href={ templ.SafeURL("/topology?site=" + strconv.FormatInt(st.ID, 10)) }
+								if st.ID == data.SiteID {
+									aria-current="true"
+								}
+							>{ st.Name }</a>
+						}
+					</nav>
+				}
+			}
+			<div
+				id="topology-live"
+				hx-get={ data.url("/topology/fragment") }
+				hx-trigger="backplane:refresh from:body"
+				hx-swap="innerMorph"
+			>
+				@TopologyFragment(data)
+			</div>
+		</div>
+	}
+}
+
+templ TopologyFragment(data TopologyData) {
+	if len(data.Nodes) == 0 {
+		<h2 class="list-title">Nothing is connected yet</h2>
+		<p class="mb-4 max-w-[60ch] text-mute">The map draws itself from the cables in your racks, and from what UniFi and SNMP switches report about their neighbours.</p>
+		<div class="flex flex-wrap gap-2">
+			<a href="/racks" class="btn">Go to your racks</a>
+			<a href="/integrations" class="btn">Connect a switch</a>
+		</div>
+	} else {
+		<div class="topo-frame" tabindex="0" role="region" aria-label="Map">
+			<div class="topo" id="topo" { topoSize(data)... }>
+				<svg class="topo-lines" width={ strconv.Itoa(data.Width) } height={ strconv.Itoa(data.Height) } aria-hidden="true">
+					for _, l := range data.Lines {
+						<a id={ l.ID } class="topo-line" data-state={ l.State } data-topo={ l.Trace } href={ templ.SafeURL(l.URL) } tabindex="-1">
+							<title>{ l.Title }</title>
+							<path class="topo-hit" d={ l.Path }></path>
+							<path d={ l.Path }></path>
+							if l.Label != "" {
+								<text x={ strconv.Itoa(l.LabelX) } y={ strconv.Itoa(l.LabelY) } text-anchor={ l.LabelAnchor }>{ l.Label }</text>
+							}
+						</a>
+					}
+				</svg>
+				for _, n := range data.Nodes {
+					<a id={ n.ID } class="unit topo-node" data-kind={ n.Kind } data-topo={ n.Trace } href={ templ.SafeURL(n.URL) } { topoAt(n)... }>
+						<span class="unit-face">
+							if n.Icon != "" {
+								@lamp(n.Icon)
+							}
+							<span class="topo-text">
+								<span class="unit-name">{ n.Name }</span>
+								if n.Status != "" {
+									<span class="unit-status">{ n.Status }</span>
+								} else if n.About != "" {
+									<span class="unit-status">{ n.About }</span>
+								}
+							</span>
+						</span>
+					</a>
+				}
+			</div>
+		</div>
+		<ul class="topo-legend">
+			for _, state := range TopoStates {
+				if data.uses(state) {
+					<li>
+						<svg width="30" height="8" aria-hidden="true"><g class="topo-line" data-state={ state }><path d="M0 4H30"></path></g></svg>
+						{ topoLegend[state] }
+					</li>
+				}
+			}
+		</ul>
+	}
+	if len(data.Loose) > 0 {
+		<h2 class="list-title">Not on the map</h2>
+		<p class="mb-10 max-w-[90ch] text-mute">
+			Nothing says how these are connected, neither a cable in a rack nor a switch:
+			for i, n := range data.Loose {
+				<a href={ templ.SafeURL(n.URL) } class="text-ink underline decoration-line-strong underline-offset-4 hover:decoration-accent">{ n.Name }</a>{ listComma(i, len(data.Loose)) }
+			}
+		</p>
+	}
+	if len(data.Links) > 0 {
+		<h2 class="list-title">Links</h2>
+		<table class="slab-table topo-table">
+			<thead>
+				<tr>
+					<th scope="col">From</th>
+					<th scope="col">To</th>
+					<th scope="col">Speed</th>
+					<th scope="col">Network</th>
+					<th scope="col">State</th>
+				</tr>
+			</thead>
+			<tbody>
+				for _, l := range data.Links {
+					<tr id={ l.ID }>
+						<td data-cell="name">
+							@topoEnd(l.A)
+						</td>
+						<td data-cell="uplink">
+							@topoEnd(l.B)
+							if len(l.Via) > 0 {
+								<p class="slab-more">through { List(l.Via) }</p>
+							}
+						</td>
+						<td data-cell="speed" class="tabular">
+							if l.SpeedMbps > 0 {
+								<span>{ FormatPortSpeed(l.SpeedMbps) }</span>
+							}
+							if len(l.Cables) > 0 {
+								<p class="slab-more">{ List(l.Cables) }</p>
+							}
+						</td>
+						<td data-cell="vlan">
+							if network := l.network(); network != "" {
+								<span>{ network }</span>
+							}
+						</td>
+						<td data-cell="state">
+							<span class="flex items-center gap-3">
+								@lamp(l.lamp())
+								{ l.says() }
+							</span>
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	}
+}
+
+templ topoEnd(e TopoEnd) {
+	<a href={ templ.SafeURL(e.URL) } class="slab-name hover:underline">{ e.Name }</a>
+	if e.PortURL != "" {
+		<a href={ templ.SafeURL(e.PortURL) } class="ml-1 text-mute underline decoration-line-strong underline-offset-4 hover:text-ink">{ e.Port }</a>
+	} else if e.Port != "" {
+		<span class="ml-1 text-mute">{ e.Port }</span>
+	}
+}
+
+// listComma goes after entry i of n in a sentence.
+func listComma(i, n int) string {
+	switch i {
+	case n - 1:
+		return "."
+	case n - 2:
+		return " and "
+	}
+	return ", "
+}

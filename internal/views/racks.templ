@@ -42,6 +42,7 @@ templ RacksIndexPage(meta PageMeta, sites []store.Site, items []RackCardItem) {
 		<div class="mb-12 flex flex-wrap items-center justify-between gap-x-8 gap-y-5">
 			<h1 class="page-title">Racks</h1>
 			<div class="relative flex flex-wrap items-center gap-2">
+				<a href="/topology" class="btn max-sm:order-3">Network map</a>
 				<a href="/templates" class="btn max-sm:order-3">Hardware templates</a>
 				<details class="max-sm:order-2 sm:relative">
 					<summary class="btn list-none">Add site</summary>
@@ -272,6 +273,7 @@ templ RackDetailPage(meta PageMeta, data RackViewData) {
 			data-rack-mode={ data.Rack.Mode }
 			data-view-face={ data.Face }
 			data-highlight-port={ strconv.FormatInt(data.HighlightPortID, 10) }
+			data-highlight-device={ strconv.FormatInt(data.HighlightDeviceID, 10) }
 			class="flex-1 min-h-0 flex flex-col"
 		>
 			<div class="studio-bar">

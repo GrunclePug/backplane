@@ -2771,17 +2771,34 @@
     initLockAndAuthControls();
     document.documentElement.dataset.bpReady = "1";
 
-    // Auto-focus and inspect a port linked from /clients (?highlight_port=<id>).
-    const studio = document.getElementById("rack-studio");
-    const hlPort = studio?.dataset?.highlightPort;
-    if (hlPort && hlPort !== "0") {
-      const btn = document.querySelector(`[data-port-id="${hlPort}"]`);
-      if (btn) {
-        btn.scrollIntoView({ behavior: "smooth", block: "center" });
-        btn.click();
-      }
+    // Show and inspect what a link leads to (?highlight_port=<id> or ?highlight_device=<id>).
+    const { highlightPort, highlightDevice } = document.getElementById("rack-studio")?.dataset || {};
+    const linked =
+      (Number(highlightPort) && document.querySelector(`[data-port-id="${highlightPort}"]`)) ||
+      (Number(highlightDevice) && document.querySelector(`:is(.rack-device-unit, [data-child-device-id])[data-device-id="${highlightDevice}"]`));
+    if (linked) {
+      linked.scrollIntoView({ behavior: "smooth", block: "center" });
+      linked.click();
     }
   });
+
+  // Network map: what the pointer or the keyboard is on lights up with its links and its way to the gateway.
+  function traceTopology(el) {
+    const map = document.getElementById("topo");
+    if (!map) return;
+    const lit = new Set((el?.dataset.topo || "").split(" "));
+    map.toggleAttribute("data-ui-trace", !!el);
+    map.querySelectorAll("[data-topo]").forEach((part) => part.toggleAttribute("data-ui-lit", lit.has(part.id)));
+  }
+  for (const [on, off] of [["pointerover", "pointerout"], ["focusin", "focusout"]]) {
+    document.addEventListener(on, (e) => {
+      const el = e.target.closest?.("#topo [data-topo]");
+      if (el) traceTopology(el);
+    });
+    document.addEventListener(off, (e) => {
+      if (e.target.closest?.("#topo [data-topo]")) traceTopology(null);
+    });
+  }
 
   // HX-Trigger events fire on the request's source element, or on document when the swap removed it,
   // so listen on document. bpRackDirty: an inspector mutation changed the rack; morph the elevation.
@@ -2871,6 +2888,7 @@
     if (target && (target.id === "rack-elevations-live" || target.querySelector?.("[data-rack-canvas]"))) {
       afterElevationSwap();
     }
+    if (target?.id === "topology-live") traceTopology(document.querySelector("#topo [data-topo]:is(:hover, :focus)"));
   });
 
   // htmx 4 swaps 4xx/5xx by default; the htmx-config meta tag restores no-swap for them, and this

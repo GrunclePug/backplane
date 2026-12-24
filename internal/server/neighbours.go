@@ -44,6 +44,8 @@ type netLink struct {
 	a, b   netPort
 	mbps   int
 	source string // lldp, uplink
+	stale  bool   // the integration that said so doesn't answer now
+	shared bool   // others are on the same port, so something is in between
 }
 
 // netDevices finds the devices of a site by what others call them.
@@ -252,6 +254,12 @@ func (n *netDevices) at(key liveKey, idx int) netPort {
 	return netPort{d, 0}
 }
 
+// stale reports whether the integration that knows a device by this key has stopped answering.
+func (n *netDevices) stale(key liveKey) bool {
+	d := n.byKey[key]
+	return d != nil && slices.ContainsFunc(d.live, func(l liveDevice) bool { return keyOf(l.LiveDevice) == key && l.Stale })
+}
+
 // reportedLinks returns the connections between these devices that the network reports. A port that
 // nobody names is 0, and a report that the other end contradicts is left out.
 func (s *Server) reportedLinks(n *netDevices) []netLink {
@@ -271,11 +279,8 @@ func (s *Server) reportedLinks(n *netDevices) []netLink {
 	for _, uplinks := range []bool{true, false} {
 		for _, lk := range s.ints.Live().ListAllLinks() {
 			if (lk.Source == "uplink") == uplinks {
-				add(netLink{
-					a:    n.at(liveKey{lk.IntegrationID, lk.DeviceAExtID}, lk.PortAIdx),
-					b:    n.at(liveKey{lk.IntegrationID, lk.DeviceBExtID}, lk.PortBIdx),
-					mbps: lk.SpeedMbps, source: lk.Source,
-				})
+				a, b := liveKey{lk.IntegrationID, lk.DeviceAExtID}, liveKey{lk.IntegrationID, lk.DeviceBExtID}
+				add(netLink{a: n.at(a, lk.PortAIdx), b: n.at(b, lk.PortBIdx), mbps: lk.SpeedMbps, source: lk.Source, stale: n.stale(a)})
 			}
 		}
 	}
@@ -284,6 +289,7 @@ func (s *Server) reportedLinks(n *netDevices) []netLink {
 	type report struct {
 		from, to netPort
 		mbps     int
+		stale    bool
 	}
 	var reports []report
 	at := map[netPort]report{}
@@ -296,7 +302,7 @@ func (s *Server) reportedLinks(n *netDevices) []netLink {
 				if _, twice := at[from]; twice || to == nil {
 					continue
 				}
-				r := report{from, netPort{to, to.portNamed(p.LLDPNeighborPort)}, p.SpeedMbps}
+				r := report{from, netPort{to, to.portNamed(p.LLDPNeighborPort)}, p.SpeedMbps, l.Stale}
 				reports = append(reports, r)
 				if from.number > 0 {
 					at[from] = r
@@ -308,7 +314,9 @@ func (s *Server) reportedLinks(n *netDevices) []netLink {
 		back, answers := at[r.to]
 		return answers && (back.to.d != r.from.d || back.to.number > 0 && r.from.number > 0 && back.to.number != r.from.number)
 	})
-	link := func(r report, to netPort) { add(netLink{a: r.from, b: to, mbps: r.mbps, source: "lldp"}) }
+	link := func(r report, to netPort) {
+		add(netLink{a: r.from, b: to, mbps: r.mbps, source: "lldp", stale: r.stale})
+	}
 	for _, r := range reports {
 		if r.from.number > 0 && r.to.number > 0 {
 			link(r, r.to)

@@ -436,7 +436,14 @@ func (s *Server) handleRackDetail(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := s.loadRackViewData(r.Context(), id, r.URL.Query().Get("face"), false, false)
+	query := r.URL.Query()
+	face := query.Get("face")
+	port, _ := strconv.ParseInt(query.Get("highlight_port"), 10, 64)
+	device, _ := strconv.ParseInt(query.Get("highlight_device"), 10, 64)
+	data, err := s.loadRackViewData(r.Context(), id, face, false, false)
+	if err == nil && face == "" && onlyOnRear(data, port, device) {
+		data, err = s.loadRackViewData(r.Context(), id, "rear", false, false)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		http.NotFound(w, r)
 		return
@@ -445,15 +452,28 @@ func (s *Server) handleRackDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if hp, err := strconv.ParseInt(r.URL.Query().Get("highlight_port"), 10, 64); err == nil && hp > 0 {
-		data.HighlightPortID = hp
-	}
+	data.HighlightPortID, data.HighlightDeviceID = port, device
 	meta := s.pageMeta(r, data.Rack.Name, "racks")
 	meta.FullBleed = true
 	if data.Rack.IsBlueprint() {
 		meta.SSEURL = ""
 	}
 	s.render(w, r, http.StatusOK, views.RackDetailPage(meta, data))
+}
+
+// onlyOnRear reports whether a linked port or device can't be seen from the front.
+func onlyOnRear(data views.RackViewData, port, device int64) bool {
+	for _, d := range data.Devices {
+		if d.ID == device {
+			return d.Face == "rear"
+		}
+		for _, p := range data.PortsByDev[d.ID] {
+			if p.ID == port {
+				return !p.HasFace("front")
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) handleRackFragment(w http.ResponseWriter, r *http.Request) {

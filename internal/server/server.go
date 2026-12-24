@@ -217,6 +217,9 @@ func (s *Server) routes() {
 	auth("POST /racks/{id}/cables/{cableId}/update", s.handleUpdateCable)
 	auth("POST /racks/{id}/cables/{cableId}/delete", s.handleDeleteCable)
 
+	auth("GET /topology", s.handleTopology)
+	auth("GET /topology/fragment", s.handleTopologyFragment)
+
 	auth("GET /templates", s.handleTemplatesPage)
 	auth("POST /templates", s.handleCreateTemplate)
 	auth("POST /templates/{id}/update", s.handleUpdateTemplate)
