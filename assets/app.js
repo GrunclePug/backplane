@@ -1560,7 +1560,12 @@
 
         const startLabel = patchState.portALabel;
         const color = document.getElementById("patch-cable-color")?.value || "#2f7cf6";
-        const cableType = document.getElementById("patch-cable-type")?.value || "cat6";
+        // Only a power cable goes between two power ports, whatever the toolbar says.
+        const isPower = (el) => JSON.parse(el?.dataset.portMeta || "{}").kind === "POWER";
+        const cableType =
+          isPower(patchState.portAEl) && isPower(portBtn)
+            ? "power"
+            : document.getElementById("patch-cable-type")?.value || "cat6";
         const body = new URLSearchParams({
           port_a_id: patchState.portA,
           port_a_side: patchState.portASide,

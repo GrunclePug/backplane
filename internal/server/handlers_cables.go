@@ -15,7 +15,11 @@ import (
 
 // isCage reports whether a port takes a transceiver or DAC instead of a plug.
 func isCage(kind string) bool {
-	return strings.HasPrefix(kind, "sfp") || kind == "qsfp"
+	switch store.NormalizePortKind(kind) {
+	case "sfp", "sfp_plus", "sfp28", "qsfp":
+		return true
+	}
+	return false
 }
 
 func (s *Server) computeSuggestedRackCables(devs []store.Device, portsByDev map[int64][]store.DevicePort, existing []store.Cable) []views.SuggestedCable {
@@ -53,6 +57,9 @@ func (s *Server) computeSuggestedRackCables(devs []store.Device, portsByDev map[
 		portA, okPA := portLookup[devA.ID][lk.PortAIdx]
 		portB, okPB := portLookup[devB.ID][lk.PortBIdx]
 		if !okPA || !okPB || occupied[portA.ID] || occupied[portB.ID] {
+			continue
+		}
+		if store.NormalizePortKind(portA.Kind) == "power" || store.NormalizePortKind(portB.Kind) == "power" {
 			continue
 		}
 		aID, bID := portA.ID, portB.ID

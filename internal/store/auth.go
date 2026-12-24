@@ -52,6 +52,8 @@ var (
 	ErrUCollision = errors.New("rack U slot collision")
 	// ErrPortOccupied is returned when patching a cable onto a port that already has a cable.
 	ErrPortOccupied = errors.New("port already has a cable attached")
+	// ErrCableMismatch is returned when a cable can't join its two ports, such as power to Ethernet.
+	ErrCableMismatch = errors.New("this cable doesn't fit")
 	// ErrSetupComplete is returned when attempting initial setup after an admin already exists.
 	ErrSetupComplete = errors.New("initial setup already completed")
 )

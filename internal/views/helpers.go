@@ -1105,6 +1105,16 @@ func FormatPortSpeed(mbps int) string {
 	}
 }
 
+// cableTypeOptions lists the cable types to choose from. A type that isn't one of them, from an import, comes along
+// so that saving the form keeps it.
+func cableTypeOptions(current string) []string {
+	types := []string{"cat5e", "cat6", "cat6a", "dac", "fiber_om4", "fiber_os2", "coax", "power", "console", "other"}
+	if !slices.Contains(types, current) {
+		types = append(types, current)
+	}
+	return types
+}
+
 // FormatCableType formats a cable type code into a clean human-readable label.
 func FormatCableType(ct string) string {
 	switch strings.ToLower(strings.TrimSpace(ct)) {

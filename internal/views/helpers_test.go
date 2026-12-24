@@ -2,6 +2,7 @@ package views
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/grunclepug/backplane/internal/store"
@@ -96,5 +97,14 @@ func TestGroupConsecutivePortsRespectsContiguityAndCustomNames(t *testing.T) {
 	}
 	if !IsPresetPortSpeed(50000) || IsPresetPortSpeed(20000) {
 		t.Fatal("unexpected IsPresetPortSpeed result for 50G/20G")
+	}
+}
+
+func TestCableTypeOptionsKeepAnUnknownType(t *testing.T) {
+	if got := cableTypeOptions("cat6"); len(got) != 10 || !slices.Contains(got, "cat6") {
+		t.Errorf("options for cat6 = %v", got)
+	}
+	if got := cableTypeOptions("c13_c14"); got[len(got)-1] != "c13_c14" {
+		t.Errorf("options for an imported type = %v, want it kept", got)
 	}
 }

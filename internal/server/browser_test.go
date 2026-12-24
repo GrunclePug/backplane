@@ -544,6 +544,51 @@ func TestBrowser(t *testing.T) {
 		env.waitJS(t, `!document.querySelector("[data-live-rubber-band]")`, "patch mode off")
 	})
 
+	t.Run("patch mode says why power doesn't go to Ethernet", func(t *testing.T) {
+		before := eval[int](t, env, `document.querySelectorAll("#rack-elevations-live .cable-path").length`)
+		env.exec(t, `(() => {
+			window.__bp.free = (kind) => [...document.querySelectorAll('#rack-elevations-live button[data-port-id][data-port-side="front"]:not(.port-cabled)')]
+				.find((b) => JSON.parse(b.dataset.portMeta).kind === kind);
+			document.querySelector("[data-toggle-patch-mode]").click();
+			window.__bp.free("POWER").click();
+			window.__bp.free("RJ45").click();
+		})()`)
+		env.waitJS(t, `document.getElementById("bp-toast")?.textContent.includes("a power port only connects to another power port")`, "refusal shown")
+		if after := eval[int](t, env, `document.querySelectorAll("#rack-elevations-live .cable-path").length`); after != before {
+			t.Errorf("%d cables after a refused one, want %d", after, before)
+		}
+		env.exec(t, `document.querySelector("[data-toggle-patch-mode]").click()`)
+		// The browser logs the refusal itself as a failed request.
+		for _, p := range env.takeProblems() {
+			if !strings.Contains(p, "status of 400 (Bad Request)") {
+				t.Errorf("browser problem during patching: %s", p)
+			}
+		}
+	})
+
+	t.Run("patch mode takes a power cable between two outlets", func(t *testing.T) {
+		env.exec(t, `(() => {
+			document.querySelector("[data-toggle-patch-mode]").click();
+			document.getElementById("patch-cable-type").value = "cat6";
+			const from = window.__bp.free("POWER");
+			from.click();
+			from.closest("[data-device-id]").querySelectorAll("button[data-port-id]:not([data-ui-selected]):not(.port-cabled)")[0].click();
+		})()`)
+		env.waitJS(t, `document.getElementById("bp-toast")?.textContent.startsWith("Patched")`, "patched")
+		env.exec(t, `document.querySelector("[data-toggle-patch-mode]").click()`)
+		cables, err := env.st.ListRackCables(ctx, 1)
+		if err != nil || len(cables) == 0 {
+			t.Fatalf("list cables: %v", err)
+		}
+		last := cables[len(cables)-1]
+		if last.CableType != "power" {
+			t.Errorf("cable type = %q, want power", last.CableType)
+		}
+		if err := env.st.DeleteCableInRack(ctx, 1, last.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("back navigation reloads the page and restores zoom", func(t *testing.T) {
 		env.exec(t, `(() => {
 			document.querySelector('[data-rack-zoom="1.15"]').click();

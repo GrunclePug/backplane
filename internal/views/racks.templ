@@ -3267,16 +3267,9 @@ templ CableInspectorFragment(data CableInspectorData) {
 				<div>
 					<label class="field-label">Cable type</label>
 					<select name="cable_type" class="field">
-						<option value="cat5e" selected?={ data.Cable.CableType == "cat5e" }>Cat5e</option>
-						<option value="cat6" selected?={ data.Cable.CableType == "cat6" }>Cat6</option>
-						<option value="cat6a" selected?={ data.Cable.CableType == "cat6a" }>Cat6a</option>
-						<option value="dac" selected?={ data.Cable.CableType == "dac" }>10G DAC</option>
-						<option value="fiber_om4" selected?={ data.Cable.CableType == "fiber_om4" }>Fiber OM4</option>
-						<option value="fiber_os2" selected?={ data.Cable.CableType == "fiber_os2" }>Fiber OS2</option>
-						<option value="coax" selected?={ data.Cable.CableType == "coax" }>Coax</option>
-						<option value="power" selected?={ data.Cable.CableType == "power" }>Power</option>
-						<option value="console" selected?={ data.Cable.CableType == "console" }>Console</option>
-						<option value="other" selected?={ data.Cable.CableType == "other" }>Other</option>
+						for _, ct := range cableTypeOptions(data.Cable.CableType) {
+							<option value={ ct } selected?={ ct == data.Cable.CableType }>{ FormatCableType(ct) }</option>
+						}
 					</select>
 				</div>
 				<div>
