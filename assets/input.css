@@ -3478,7 +3478,7 @@ button.rack-slot-empty:focus-visible > span {
 }
 
 /* Connecting something: a form that asks only what the chosen kind needs */
-@layer components {
+@layer utilities {
   .connect:has(option[value="unifi"]:checked) [data-for]:not([data-for~="unifi"]),
   .connect:has(option[value="proxmox"]:checked) [data-for]:not([data-for~="proxmox"]),
   .connect:has(option[value="truenas"]:checked) [data-for]:not([data-for~="truenas"]),

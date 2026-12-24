@@ -763,6 +763,26 @@ func TestBrowser(t *testing.T) {
 		}
 	})
 
+	t.Run("the connect form asks only what the chosen kind needs", func(t *testing.T) {
+		const snmp = "snmp_version snmp_auth_proto snmp_priv_proto snmp_priv_password"
+		env.open(t, "/integrations")
+		for kind, want := range map[string]string{
+			"unifi":   "kind name base_url api_key local_username local_password",
+			"proxmox": "kind name base_url username api_key",
+			"snmp":    "kind name base_url username api_key " + snmp,
+			"demo":    "kind name",
+		} {
+			if got := eval[string](t, env, fmt.Sprintf(`(() => {
+				const form = document.querySelector("form.connect");
+				form.closest("details").open = true;
+				form.elements.kind.value = %q;
+				return [...form.elements].filter((e) => e.name && e.checkVisibility()).map((e) => e.name).join(" ");
+			})()`, kind)); got != want {
+				t.Errorf("%s asks for %q, want %q", kind, got, want)
+			}
+		}
+	})
+
 	t.Run("pages load without console or CSP errors and fit the window", func(t *testing.T) {
 		for _, p := range []string{"/racks", "/racks/1?face=rear", "/racks/1?face=split", "/dashboards", "/dashboards/1", "/probes", "/ipam", "/clients", "/integrations", "/templates", "/backups", "/audit", "/account", "/settings", fmt.Sprintf("/machines/%d", studio.ID), "/"} {
 			env.open(t, p)
