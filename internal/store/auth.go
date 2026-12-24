@@ -973,7 +973,7 @@ func (s *Store) RemoveUserPIN(ctx context.Context, userID int64, credential stri
 }
 
 // ChangePasswordAndRotate atomically verifies currentPassword, updates the password hash,
-// clears pending auth challenges, revokes all other sessions, and rotates the current session token.
+// clears pending auth challenges, revokes all other sessions and all API tokens, and rotates the current session token.
 func (s *Store) ChangePasswordAndRotate(ctx context.Context, userID int64, currentSessionRaw, currentPassword, newPassword string, ttl time.Duration, userAgent, remoteAddr string) (string, error) {
 	u, err := s.GetUserByID(ctx, userID)
 	if err != nil {
@@ -1012,6 +1012,9 @@ func (s *Store) ChangePasswordAndRotate(ctx context.Context, userID int64, curre
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE user_id = ?`, userID); err != nil {
 		return "", fmt.Errorf("clear auth challenges: %w", err)
+	}
+	if err := revokeAPITokensTx(ctx, tx, userID); err != nil {
+		return "", err
 	}
 	now := time.Now().UTC()
 	if err := revokeOthersAndRotateSessionTx(ctx, tx, userID, hashToken(currentSessionRaw), hashToken(newSessionRaw), now, now.Add(ttl), userAgent, remoteAddr); err != nil {
@@ -1254,7 +1257,7 @@ func (s *Store) CountUnusedRecoveryCodes(ctx context.Context, userID int64) (int
 	return n, nil
 }
 
-// ResetUser2FA disables TOTP 2FA and revokes all recovery codes, PIN, challenges, and sessions for username.
+// ResetUser2FA disables TOTP 2FA and revokes all recovery codes, PIN, challenges, sessions, and API tokens for username.
 // Intended for local CLI lockout recovery (-reset-2fa <username>).
 func (s *Store) ResetUser2FA(ctx context.Context, username string) error {
 	username = strings.TrimSpace(username)
@@ -1294,9 +1297,12 @@ func (s *Store) ResetUser2FA(ctx context.Context, username string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
 		return fmt.Errorf("clear sessions: %w", err)
 	}
+	if err := revokeAPITokensTx(ctx, tx, userID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO audit_log (actor, action, target_type, target_name, detail, status)
-		 VALUES ('cli', 'reset_2fa', 'user', ?, '2FA/PIN reset and all sessions revoked via -reset-2fa', 'ok')`,
+		 VALUES ('cli', 'reset_2fa', 'user', ?, '2FA/PIN reset and all sessions and API tokens revoked via -reset-2fa', 'ok')`,
 		username,
 	); err != nil {
 		return fmt.Errorf("audit reset 2fa: %w", err)

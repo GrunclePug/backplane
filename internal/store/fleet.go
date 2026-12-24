@@ -818,22 +818,9 @@ func (s *Store) ListManagedHostsWithStatus(ctx context.Context) ([]ManagedHostWi
 	if err != nil {
 		return nil, err
 	}
-	// An update that waits for a check to finish matters more than the check.
-	weight := func(j FleetJob) int {
-		w := 0
-		if IsMutationKind(j.Kind) {
-			w += 2
-		}
-		if j.Status == "running" {
-			w++
-		}
-		return w
-	}
-	activeByHost := make(map[int64]FleetJob, len(activeJobs))
+	activeByHost := make(map[int64][]FleetJob, len(activeJobs))
 	for _, j := range activeJobs {
-		if cur, exists := activeByHost[j.HostID]; !exists || weight(j) > weight(cur) {
-			activeByHost[j.HostID] = j
-		}
+		activeByHost[j.HostID] = append(activeByHost[j.HostID], j)
 	}
 
 	previewsByHost, err := s.ListLatestUnconsumedPreviews(ctx)
@@ -852,8 +839,8 @@ func (s *Store) ListManagedHostsWithStatus(ctx context.Context) ([]ManagedHostWi
 			sc := snap
 			item.Snapshot = &sc
 		}
-		if aj, ok := activeByHost[h.ID]; ok {
-			item.SetActiveJob(aj)
+		if aj := MainJob(activeByHost[h.ID]); aj != nil {
+			item.SetActiveJob(*aj)
 		}
 		if pj, ok := previewsByHost[h.ID]; ok {
 			pc := pj
@@ -1126,11 +1113,18 @@ func (s *Store) GetFleetJob(ctx context.Context, id int64) (FleetJob, error) {
 	return j, nil
 }
 
-// ActorPoller is the actor of checks Backplane makes on its own.
-const ActorPoller = "poller"
+// Actors of checks Backplane makes on its own: in the background, and after it lost contact with an
+// update.
+const (
+	ActorPoller     = "poller"
+	ActorReconciler = "reconciler"
+)
 
-// ListFleetJobs returns recent jobs for hostID (or across all hosts when hostID == 0),
-// leaving out finished background checks. The snapshot has what the last one found.
+// finishedOwnCheck matches checks that nobody at Backplane clicked, once they are finished.
+const finishedOwnCheck = `(j.kind = 'status' AND (j.actor = '` + ActorPoller + `' OR j.` + byToken + `) AND j.status NOT IN ('queued', 'running'))`
+
+// ListFleetJobs returns recent jobs for hostID (or across all hosts when hostID == 0), leaving out
+// finished checks in the background or by an API token. The snapshot has what the last one found.
 func (s *Store) ListFleetJobs(ctx context.Context, hostID int64, limit int) ([]FleetJob, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -1141,17 +1135,17 @@ func (s *Store) ListFleetJobs(ctx context.Context, hostID int64, limit int) ([]F
 		rows, err = s.read.QueryContext(ctx,
 			`SELECT `+selectFleetJobCols+`
 			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
-			 WHERE j.host_id = ? AND NOT (j.kind = 'status' AND j.actor = ? AND j.status NOT IN ('queued', 'running'))
+			 WHERE j.host_id = ? AND NOT `+finishedOwnCheck+`
 			 ORDER BY j.id DESC LIMIT ?`,
-			hostID, ActorPoller, limit,
+			hostID, limit,
 		)
 	} else {
 		rows, err = s.read.QueryContext(ctx,
 			`SELECT `+selectFleetJobCols+`
 			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
-			 WHERE NOT (j.kind = 'status' AND j.actor = ? AND j.status NOT IN ('queued', 'running'))
+			 WHERE NOT `+finishedOwnCheck+`
 			 ORDER BY j.id DESC LIMIT ?`,
-			ActorPoller, limit,
+			limit,
 		)
 	}
 	if err != nil {
@@ -1194,7 +1188,8 @@ func (s *Store) ListActiveFleetJobs(ctx context.Context) ([]FleetJob, error) {
 	return out, rows.Err()
 }
 
-// ListLatestUnconsumedPreviews returns the newest succeeded, unconsumed preview/merge_plan job per host.
+// ListLatestUnconsumedPreviews returns the newest succeeded, unconsumed preview/merge_plan job per
+// host. One that an API token asked for doesn't wait for anyone.
 func (s *Store) ListLatestUnconsumedPreviews(ctx context.Context) (map[int64]FleetJob, error) {
 	rows, err := s.read.QueryContext(ctx,
 		`SELECT `+selectFleetJobCols+`
@@ -1202,7 +1197,7 @@ func (s *Store) ListLatestUnconsumedPreviews(ctx context.Context) (map[int64]Fle
 		 LEFT JOIN managed_hosts h ON h.id = j.host_id
 		 WHERE j.id IN (
 			SELECT MAX(id) FROM fleet_jobs
-			WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL
+			WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL AND NOT `+byToken+`
 			GROUP BY host_id
 		 )`,
 	)
@@ -1771,7 +1766,7 @@ func (s *Store) RecoverOrphanedFleetJobs(ctx context.Context) (unknownCount int6
 }
 
 // PruneFleetJobs removes terminal (succeeded/failed/cancelled) jobs older than retention or beyond
-// maxRows, and finished checks after a day. It always keeps queued, running and outcome_unknown jobs,
+// maxRows, and finished checks and jobs of API tokens after a day. It always keeps queued, running and outcome_unknown jobs,
 // each host's latest unconsumed preview, last update and last successful update, and AUR approvals.
 func (s *Store) PruneFleetJobs(ctx context.Context, retention time.Duration, maxRows int) (int64, error) {
 	if maxRows <= 0 {
@@ -1787,11 +1782,11 @@ func (s *Store) PruneFleetJobs(ctx context.Context, retention time.Duration, max
 		   AND id NOT IN (SELECT MAX(id) FROM fleet_jobs WHERE kind = 'tend_run' AND status = 'succeeded' GROUP BY host_id)
 		   AND id NOT IN (
 		       SELECT MAX(id) FROM fleet_jobs
-		       WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL
+		       WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL AND NOT `+byToken+`
 		       GROUP BY host_id
 		   )
-		   AND CASE WHEN kind = 'status' THEN created_at < ?
-		       ELSE created_at < ? OR id NOT IN (SELECT id FROM fleet_jobs WHERE kind <> 'status' ORDER BY id DESC LIMIT ?)
+		   AND CASE WHEN kind = 'status' OR `+byToken+` THEN created_at < ?
+		       ELSE created_at < ? OR id NOT IN (SELECT id FROM fleet_jobs WHERE kind <> 'status' AND NOT `+byToken+` ORDER BY id DESC LIMIT ?)
 		   END`,
 		now.Add(-24*time.Hour), cutoff, maxRows,
 	)
