@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -461,7 +463,7 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		it, err := s.store.GetIntegration(r.Context(), *dev.IntegrationID)
-		if err != nil || (it.Kind != "proxmox" && it.Kind != "demo") {
+		if err != nil || !store.HasGuests(it.Kind) {
 			http.Error(w, "device is not bound to a Proxmox host", http.StatusBadRequest)
 			return
 		}
@@ -469,9 +471,7 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 
 	_ = r.ParseForm()
 	op := strings.TrimSpace(r.FormValue("op"))
-	switch op {
-	case "vm_start", "vm_shutdown", "vm_stop", "vm_reboot":
-	default:
+	if !isPowerOp(op) {
 		http.Error(w, fmt.Sprintf("unsupported VM operation %q", op), http.StatusBadRequest)
 		return
 	}
@@ -496,13 +496,7 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, fmt.Sprintf("%s/%d (%s)", nodeName, guest.VMID, guest.Name), integrations.ActionRequest{
-		Action:     op,
-		ExternalID: nodeName,
-		GuestType:  guest.GuestType,
-		VMID:       guest.VMID,
-	})
-	okMsg, errStr := splitActionOutcome(res, actErr)
+	okMsg, errStr := s.powerGuest(r.Context(), currentSession(r).Username, op, guest)
 	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -511,4 +505,85 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 	data.ViewFace = actionViewFace(r)
 	data.ActiveTab = "overview"
 	s.render(w, r, http.StatusOK, views.DeviceInspectorFragment(data))
+}
+
+func isPowerOp(op string) bool {
+	switch op {
+	case "vm_start", "vm_shutdown", "vm_stop", "vm_reboot":
+		return true
+	}
+	return false
+}
+
+// powerGuest turns a virtual machine or container on or off. While Backplane changes the machine on
+// it, or lost contact during a change, it can't be turned off, because that would cut an update short.
+func (s *Server) powerGuest(ctx context.Context, actor, op string, g store.LiveGuest) (okMsg, errMsg string) {
+	if op != "vm_start" {
+		h, err := s.store.GetManagedHostByGuest(ctx, g.Ref())
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return "", err.Error()
+		}
+		if err == nil {
+			jobs, err := s.store.ListActiveFleetJobs(ctx)
+			if err != nil {
+				return "", err.Error()
+			}
+			if slices.ContainsFunc(jobs, func(j store.FleetJob) bool { return j.HostID == h.ID && j.Changing() }) {
+				return "", h.Name + " is being changed right now. Wait until that is done."
+			}
+			if h.NeedsReconcile {
+				return "", "The last change on " + h.Name + " may still be running. Check the machine first, or use Proxmox VE if it hangs."
+			}
+		}
+	}
+	return splitActionOutcome(s.ints.ExecuteAction(ctx, actor, g.IntegrationID, fmt.Sprintf("%s/%d (%s)", g.NodeName, g.VMID, g.Name), integrations.ActionRequest{
+		Action:     op,
+		ExternalID: g.NodeName,
+		GuestType:  g.GuestType,
+		VMID:       g.VMID,
+	}))
+}
+
+// handleActionMachineVM turns the virtual machine that a machine is linked to on or off, on
+// whatever node it is now.
+func (s *Server) handleActionMachineVM(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	host, err := s.store.GetManagedHost(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	op := strings.TrimSpace(r.FormValue("op"))
+	if !isPowerOp(op) {
+		http.Error(w, fmt.Sprintf("unsupported VM operation %q", op), http.StatusBadRequest)
+		return
+	}
+	dest := machineURL(id)
+	if host.Guest == nil {
+		fleetActionReply(w, r, dest, "err", host.Name+" isn't linked to a virtual machine")
+		return
+	}
+	if r.FormValue("runs_on") != views.RunsOn(host) {
+		fleetActionReply(w, r, dest, "err", host.Name+" is linked to another virtual machine now")
+		return
+	}
+	guest := s.liveGuest(host)
+	if guest == nil {
+		fleetActionReply(w, r, dest, "err", "Proxmox VE doesn't list this virtual machine right now")
+		return
+	}
+	okMsg, errMsg := s.powerGuest(r.Context(), currentSession(r).Username, op, *guest)
+	if errMsg != "" {
+		fleetActionReply(w, r, dest, "err", errMsg)
+		return
+	}
+	fleetActionReply(w, r, dest, "ok", okMsg)
 }

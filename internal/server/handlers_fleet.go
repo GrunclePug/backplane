@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -85,6 +86,14 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		}
 	}
 	linkable, _ := s.store.ListLinkableDevices(ctx, host.ID)
+	guests, err := s.linkableGuests(ctx, host.ID)
+	if err != nil {
+		return nil, err
+	}
+	guest, err := s.machineGuest(ctx, host)
+	if err != nil {
+		return nil, err
+	}
 	approvedAUR, _ := s.store.ListApprovedAURCommits(ctx)
 
 	item := store.ManagedHostWithStatus{
@@ -96,6 +105,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		item.SetActiveJob(*activeJob)
 	}
 	verdict := fleet.EvaluateHost(item, approvedAUR, s.fleet.LiveStageForHost(host.ID))
+	noUpdateWhileDown(&verdict, s.liveGuest(host))
 
 	return &views.FleetHostViewData{
 		Host:                host,
@@ -109,7 +119,9 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		RecentJobs:          recentJobs,
 		LatestRunResiduals:  latestResiduals,
 		DotIncomingLog:      verdict.DotIncomingLog,
+		Guest:               guest,
 		LinkableDevices:     linkable,
+		LinkableGuests:      guests,
 		ApplySSHCommand:     applySSH,
 		DoctorFixSSHCommand: fleet.BuildDoctorFixSSHCommand(host),
 		DirtyDotSSHCommand:  verdict.DirtySSHCommand,
@@ -118,6 +130,59 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		Require2FAOnFleet:   sess.Effective2FAOnFleet(),
 		ActiveSubTab:        subTab,
 	}, nil
+}
+
+// machineGuest looks up the virtual machine that a machine is linked to, if it is.
+func (s *Server) machineGuest(ctx context.Context, h store.ManagedHost) (*views.MachineGuest, error) {
+	if h.Guest == nil {
+		return nil, nil
+	}
+	it, err := s.store.GetIntegration(ctx, h.Guest.IntegrationID)
+	if err != nil {
+		return nil, fmt.Errorf("load integration of %s: %w", h.Name, err)
+	}
+	g := &views.MachineGuest{Ref: *h.Guest, Integration: it, Live: s.liveGuest(h)}
+	snap, _ := s.ints.Live().Snapshot(it.ID)
+	g.Answered = !snap.LastSuccessAt.IsZero()
+	return g, nil
+}
+
+// liveGuest is the virtual machine that a machine is linked to, or nil if it isn't listed.
+func (s *Server) liveGuest(h store.ManagedHost) *store.LiveGuest {
+	if h.Guest == nil {
+		return nil
+	}
+	if g, ok := s.ints.Live().FindGuest(h.Guest.IntegrationID, "", h.Guest.VMID); ok {
+		return &g
+	}
+	return nil
+}
+
+// noUpdateWhileDown takes back the update of a machine whose virtual machine is known not to run.
+// The last check of the machine may not know that yet.
+func noUpdateWhileDown(v *fleet.HostVerdict, g *store.LiveGuest) {
+	if down := views.GuestDown(g); down != "" {
+		v.UpdateMode, v.UpdateBlocked = "", "it's "+down
+	}
+}
+
+// linkableGuests lists the virtual machines and containers that no other machine is linked to.
+func (s *Server) linkableGuests(ctx context.Context, hostID int64) ([]store.LiveGuest, error) {
+	hosts, err := s.store.ListManagedHosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	taken := map[store.GuestRef]bool{}
+	for _, h := range hosts {
+		if h.Guest != nil && h.ID != hostID {
+			taken[*h.Guest] = true
+		}
+	}
+	guests := slices.DeleteFunc(s.ints.Live().ListGuests(0, ""), func(g store.LiveGuest) bool { return taken[g.Ref()] })
+	slices.SortStableFunc(guests, func(a, b store.LiveGuest) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	return guests, nil
 }
 
 func (s *Server) buildFleetRackSummary(ctx context.Context, hostID int64) (*views.FleetRackSummaryData, error) {
@@ -212,14 +277,15 @@ func (s *Server) handleFleetUpdateHost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var devID *int64
-	if rawDev := strings.TrimSpace(r.FormValue("device_id")); rawDev != "" {
-		id, err := parseID(rawDev)
-		if err != nil || id <= 0 {
-			redirectWithMsg(w, r, machineURL(hostID), "err", "This rack device is gone")
-			return
-		}
-		devID = &id
+	link := existing
+	if r.Form.Has("runs_on") && !views.ParseRunsOn(r.FormValue("runs_on"), &link) {
+		redirectWithMsg(w, r, machineURL(hostID)+"?tab=settings", "err", "Choose again what this machine runs on")
+		return
+	}
+	// One that is linked already may be missing from the live data for a while.
+	if g := link.Guest; g != nil && (existing.Guest == nil || *existing.Guest != *g) && s.liveGuest(link) == nil {
+		redirectWithMsg(w, r, machineURL(hostID)+"?tab=settings", "err", "Proxmox VE doesn't list this virtual machine right now")
+		return
 	}
 
 	grantsMore := (allowApply && !existing.AllowRemoteApply) || (allowAutoAUR && !existing.AllowAutoApproveCleanAUR)
@@ -238,7 +304,8 @@ func (s *Server) handleFleetUpdateHost(w http.ResponseWriter, r *http.Request) {
 		AllowAutoApproveCleanAUR: allowAutoAUR,
 		Tags:                     r.FormValue("tags"),
 		Notes:                    r.FormValue("notes"),
-		DeviceID:                 devID,
+		DeviceID:                 link.DeviceID,
+		Guest:                    link.Guest,
 	})
 	if err != nil {
 		redirectWithMsg(w, r, machineURL(hostID)+"?tab=settings", "err", err.Error())

@@ -17,6 +17,10 @@ type FleetRackSummaryData struct {
 	Verdict  fleet.HostVerdict
 }
 
+func (d FleetRackSummaryData) viewData() FleetHostViewData {
+	return FleetHostViewData{Host: d.Host, Snapshot: d.Snapshot, Verdict: d.Verdict}
+}
+
 // FleetHostViewData supplies everything the page of one machine shows.
 type FleetHostViewData struct {
 	Host                store.ManagedHost
@@ -30,7 +34,9 @@ type FleetHostViewData struct {
 	RecentJobs          []store.FleetJob
 	LatestRunResiduals  []string
 	DotIncomingLog      []string
+	Guest               *MachineGuest // nil unless it is linked to one
 	LinkableDevices     []store.LinkableDevice
+	LinkableGuests      []store.LiveGuest
 	ApplySSHCommand     string
 	DoctorFixSSHCommand string
 	DirtyDotSSHCommand  string
@@ -42,7 +48,7 @@ type FleetHostViewData struct {
 
 // FleetRackSummaryCard is what the rack shows about the machine behind a device.
 templ FleetRackSummaryCard(data FleetRackSummaryData) {
-	{{ d := FleetHostViewData{Host: data.Host, Snapshot: data.Snapshot, Verdict: data.Verdict} }}
+	{{ d := data.viewData() }}
 	{{ state, text := d.state() }}
 	<div class="space-y-4 text-sm">
 		<div>
@@ -263,10 +269,15 @@ templ machineOverview(data FleetHostViewData) {
 				<p class="text-mute">A check shows what this machine needs.</p>
 			}
 		</div>
-		<section>
-			<h2 class="fleet-heading">Details</h2>
-			@machineFacts(data.facts())
-		</section>
+		<div class="space-y-11">
+			if data.Guest != nil {
+				@machineGuest(data.Host.ID, data.Guest)
+			}
+			<section>
+				<h2 class="fleet-heading">Details</h2>
+				@machineFacts(data.facts())
+			</section>
+		</div>
 	</div>
 }
 
@@ -805,15 +816,7 @@ templ machineSettings(data FleetHostViewData) {
 					<input type="text" name="tags" value={ data.Host.Tags } class="field"/>
 					<span class="mt-1.5 block text-sm text-mute">Laptops and desktops stay out of Update safe. Set <code class="font-mono text-xs">laptop</code>, <code class="font-mono text-xs">desktop</code> or <code class="font-mono text-xs">server</code> to decide what this one is.</span>
 				</label>
-				<label>
-					<span class="field-label">Device in a rack</span>
-					<select name="device_id" class="field">
-						<option value="">None</option>
-						for _, dev := range data.LinkableDevices {
-							<option value={ strconv.FormatInt(dev.DeviceID, 10) } selected?={ data.Host.DeviceID != nil && *data.Host.DeviceID == dev.DeviceID }>{ dev.DeviceName } in { dev.RackName }</option>
-						}
-					</select>
-				</label>
+				@machineRunsOn(data)
 				<label class="sm:col-span-2">
 					<span class="field-label">Notes</span>
 					<input type="text" name="notes" value={ data.Host.Notes } class="field"/>

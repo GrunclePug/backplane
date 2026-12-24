@@ -1,0 +1,202 @@
+package views
+
+import (
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/grunclepug/backplane/internal/store"
+)
+
+// MachineGuest is the virtual machine or container that a machine is linked to.
+type MachineGuest struct {
+	Ref         store.GuestRef
+	Integration store.Integration
+	Live        *store.LiveGuest // nil when the integration doesn't list it
+	Answered    bool             // the integration has answered since Backplane started
+}
+
+func (g *MachineGuest) kind() string {
+	if g.Live != nil && g.Live.GuestType == "lxc" {
+		return "Container"
+	}
+	return "Virtual machine"
+}
+
+// state says how the guest is, in a sentence.
+func (g *MachineGuest) state() (lamp, text string) {
+	switch {
+	case g.Live == nil && !g.Answered:
+		return "off", "No news from " + g.Integration.Name + "."
+	case g.Live == nil:
+		return "wait", fmt.Sprintf("%s doesn't list ID %d. If it was removed, choose another one in the settings.", g.Integration.Name, g.Ref.VMID)
+	case g.Live.Stale:
+		return "off", fmt.Sprintf("%s doesn't answer. Last seen %s on %s.", g.Integration.Name, g.Live.Status, g.Live.NodeName)
+	}
+	return guestLamp(*g.Live), formatStateTitle(g.Live.Status) + " on " + g.Live.NodeName + "."
+}
+
+func guestLamp(g store.LiveGuest) string {
+	switch g.Status {
+	case "running":
+		return "ok"
+	case "stopped":
+		return "off"
+	}
+	return "wait"
+}
+
+// GuestDown says that the guest of a machine is known not to run, which is why the machine doesn't
+// answer, as in "stopped in Proxmox VE". It is empty otherwise.
+func GuestDown(g *store.LiveGuest) string {
+	if g == nil || g.Stale || g.Status == "" || g.Status == "running" || g.Status == "unknown" {
+		return ""
+	}
+	return g.Status + " in Proxmox VE"
+}
+
+// link opens the guest in the web interface of Proxmox VE.
+func (g *MachineGuest) link() string {
+	if g.Live == nil || g.Integration.Kind != "proxmox" || g.Integration.BaseURL == "" {
+		return ""
+	}
+	return strings.TrimRight(g.Integration.BaseURL, "/") + "/#v1:0:=" + url.QueryEscape(fmt.Sprintf("%s/%d", g.Live.GuestType, g.Live.VMID))
+}
+
+// machineGuest shows the live state of the virtual machine that a machine is.
+templ machineGuest(id int64, g *MachineGuest) {
+	{{ state, text := g.state() }}
+	<section data-machine-guest>
+		<h2 class="fleet-heading">{ g.kind() }</h2>
+		<p class="flex items-baseline gap-2.5">
+			@lamp(state)
+			<span>{ text }</span>
+		</p>
+		if g.Live != nil {
+			<p class="mt-1 text-mute tabular">
+				{ g.Live.Name }, ID { strconv.Itoa(g.Live.VMID) }
+				if !g.Live.Stale {
+					<span class="block">
+						@guestUsage(*g.Live)
+					</span>
+				}
+			</p>
+			<div class="mt-4 flex flex-wrap items-center gap-1">
+				@guestPower(*g.Live, templ.Attributes{"hx-post": fmt.Sprintf("/actions/machines/%d/vm", id), "hx-swap": "none"})
+				if link := g.link(); link != "" {
+					<a href={ templ.SafeURL(SafeHref(link)) } target="_blank" rel="noopener noreferrer" class="btn btn-small">Open in Proxmox VE</a>
+				}
+			</div>
+		}
+	</section>
+}
+
+templ guestUsage(g store.LiveGuest) {
+	if g.Status == "running" {
+		{ fmt.Sprintf("%.1f%% processor, %s of %s memory", g.CPUPct, FormatBytes(g.MemUsedBytes), FormatBytes(g.MemMaxBytes)) }
+	} else {
+		{ formatStateTitle(g.Status) }, { FormatBytes(g.MemMaxBytes) } memory
+	}
+	if g.IP != "" {
+		<span class="block">{ g.IP }</span>
+	}
+}
+
+type guestOp struct{ op, label, confirm string }
+
+func guestOps(g store.LiveGuest) []guestOp {
+	name := fmt.Sprintf("%s (%d)", g.Name, g.VMID)
+	if g.Status != "running" {
+		return []guestOp{{"vm_start", "Start", "Start " + name + "?"}}
+	}
+	return []guestOp{
+		{"vm_reboot", "Reboot", "Reboot " + name + "?"},
+		{"vm_shutdown", "Stop", "Shut down " + name + "?"},
+		{"vm_stop", "Force stop", "Force " + name + " to stop? What it has not saved is lost."},
+	}
+}
+
+// guestPower is the buttons that turn a guest on and off. The attributes say where they post to.
+templ guestPower(g store.LiveGuest, post templ.Attributes) {
+	{{ ref := g.Ref() }}
+	for _, o := range guestOps(g) {
+		<form hx-confirm={ o.confirm } { post... }>
+			<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
+			<input type="hidden" name="runs_on" value={ RunsOn(store.ManagedHost{Guest: &ref}) }/>
+			<input type="hidden" name="op" value={ o.op }/>
+			if o.op == "vm_stop" {
+				<button type="submit" class="btn btn-small btn-danger" title="Turn the power off at once">{ o.label }</button>
+			} else {
+				<button type="submit" class="btn btn-small">{ o.label }</button>
+			}
+		</form>
+	}
+}
+
+// guestMachine leads from a guest in the rack to the machine that is linked to it.
+templ guestMachine(g store.LiveGuest, m FleetRackSummaryData) {
+	{{ d := m.viewData() }}
+	{{ d.Guest = &MachineGuest{Live: &g} }}
+	{{ state, text := d.state() }}
+	<a href={ templ.SafeURL(fmt.Sprintf("/machines/%d", m.Host.ID)) } class="mt-1.5 ml-[18px] flex items-baseline gap-2.5 underline-offset-2 hover:underline" data-guest-machine>
+		@lamp(state)
+		<span class="min-w-0"><span class="font-medium">{ m.Host.Name }</span> <span class="text-mute">{ text }</span></span>
+	</a>
+}
+
+// machineRunsOn is the choice of what a machine is linked to: a device in a rack or a guest.
+templ machineRunsOn(data FleetHostViewData) {
+	{{ now := RunsOn(data.Host) }}
+	<label>
+		<span class="field-label">Runs on</span>
+		<select name="runs_on" class="field">
+			<option value="">Not linked</option>
+			if data.Guest != nil && data.Guest.Live == nil {
+				<option value={ now } selected>ID { strconv.Itoa(data.Guest.Ref.VMID) } in { data.Guest.Integration.Name }, not listed right now</option>
+			}
+			if len(data.LinkableDevices) > 0 {
+				<optgroup label="Devices in a rack">
+					for _, dev := range data.LinkableDevices {
+						{{ value := RunsOn(store.ManagedHost{DeviceID: &dev.DeviceID}) }}
+						<option value={ value } selected?={ value == now }>{ dev.DeviceName } in { dev.RackName }</option>
+					}
+				</optgroup>
+			}
+			if len(data.LinkableGuests) > 0 {
+				<optgroup label="Virtual machines and containers">
+					for _, g := range data.LinkableGuests {
+						{{ ref := g.Ref() }}
+						{{ value := RunsOn(store.ManagedHost{Guest: &ref}) }}
+						<option value={ value } selected?={ value == now }>{ g.Name } ({ strconv.Itoa(g.VMID) }) on { g.NodeName }</option>
+					}
+				</optgroup>
+			}
+		</select>
+		<span class="mt-1.5 block text-sm text-mute">A virtual machine is drawn in the rack of the node it runs on, also after it moves.</span>
+	</label>
+}
+
+// RunsOn writes what a machine is linked to as a value of the form, which ParseRunsOn reads.
+func RunsOn(h store.ManagedHost) string {
+	switch {
+	case h.DeviceID != nil:
+		return fmt.Sprintf("device:%d", *h.DeviceID)
+	case h.Guest != nil:
+		return fmt.Sprintf("guest:%d:%d", h.Guest.IntegrationID, h.Guest.VMID)
+	}
+	return ""
+}
+
+// ParseRunsOn sets what a machine is linked to from a value that RunsOn wrote.
+func ParseRunsOn(raw string, h *store.ManagedHost) bool {
+	h.DeviceID, h.Guest = nil, nil
+	var dev int64
+	var guest store.GuestRef
+	if n, _ := fmt.Sscanf(raw, "device:%d", &dev); n == 1 && dev > 0 {
+		h.DeviceID = &dev
+	} else if n, _ := fmt.Sscanf(raw, "guest:%d:%d", &guest.IntegrationID, &guest.VMID); n == 2 {
+		h.Guest = &guest
+	}
+	return RunsOn(*h) == raw
+}

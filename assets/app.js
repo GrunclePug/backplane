@@ -2204,11 +2204,17 @@
     }
   });
 
-  function scheduleFleetLiveRefresh() {
-    if (fleetRefreshDebounce || !fleetLive()) return;
+  // With quiet set to true, only the live data of a virtual machine changed. That is no reason to
+  // say that settings being edited are out of date.
+  let fleetRefreshQuiet = true;
+  function scheduleFleetLiveRefresh(quiet) {
+    if (!fleetLive()) return;
+    if (quiet !== true) fleetRefreshQuiet = false;
+    if (fleetRefreshDebounce) return;
     fleetRefreshDebounce = setTimeout(() => {
       fleetRefreshDebounce = null;
-      refreshFleetLive();
+      refreshFleetLive(fleetRefreshQuiet);
+      fleetRefreshQuiet = true;
     }, 150);
   }
 
@@ -2217,7 +2223,13 @@
     return Boolean(live.querySelector("[data-reviewed-preview-id]")) || activeFleetTab() === "settings";
   }
 
-  function refreshFleetLive() {
+  // Whether the open tab shows the virtual machine of a machine, which changes with the live data.
+  function showsGuest() {
+    return activeFleetTab() === "overview" && Boolean(fleetLive()?.querySelector("[data-machine-guest]"));
+  }
+
+  let fleetRequestQuiet = false;
+  function refreshFleetLive(quiet = false) {
     const live = fleetLive();
     if (!live || !window.htmx) return;
     if (isConfirmModalOpen()) {
@@ -2225,10 +2237,12 @@
       return;
     }
     if (!fleetReloadForced && heldFleetView(live)) {
+      if (quiet) return;
       const banner = live.querySelector("[data-fleet-stale-banner]");
       if (banner) banner.hidden = false;
       return;
     }
+    fleetRequestQuiet = quiet;
     window.htmx.trigger(live, "bp:fleet-refresh");
   }
 
@@ -2237,7 +2251,7 @@
     if (!e.target?.matches?.("[data-fleet-live]")) return;
     const tab = activeFleetTab();
     if (tab) e.detail.ctx.request.body.set("tab", tab);
-    e.detail.ctx.bpFleet = { tab, forced: fleetReloadForced };
+    e.detail.ctx.bpFleet = { tab, forced: fleetReloadForced, quiet: fleetRequestQuiet };
     fleetReloadForced = false;
   });
 
@@ -2253,7 +2267,7 @@
     const live = fleetLive();
     if (asked.tab !== activeFleetTab() || (!asked.forced && live && heldFleetView(live))) {
       e.preventDefault();
-      scheduleFleetLiveRefresh();
+      scheduleFleetLiveRefresh(asked.quiet);
     }
   });
 
@@ -2671,6 +2685,10 @@
         if (topic === "alerts" || topic === "fleet") document.body.dispatchEvent(new CustomEvent("backplane:home"));
         if (topic === "fleet" || ((topic === "alerts" || topic === "live") && document.getElementById("home-live"))) {
           scheduleFleetLiveRefresh();
+          return;
+        }
+        if (topic === "live" && showsGuest()) {
+          scheduleFleetLiveRefresh(true);
           return;
         }
         // In Rack Studio, re-GET the elevation fragment and morph it so zoom/drag/patch/tooltips stay untouched.

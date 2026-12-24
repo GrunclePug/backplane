@@ -28,6 +28,7 @@ type homeInput struct {
 	live      map[int64]fleet.LiveStageProgress
 	next      fleet.Window
 	systems   []integrations.System
+	guests    map[int64]store.LiveGuest // the virtual machines that machines are linked to, by machine
 }
 
 // homeMachine is a machine that takes part, with what is known about it.
@@ -36,6 +37,7 @@ type homeMachine struct {
 	v      fleet.HostVerdict
 	runs   store.HostRuns
 	missed bool // there is an incident because it wasn't updated
+	guest  *store.LiveGuest
 }
 
 func (m homeMachine) reachable() bool { return m.Snapshot != nil && m.Snapshot.Reachable }
@@ -68,7 +70,11 @@ func buildHome(in homeInput) views.HomeData {
 		if p, ok := in.live[h.Host.ID]; ok {
 			live = &p
 		}
-		m := homeMachine{h, fleet.EvaluateHost(h, in.approved, live), in.runs[h.Host.ID], missed[h.Host.ID]}
+		m := homeMachine{h, fleet.EvaluateHost(h, in.approved, live), in.runs[h.Host.ID], missed[h.Host.ID], nil}
+		if g, ok := in.guests[h.Host.ID]; ok {
+			m.guest = &g
+			noUpdateWhileDown(&m.v, m.guest)
+		}
 		data.Machines = append(data.Machines, machineLine(m, in.now, in.next))
 		if h.Host.Enabled && h.Host.RackMode != "blueprint" {
 			machines = append(machines, m)
@@ -590,6 +596,12 @@ func machineLine(m homeMachine, now time.Time, next fleet.Window) views.HomeMach
 		}
 	case h.NeedsReconcile:
 		set("bad", "lost contact during the last change")
+	case views.GuestDown(m.guest) != "":
+		icon := "off"
+		if m.nightly() { // it should be on
+			icon = "bad"
+		}
+		set(icon, views.GuestDown(m.guest))
 	case snap == nil && m.ActiveJob != nil:
 		set("busy", "checking")
 	case snap == nil:

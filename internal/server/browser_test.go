@@ -768,6 +768,53 @@ func TestBrowser(t *testing.T) {
 		}
 	})
 
+	t.Run("the page of a machine follows its virtual machine", func(t *testing.T) {
+		demo, err := env.st.ListIntegrations(ctx)
+		if err != nil || len(demo) != 1 {
+			t.Fatalf("integrations %+v, %v", demo, err)
+		}
+		sync := func() {
+			t.Helper()
+			if err := env.ints.SyncOne(ctx, demo[0]); err != nil {
+				t.Fatal(err)
+			}
+			env.broker.Publish("live", "")
+		}
+		const guest = `document.querySelector("[data-machine-guest]")?.textContent`
+		env.open(t, fmt.Sprintf("/machines/%d?tab=settings", attic.ID))
+		env.exec(t, `(() => {
+			const runsOn = document.querySelector('select[name="runs_on"]');
+			runsOn.value = [...runsOn.options].find((o) => o.textContent.startsWith("apps-01 (101)")).value;
+			runsOn.form.requestSubmit();
+		})()`)
+		env.waitJS(t, `document.body.textContent.includes("Saved host attic")`, "settings saved")
+		env.open(t, fmt.Sprintf("/machines/%d", attic.ID))
+		if got := eval[string](t, env, guest); !strings.Contains(got, "Running on pve-01.") {
+			t.Fatalf("virtual machine: %s", got)
+		}
+		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
+		env.exec(t, `[...document.querySelectorAll("[data-machine-guest] button")].find((b) => b.textContent === "Stop").click()`)
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden`, "question before it stops")
+		env.exec(t, `document.getElementById("bp-confirm-ok").click()`)
+		env.waitJS(t, `document.getElementById("bp-toast")?.textContent.includes("gracefully shut down")`, "answer")
+		sync()
+		env.waitJS(t, guest+`.includes("Stopped on pve-01.")`, "stopped without a reload")
+
+		// The settings are opened while new live data is on its way.
+		env.exec(t, `document.addEventListener("htmx:config:request", () => {
+			document.querySelector('[data-fleet-tab="settings"]').click();
+			document.querySelector('input[name="notes"]').value = "half written";
+			window.__bp = { asked: true };
+		}, { once: true })`)
+		sync()
+		env.waitJS(t, `window.__bp?.asked`, "refresh")
+		sync()
+		time.Sleep(time.Second) // nothing may happen
+		if got := eval[string](t, env, `document.querySelector('input[name="notes"]').value + document.querySelector("[data-fleet-stale-banner]").hidden`); got != "half writtentrue" {
+			t.Errorf("settings being edited after new live data: %s", got)
+		}
+	})
+
 	t.Run("a system with an update leads to its own page", func(t *testing.T) {
 		runCtx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})

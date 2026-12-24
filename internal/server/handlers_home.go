@@ -33,6 +33,12 @@ func (s *Server) homeData(ctx context.Context, sess store.Session) (views.HomeDa
 	if in.incidents, err = s.store.ListOpenIncidents(ctx); err != nil {
 		return views.HomeData{}, err
 	}
+	in.guests = map[int64]store.LiveGuest{}
+	for _, h := range in.hosts {
+		if g := s.liveGuest(h.Host); g != nil {
+			in.guests[h.Host.ID] = *g
+		}
+	}
 	room := homeRoom{hosts: in.hosts, systems: in.systems}
 	if room.racks, err = s.store.ListRacks(ctx); err != nil {
 		return views.HomeData{}, err
@@ -182,6 +188,7 @@ func (s *Server) handleFleetUpdate(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		v := fleet.EvaluateHost(h, approved, nil)
+		noUpdateWhileDown(&v, s.liveGuest(h.Host))
 		if form := machineForm(homeMachine{ManagedHostWithStatus: h, v: v}); form != "" && r.FormValue("safe") != "" {
 			left = append(left, h.Host.Name+": it's a "+form)
 			continue

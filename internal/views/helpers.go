@@ -563,6 +563,7 @@ type DeviceInspectorData struct {
 	Outlets           []store.LiveOutlet
 	Radios            []store.LiveRadio
 	Guests            []store.LiveGuest
+	GuestMachines     map[int]*FleetRackSummaryData // the machines linked to them, by VMID
 	Containers        []store.LiveContainer
 	Pools             []store.LivePool
 	Probes            []store.Probe

@@ -232,6 +232,7 @@ func (s *Server) routes() {
 	auth("POST /actions/devices/{devId}/outlets/{outletIdx}/power-cycle", s.handleActionOutletCycle)
 	auth("POST /actions/devices/{devId}/outlets/{outletIdx}/toggle", s.handleActionOutletToggle)
 	auth("POST /actions/devices/{devId}/vm", s.handleActionProxmoxVM)
+	auth("POST /actions/machines/{id}/vm", s.handleActionMachineVM)
 	auth("POST /actions/clients/{intId}/{clientId}/reconnect", s.handleActionClientReconnect)
 	auth("POST /actions/clients/{intId}/{clientId}/block", s.handleActionClientBlock)
 

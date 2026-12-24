@@ -2044,40 +2044,14 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 											<span class="text-xs text-mute tabular">{ strconv.Itoa(g.VMID) }</span>
 										</div>
 										<div class="mt-0.5 pl-[18px] text-xs text-mute tabular">
-											if g.Status == "running" {
-												{ fmt.Sprintf("%.1f%% processor, %s of %s memory", g.CPUPct, FormatBytes(g.MemUsedBytes), FormatBytes(g.MemMaxBytes)) }
-											} else {
-												{ formatStateTitle(g.Status) }, { FormatBytes(g.MemMaxBytes) } memory
-											}
-											if g.IP != "" {
-												<span class="block">{ g.IP }</span>
-											}
+											@guestUsage(g)
 										</div>
+										if m := data.GuestMachines[g.VMID]; m != nil {
+											@guestMachine(g, *m)
+										}
 									</div>
 									<div class="flex shrink-0 items-center gap-1 pl-[18px]">
-										if g.Status != "running" {
-											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" hx-confirm={ fmt.Sprintf("Start %s %d (%s)?", g.GuestType, g.VMID, g.Name) }>
-												<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
-												<input type="hidden" name="op" value="vm_start"/>
-												<button type="submit" class="btn btn-small">Start</button>
-											</form>
-										} else {
-											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" hx-confirm={ fmt.Sprintf("Reboot %s %d (%s)?", g.GuestType, g.VMID, g.Name) }>
-												<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
-												<input type="hidden" name="op" value="vm_reboot"/>
-												<button type="submit" class="btn btn-small">Reboot</button>
-											</form>
-											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" hx-confirm={ fmt.Sprintf("Shut down %s %d (%s)?", g.GuestType, g.VMID, g.Name) }>
-												<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
-												<input type="hidden" name="op" value="vm_shutdown"/>
-												<button type="submit" class="btn btn-small">Stop</button>
-											</form>
-											<form hx-post={ fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML" hx-confirm={ fmt.Sprintf("Force %s %d (%s) to stop? What it has not saved is lost.", g.GuestType, g.VMID, g.Name) }>
-												<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
-												<input type="hidden" name="op" value="vm_stop"/>
-												<button type="submit" class="btn btn-small btn-danger" title="Turn the power off at once">Force stop</button>
-											</form>
-										}
+										@guestPower(g, templ.Attributes{"hx-post": fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID), "hx-target": "#inspector-panel", "hx-swap": "innerHTML"})
 									</div>
 								</div>
 							}

@@ -153,7 +153,7 @@ Below the buttons are the decisions that are left, most urgent first:
 | A service that runs an old version | **Restart** |
 | A new version of TrueNAS or Proxmox VE | **Open TrueNAS** or **Open Proxmox** leads to the page that installs it |
 
-Next to them are your racks, drawn from the front with what you mounted in the [rack studio](#features). Each machine has its state and its own **Update** button. A machine belongs to the rack device of the same name, or to the one you choose in its settings, and a virtual machine is shown under its host. Laptops, desktops and everything without a place in a rack stand below. A rack where nothing is connected, such as a plan, is left out. Click a machine for its last check and update and the nightly switch. **Details** leads to its page, with its packages, dotfiles, planned setup changes, modules, Doctor findings, jobs and settings.
+Next to them are your racks, drawn from the front with what you mounted in the [rack studio](#features). Each machine has its state and its own **Update** button. A machine belongs to the rack device of the same name, or to the one you choose in its settings, and a [virtual machine](#virtual-machines) is shown under its host. Laptops, desktops and everything without a place in a rack stand below. A rack where nothing is connected, such as a plan, is left out. Click a machine for its last check and update and the nightly switch. **Details** leads to its page, with its packages, dotfiles, planned setup changes, modules, Doctor findings, jobs and settings.
 
 **Refresh** below the headline checks every machine, TrueNAS and Proxmox VE right away, without changing anything. Otherwise every machine is checked once an hour (`BACKPLANE_FLEET_POLL_INTERVAL`). One that is off is tried every minute and checked as soon as it answers. With the interval at `0`, only you and nightly updates start checks.
 
@@ -166,6 +166,16 @@ These install their updates themselves, so Backplane only says when one is out. 
 * A new major version of Proxmox VE, such as 9 to 10, isn't announced, because it needs other package sources first.
 
 [Integrations](#integrations) names the role each key needs.
+
+### Virtual Machines
+
+If a machine is a virtual machine or container on Proxmox VE, choose it under **Runs on** in the machine's settings. Its page then shows the live state, the node it runs on, processor, memory and address, with buttons to start, reboot and stop it. In the rack studio, the guests of a node name the machine behind them and what it needs.
+
+* The link is to the ID in the Proxmox VE cluster, so the machine moves to the right rack by itself when the guest moves to another node.
+* A machine without a link is still shown under its host if the guest has the same name.
+* A stopped guest is shown as stopped, and its machine can't be updated until it runs again. With **Update every night** on, it still counts as a machine that can't be reached.
+* While Backplane updates or changes a linked machine, its guest can't be stopped or rebooted from here.
+* If Proxmox VE doesn't answer, the last known state is shown as old. Removing the integration only unlinks the machine.
 
 ### Updating
 
