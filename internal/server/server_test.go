@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1564,6 +1566,57 @@ func TestUnknownActionResultIsNotASuccess(t *testing.T) {
 	} {
 		if ok, bad := splitActionOutcome(integrations.ActionResult{Status: tt.status, Message: "msg"}, nil); ok != tt.ok || bad != tt.bad {
 			t.Errorf("%s: %q, %q; want %q, %q", tt.status, ok, bad, tt.ok, tt.bad)
+		}
+	}
+}
+
+func TestActivityLogHoldsNoAddressSecrets(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+	cookie := setupAdminCookie(t, srv)
+	post := func(path string, form url.Values) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		// The source doesn't answer, and the page says so without the secret.
+		if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || strings.Contains(loc, "s3cret") {
+			t.Fatalf("POST %s = %d, %s", path, rec.Code, loc)
+		}
+	}
+	monitor := url.Values{"name": {"App"}, "kind": {"http"}, "target": {"http://user:s3cret@127.0.0.1:1/health?key=s3cret"}}
+	post("/probes", monitor)
+	probes, err := st.ListProbes(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := probes[slices.IndexFunc(probes, func(p store.Probe) bool { return p.Name == "App" })].ID
+	post(fmt.Sprintf("/probes/%d/update", id), monitor)
+
+	source := url.Values{"site_id": {"1"}, "name": {"nas"}, "kind": {"prometheus"}, "base_url": {"http://user:s3cret@127.0.0.1:1/metrics?key=s3cret"}}
+	post("/integrations", source)
+	ints, err := st.ListIntegrations(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = ints[slices.IndexFunc(ints, func(it store.Integration) bool { return it.Name == "nas" })].ID
+	post(fmt.Sprintf("/integrations/%d/update", id), source)
+
+	entries, err := st.ListAudit(t.Context(), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details := map[string]string{}
+	for _, e := range entries {
+		details[e.Action] = e.Detail
+	}
+	for action, want := range map[string]string{
+		"create_probe": "http://127.0.0.1:1/health", "update_probe": "http://127.0.0.1:1/health",
+		"create_integration": "http://127.0.0.1:1/metrics", "update_integration": "http://127.0.0.1:1/metrics",
+	} {
+		if details[action] != want {
+			t.Errorf("%s is logged with %q, want %q", action, details[action], want)
 		}
 	}
 }

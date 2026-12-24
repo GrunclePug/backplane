@@ -3,6 +3,7 @@ package integrations
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -310,6 +311,7 @@ func (m *Manager) syncWorkerOnce(ctx context.Context, w *integrationWorker) erro
 	}
 
 	payload, err := prov.Poll(pollCtx, w.client, w.cfg, prevPtr)
+	err = safeReason(w.cfg, err)
 	if !m.isCurrentWorker(w.cfg.ID, w.generation) {
 		return nil // stale worker replaced or deleted mid-poll
 	}
@@ -392,6 +394,7 @@ func (m *Manager) SyncOne(ctx context.Context, it store.Integration) error {
 	}
 
 	payload, err := prov.Poll(pollCtx, client, it, prevPtr)
+	err = safeReason(it, err)
 	if err != nil {
 		snap := m.live.MarkFailure(it.ID, it.SiteID, err)
 		_ = m.store.SetIntegrationSyncStatus(ctx, it.ID, snap.LastSuccessAt, err.Error())
@@ -540,7 +543,28 @@ func (m *Manager) TestConnection(ctx context.Context, cfg store.Integration) (st
 
 	testCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	return prov.Poll(testCtx, client, cfg, nil)
+	payload, err := prov.Poll(testCtx, client, cfg, nil)
+	return payload, safeReason(cfg, err)
+}
+
+// safeReason is why a source failed, without anything that could be a part of a password in its
+// address. Every error of a provider passes through here before it is shown, stored or logged.
+func safeReason(it store.Integration, err error) error {
+	raw := strings.TrimSpace(it.BaseURL)
+	if err == nil || raw == "" {
+		return err
+	}
+	if !strings.Contains(raw, "://") {
+		switch it.Kind {
+		case "prometheus": // adds it on its own
+			raw = "http://" + raw
+		case "unifi", "proxmox", "truenas":
+			return errors.New("the address has to start with https://")
+		default: // SNMP takes a bare host and refuses anything else
+			return err
+		}
+	}
+	return store.SafeReason(raw, err)
 }
 
 func (m *Manager) clientFor(it store.Integration) *http.Client {
@@ -591,6 +615,7 @@ func (m *Manager) ExecuteAction(ctx context.Context, actor string, integrationID
 
 	client := m.clientFor(it)
 	res, err := prov.ExecuteAction(actCtx, client, it, req)
+	err = safeReason(it, err)
 	if err != nil {
 		detail := err.Error()
 		if res.Message != "" {

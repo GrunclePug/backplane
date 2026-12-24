@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -960,5 +961,63 @@ func TestUniFiWatchEventsWebSocket(t *testing.T) {
 func TestWOLValidation(t *testing.T) {
 	if err := SendWOL("not-a-mac", "127.0.0.1:9"); err == nil {
 		t.Fatal("expected error for invalid MAC")
+	}
+}
+
+func TestPollErrorsHideTheAddress(t *testing.T) {
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	host := strings.TrimPrefix(gone.URL, "http://")
+	for _, base := range []string{
+		"http://user:s3cret@" + host + "/?key=s3cret",
+		"http://user:s3%zzcret@" + host,
+		"http://user:s3cret@" + host + ":bad",
+		"user:s3cret@" + host,
+		"s3cret:x@" + host,
+		"http://s3cret.invalid/x@" + host,
+	} {
+		for kind, p := range map[string]Provider{
+			"unifi": &UniFiProvider{}, "proxmox": &ProxmoxProvider{}, "snmp": newSNMPProvider(),
+			"truenas": &TrueNASProvider{}, "prometheus": newPrometheusProvider(),
+		} {
+			m := &Manager{providers: map[string]Provider{kind: p}}
+			cfg := store.Integration{Name: "nas", Kind: kind, BaseURL: base, APIKey: "k", LocalUsername: "u", LocalPassword: "p"}
+			if _, err := m.TestConnection(t.Context(), cfg); err == nil || strings.Contains(err.Error(), "cret") {
+				t.Errorf("%s, %s: error = %v, want one without the password and the key", kind, base, err)
+			}
+			if w := (&integrationWorker{cfg: cfg, updates: newUpdateWatch(t.Context(), p, cfg)}); w.updates != nil {
+				m.askUpdates(w)
+				if s := w.updates.systems[0]; s.Problem == "" || strings.Contains(s.Problem+s.Page, "cret") {
+					t.Errorf("updates of %s, %s: %+v, want a problem without the password and the key", kind, base, s)
+				}
+			}
+			if kind != "unifi" {
+				continue
+			}
+			_, err := (&UniFiProvider{}).loginClassic(t.Context(), http.DefaultClient, cfg, "")
+			cs := &classicSession{root: unifiRootURL(base)}
+			for _, err := range []error{err, cs.do(t.Context(), http.DefaultClient, http.MethodGet, "/x", nil, nil)} {
+				if err == nil || strings.Contains(store.SafeReason(base, err).Error(), "cret") {
+					t.Errorf("classic login, %s: error = %v, want one without the password and the key", base, err)
+				}
+			}
+		}
+	}
+}
+
+func TestSafeReasonSaysWhatHelps(t *testing.T) {
+	refused := errors.New("connection refused")
+	for _, tc := range []struct{ kind, base, want string }{
+		{"prometheus", "user:pw@192.0.2.1:9100", "connection refused"},
+		{"prometheus", "192.0.2.1:9100", "connection refused"},
+		{"unifi", "https://user:pw@192.0.2.1", "connection refused"},
+		{"proxmox", "192.0.2.1:8006", "the address has to start with https://"},
+		{"truenas", "s3cret:x@192.0.2.1", "the address has to start with https://"},
+		{"snmp", "192.0.2.1:161", "connection refused"},
+		{"unifi", "", "connection refused"},
+	} {
+		if got := safeReason(store.Integration{Kind: tc.kind, BaseURL: tc.base}, refused); got.Error() != tc.want {
+			t.Errorf("%s, %q: %q, want %q", tc.kind, tc.base, got, tc.want)
+		}
 	}
 }

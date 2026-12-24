@@ -204,11 +204,14 @@ func parseSNMPTarget(raw string) (hostPort, hostOnly string, err error) {
 	if strings.Contains(s, "://") {
 		u, uerr := url.Parse(s)
 		if uerr != nil {
-			return "", "", fmt.Errorf("invalid snmp target %q: %w", s, uerr)
+			return "", "", errors.New("the snmp target isn't a valid address")
 		}
 		s = u.Host
 	}
 	s = strings.TrimSuffix(s, "/")
+	if s == "" || strings.ContainsAny(s, "/@?#") {
+		return "", "", errors.New("the snmp target isn't host or host:port")
+	}
 	if host, port, splitErr := net.SplitHostPort(s); splitErr == nil {
 		if port == "" {
 			port = "161"
@@ -217,7 +220,7 @@ func parseSNMPTarget(raw string) (hostPort, hostOnly string, err error) {
 	}
 	host := strings.Trim(s, "[]")
 	if host == "" {
-		return "", "", fmt.Errorf("invalid snmp target %q", raw)
+		return "", "", errors.New("the snmp target isn't host or host:port")
 	}
 	return net.JoinHostPort(host, "161"), host, nil
 }

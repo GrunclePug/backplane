@@ -28,7 +28,7 @@ Keeps your homelab machines up to date, and shows your racks, network and servic
 * **Health probes & incident alerting**: hybrid ICMP, TCP, and HTTP monitors with optional self-signed TLS skip, consecutive-failure flap damping, device-linked health badges in the rack elevation, and incidents for failed probes, unreachable integrations, offline devices, unhealthy storage pools, and TrueNAS's own warnings. The navigation shows how many are open. Discord or generic JSON webhooks are queued on disk and retried for up to a day, so an outage or restart doesn't lose them.
 * **Custom & public LAN kiosk dashboards**: compose live rack elevations, switch port strips, metric tiles with editable warning/danger thresholds, probe groups, containers, IPAM summaries, and editable quick-link cards. Dashboards are private until you let them be seen without signing in, at `/d/<slug>` (with optional `?token=` and iframe support).
 * **Hardened session auth, idle lock, 2FA & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login, automatic idle session locking with optional quick-unlock PIN, optional RFC 6238 TOTP 2FA (inline SVG QR enrollment, single-use recovery codes, and per-action policies under `/account` for login, unlock, changes to machines, and security changes and database downloads), active session revocation, per-IP and per-user rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging with entries kept for a year.
-* **Backups, JSON export/import & SQLite snapshots**: one-click `VACUUM INTO` hot SQLite downloads, scheduled local snapshots with automatic retention pruning, a copy of the database before every schema upgrade, and portable secret-free JSON config export/import (atomic `merge` or `replace` with automatic pre-import safety snapshots) under **Backups** (`/backups`).
+* **Backups, JSON export/import & SQLite snapshots**: one-click `VACUUM INTO` hot SQLite downloads, scheduled local snapshots with automatic retention pruning, a copy of the database before every schema upgrade, and portable JSON config export/import without passwords and API keys (atomic `merge` or `replace` with automatic pre-import safety snapshots) under **Backups** (`/backups`).
 * **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS (auto-detected x64/arm64 with pinned SHA-256 verification), vendored htmx 4.0.2, and SQLite via `modernc.org/sqlite`.
 
 ## Installation
@@ -228,6 +228,8 @@ Backplane signs in at the address the machine had when it was added, which you c
 * **Reverse proxy**: terminate TLS in front of Backplane, and set `BACKPLANE_TRUSTED_PROXIES` to the proxy's address so that login rate limits count each client on its own. The proxy has to pass on the `Host` header, because the line that adds a machine uses it.
 
 ## Restoring a Backup
+
+The JSON export leaves passwords and keys out. The addresses that Backplane checks are in it without their sign-in, query and fragment, and links without their sign-in. A key in the path of an address or in the query of a link stays in, because nothing tells it apart. A monitor whose address had to be shortened comes back paused: complete its address, save it, then press **Resume**.
 
 Scheduled and manual snapshots are complete databases in `BACKPLANE_BACKUP_DIR`. Before a new version changes the schema, Backplane also copies the database to `<db>.before-upgrade`, which the previous version can open.
 

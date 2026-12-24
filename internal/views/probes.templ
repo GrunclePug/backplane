@@ -237,6 +237,10 @@ templ probeRow(pc ProbeCardData) {
 				if (light == "bad" || light == "wait") && p.ConsecutiveFailures < p.FailThreshold {
 					<p class="slab-more">{ fmt.Sprintf("Alert after %d in a row, now %d. ", p.FailThreshold, p.ConsecutiveFailures) }{ p.LastError }</p>
 				}
+				// Never checked, so this says why it came paused out of a setup file.
+				if !p.Enabled && p.LastCheckedAt == nil && p.LastError != "" {
+					<p class="slab-more">{ p.LastError }</p>
+				}
 			</div>
 			<div class="slab-history">
 				if len(pc.Samples) > 1 {

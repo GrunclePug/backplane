@@ -95,7 +95,7 @@ func (u *UniFiProvider) doJSON(ctx context.Context, client *http.Client, cfg sto
 	}
 	req, err := http.NewRequestWithContext(ctx, method, apiBase+path, reqBody)
 	if err != nil {
-		return 0, fmt.Errorf("create unifi request: %w", err)
+		return 0, fmt.Errorf("create unifi request: %w", store.WithoutURL(err))
 	}
 	req.Header.Set("Accept", "application/json")
 	if cfg.APIKey != "" {
@@ -107,7 +107,7 @@ func (u *UniFiProvider) doJSON(ctx context.Context, client *http.Client, cfg sto
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("unifi %s %s: %w", method, path, err)
+		return 0, fmt.Errorf("unifi %s %s: %w", method, path, store.WithoutURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -777,14 +777,14 @@ func (u *UniFiProvider) loginClassic(ctx context.Context, client *http.Client, c
 	for _, a := range attempts {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, root+a.loginPath, bytes.NewReader(creds))
 		if err != nil {
-			loginErr = err
+			loginErr = store.WithoutURL(err)
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
 		resp, err := client.Do(req)
 		if err != nil {
-			loginErr = err
+			loginErr = store.WithoutURL(err)
 			continue
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
@@ -823,7 +823,7 @@ func (cs *classicSession) do(ctx context.Context, client *http.Client, method, r
 	fullURL := cs.root + cs.apiPrefix + url.PathEscape(cs.siteRef) + relPath
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
-		return err
+		return store.WithoutURL(err)
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
@@ -837,7 +837,7 @@ func (cs *classicSession) do(ctx context.Context, client *http.Client, method, r
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return store.WithoutURL(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))

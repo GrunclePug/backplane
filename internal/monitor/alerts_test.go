@@ -232,7 +232,7 @@ func TestWebAlertHidesSignIn(t *testing.T) {
 	up.Store(true)
 	r.CheckOne(t.Context(), p)
 
-	for _, want := range []string{srv.URL + "/health: EOF", srv.URL + "/health answered in "} {
+	for _, want := range []string{srv.URL + ": EOF", srv.URL + " answered in "} {
 		due, err := st.DueAlertDeliveries(t.Context(), time.Now().Add(time.Minute))
 		if err != nil || len(due) != 1 {
 			t.Fatalf("due notifications = %v, %v; want one", due, err)
@@ -253,8 +253,10 @@ func TestMistypedTargetStaysOutOfAlerts(t *testing.T) {
 	}))
 	defer redirect.Close()
 	for _, tc := range []struct{ kind, target, want string }{
-		{"http", redirect.URL + "/?key=s3cret", redirect.URL + "/: the answer points to an address that isn't a valid URL"},
+		{"http", redirect.URL + "/?key=s3cret", redirect.URL + ": the answer points to an address that isn't a valid URL"},
+		{"http", redirect.URL + "/s3cret/health", redirect.URL + ": the answer points to an address that isn't a valid URL"},
 		{"http", "http://user:s3/cret@127.0.0.1", "App: the address isn't a valid URL"},
+		{"http", "http://s3cret.invalid/x@127.0.0.1", "App: no details, because the address may hold a password. In a password, write / as %2F and @ as %40"},
 		{"http", "http://user:s3#cret@127.0.0.1", "App: the address isn't a valid URL"},
 		{"http", "http://user:s3%zzcret@127.0.0.1", "App: the address isn't a valid URL"},
 		{"tcp", "http://user:s3cret@127.0.0.1/?key=s3cret", "App: the target isn't host:port"},

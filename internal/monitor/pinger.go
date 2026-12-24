@@ -82,15 +82,16 @@ func checkHTTP(ctx context.Context, target string, timeout time.Duration, expect
 	if insecureTLS {
 		client = insecureHTTPClient
 	}
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, store.WebURL(target), nil)
+	address := store.WebURL(target)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, address, nil)
 	if err != nil {
-		return Result{Status: "down", LossPct: 100, Err: store.WithoutURL(err).Error()}
+		return Result{Status: "down", LossPct: 100, Err: store.SafeReason(address, store.WithoutURL(err)).Error()}
 	}
 	start := time.Now()
 	resp, err := client.Do(req)
 	rtt := float64(time.Since(start).Microseconds()) / 1000.0
 	if err != nil {
-		return Result{Status: "down", RTTMS: rtt, LossPct: 100, Err: store.WithoutURL(err).Error()}
+		return Result{Status: "down", RTTMS: rtt, LossPct: 100, Err: store.SafeReason(address, store.WithoutURL(err)).Error()}
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()

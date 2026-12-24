@@ -101,7 +101,7 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 
-	shown := cmp.Or(store.BareURL(endpoint), cfg.Name)
+	shown := cmp.Or(store.HostURL(endpoint), cfg.Name)
 	resp, err := client.Do(req)
 	if err != nil {
 		return store.SnapshotPayload{}, fmt.Errorf("scrape %s: %w", shown, store.WithoutURL(err))

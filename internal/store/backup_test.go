@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -174,7 +175,7 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 		Kind:        "quick_links",
 		ColSpan:     4,
 		RowSpan:     2,
-		ConfigJSON:  `{"links":[{"label":"Safe","href":"https://example.invalid"},{"label":"Bad","href":"javascript:alert(1)"}]}`,
+		ConfigJSON:  `{"links":[{"label":"Safe","url":"https://example.invalid"},{"label":"Bad","url":"javascript:alert(1)"}]}`,
 	}); err != nil {
 		t.Fatalf("create quick_links widget: %v", err)
 	}
@@ -380,6 +381,119 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 	}
 }
 
+func TestExportLeavesSecretsInAddressesOut(t *testing.T) {
+	ctx := t.Context()
+	open := func() *Store {
+		st, err := Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		return st
+	}
+	src := open()
+	site, err := src.CreateSite(ctx, "Lab", "lab", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.CreateIntegration(ctx, Integration{SiteID: site.ID, Name: "nas", Kind: "prometheus", BaseURL: "http://user:s3cret@192.0.2.1:9100/metrics?key=s3cret"}); err != nil {
+		t.Fatal(err)
+	}
+	rack, err := src.CreateRack(ctx, Rack{SiteID: site.ID, Name: "Rack", UHeight: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.CreateDevice(ctx, Device{RackID: rack.ID, Name: "nas", UPosition: 1, UHeight: 1, Face: "front", MgmtURL: "https://user:s3cret@192.0.2.1/?view=disks#pool"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	dash, err := src.CreateDashboard(ctx, Dashboard{Name: "Lab"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.CreateDashboardWidget(ctx, DashboardWidget{
+		DashboardID: dash.ID, Title: "Links", Kind: "quick_links", ColSpan: 4, RowSpan: 2,
+		ConfigJSON: `{"links":[{"label":"nas","url":"http://user:s3cret@192.0.2.1/?view=disks"}]}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []Probe{
+		{Name: "plain", Kind: "http", Target: "192.0.2.1:8080/health"},
+		{Name: "port", Kind: "tcp", Target: "192.0.2.1:22"},
+		{Name: "secret", Kind: "http", Target: "http://user:s3cret@192.0.2.1/health?key=s3cret"},
+		{Name: "secret", Kind: "http", Target: "http://user:s3cret@192.0.2.1/health?key=other"},
+		{Name: "unclear", Kind: "http", Target: "http://user:s3/cret@192.0.2.1/"},
+	} {
+		p.Enabled = true
+		if _, err := src.CreateProbe(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	bundle, err := src.ExportConfig(ctx, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "s3") {
+		t.Errorf("the setup file holds a part of a password or key: %s", raw)
+	}
+	if got := bundle.Integrations[0].BaseURL; got != "http://192.0.2.1:9100/metrics" {
+		t.Errorf("integration address = %q", got)
+	}
+	if got := bundle.Racks[0].Devices[0].MgmtURL; got != "https://192.0.2.1/?view=disks#pool" {
+		t.Errorf("device link = %q", got)
+	}
+	if got := string(bundle.Dashboards[0].Widgets[0].Config); !strings.Contains(got, "http://192.0.2.1/?view=disks") {
+		t.Errorf("dashboard links = %s", got)
+	}
+	if err := ValidateConfigBundle(bundle); err != nil {
+		t.Fatalf("the setup file can't be read back: %v", err)
+	}
+
+	// Where the monitors are already, merging adds none, although the file has other addresses.
+	if sum, err := src.ImportConfig(ctx, bundle, ImportModeMerge); err != nil || sum.Probes != 0 {
+		t.Errorf("merge into the source added %d monitors, %v; want none", sum.Probes, err)
+	}
+
+	dst := open()
+	sum, err := dst.ImportConfig(ctx, bundle, ImportModeMerge)
+	if err != nil || sum.Probes != 5 || sum.RedactedProbes != 3 {
+		t.Fatalf("import = %+v, %v; want 5 monitors, 3 of them incomplete", sum, err)
+	}
+	if sum, err := dst.ImportConfig(ctx, bundle, ImportModeMerge); err != nil || sum.Probes != 0 {
+		t.Errorf("the second merge added %d monitors, %v; want none", sum.Probes, err)
+	}
+	probes, err := dst.ListProbes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With one of the two that look alike in the file gone, merging brings that one back.
+	i := slices.IndexFunc(probes, func(p Probe) bool { return p.Name == "secret" })
+	if err := dst.DeleteProbe(ctx, probes[i].ID); err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := dst.ImportConfig(ctx, bundle, ImportModeMerge); err != nil || sum.Probes != 1 {
+		t.Errorf("the third merge added %d monitors, %v; want 1", sum.Probes, err)
+	}
+	if probes, err = dst.ListProbes(ctx); err != nil || len(probes) != 5 {
+		t.Fatalf("monitors = %v, %v; want 5", probes, err)
+	}
+	want := map[string]Probe{
+		"plain":   {Target: "192.0.2.1:8080/health", Enabled: true},
+		"port":    {Target: "192.0.2.1:22", Enabled: true},
+		"secret":  {Target: "http://192.0.2.1/health"},
+		"unclear": {Target: "unclear"},
+	}
+	for _, p := range probes {
+		if w := want[p.Name]; p.Target != w.Target || p.Enabled != w.Enabled || (p.LastError == "") != w.Enabled {
+			t.Errorf("%s came back as %q, on %v, note %q", p.Name, p.Target, p.Enabled, p.LastError)
+		}
+	}
+}
+
 func TestValidateConfigBundleRejectsInvalidBundles(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -507,5 +621,30 @@ func TestBackupRoundTripsBlueprintRackMode(t *testing.T) {
 	}
 	if modes["Prod Rack"] != "live" || modes["Goal Rack"] != "blueprint" {
 		t.Fatalf("expected Prod Rack=live and Goal Rack=blueprint after round-trip, got %+v", modes)
+	}
+}
+
+func TestMissingProbes(t *testing.T) {
+	const short = "http://192.0.2.1/health"
+	shortened := BackupProbe{Name: "API", Kind: "http", Target: short, TargetRedacted: true}
+	plain := BackupProbe{Name: "API", Kind: "http", Target: short}
+	probe := func(target string) Probe { return Probe{Name: "API", Kind: "http", Target: target} }
+	for name, tc := range map[string]struct {
+		file    []BackupProbe
+		present []Probe
+		want    int
+	}{
+		"new setup":                    {[]BackupProbe{shortened, shortened, plain}, nil, 3},
+		"own setup":                    {[]BackupProbe{shortened, shortened, plain}, []Probe{probe(short + "?key=a"), probe(short + "?key=b"), probe(short)}, 0},
+		"own setup, plain one first":   {[]BackupProbe{shortened, plain}, []Probe{probe(short), probe(short + "?key=a")}, 0},
+		"imported before":              {[]BackupProbe{shortened, plain}, []Probe{probe(short), probe(short)}, 0},
+		"only the plain one is there":  {[]BackupProbe{shortened, plain}, []Probe{probe(short)}, 1},
+		"one of two alike is there":    {[]BackupProbe{shortened, shortened}, []Probe{probe(short + "?key=a")}, 1},
+		"another name isn't a match":   {[]BackupProbe{plain}, []Probe{{Name: "Web", Kind: "http", Target: short}}, 1},
+		"another query isn't the same": {[]BackupProbe{plain}, []Probe{probe(short + "?key=a")}, 1},
+	} {
+		if got := missingProbes(tc.file, tc.present); len(got) != tc.want {
+			t.Errorf("%s: %d missing, want %d", name, len(got), tc.want)
+		}
 	}
 }
