@@ -736,10 +736,10 @@ func TestHomeNeverHidesWork(t *testing.T) {
 		data := buildHome(input(m))
 		line := data.Machines[0]
 		if data.Headline == "Everything is up to date." && (v.State != "clean" || v.NeedsHumanAction || v.HasAutomatedWork || len(data.Asks) > 0) {
-			t.Errorf("%v: up to date, but %s: %s", edits, v.State, v.ChangesSummary)
+			t.Errorf("%v: up to date, but it's %s", edits, v.State)
 		}
 		if (v.NeedsHumanAction || v.State == "offline") && len(data.Asks) == 0 && line.Icon == "ok" {
-			t.Errorf("%v: %q isn't on the page (line %q)", edits, v.NeedsReason, line.Status)
+			t.Errorf("%v: what it needs isn't on the page (line %q)", edits, line.Status)
 		}
 		if line.Status == "" || strings.HasSuffix(line.Status, ":") || strings.Contains(line.Status, ", ,") || strings.HasPrefix(line.Status, ",") {
 			t.Errorf("%v: line %q", edits, line.Status)

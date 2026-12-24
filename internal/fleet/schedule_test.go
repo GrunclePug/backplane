@@ -664,7 +664,7 @@ func TestMachineWithoutArcus(t *testing.T) {
 		l.at(30 * time.Minute)
 		l.wantRuns(m, "1m0s")
 		if v := l.verdict(m); v.State != "clean" || v.PackagesCount != 0 {
-			l.t.Errorf("after the update: %s, %s", v.State, v.ChangesSummary)
+			l.t.Errorf("after the update: %s", v.State)
 		}
 		l.wantIncident("update", "")
 	})

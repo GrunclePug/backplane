@@ -156,10 +156,7 @@ type HostVerdict struct {
 	HasAutomatedWork bool // an update would have something to install
 	UpdateEligible   bool // and can run now
 	NeedsHumanAction bool // needs the user
-	NeedsReason      string
 
-	PlanSummaryText string // concise summary of what an update will run
-	ChangesSummary  string // concise host-row summary of pending changes or state
 	DirtySSHCommand string
 	LiveStage       *LiveStageProgress
 }
@@ -175,13 +172,11 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 
 	if !h.Enabled {
 		v.State, v.Label, v.Tone = "disabled", "Disabled", "muted"
-		v.ChangesSummary = "Host disabled"
 		v.UpdateBlocked = "it's disabled"
 		return v
 	}
 	if h.RackMode == "blueprint" {
 		v.State, v.Label, v.Tone = "disabled", "Blueprint", "muted"
-		v.ChangesSummary = "Linked to Blueprint rack"
 		v.UpdateBlocked = "it's linked to a Blueprint rack"
 		return v
 	}
@@ -284,41 +279,12 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 	v.UpdateMode, v.UpdateBlocked = v.updateMode(item)
 
 	// Automated work an update would do.
-	var planParts []string
 	if v.HasTend && !v.TendSchemaUnsupported && v.TendConfigError == "" {
-		if v.Features.Packages && !v.TendProxmox && v.PackagesCount > 0 {
-			pkgStr := fmt.Sprintf("%d OS pkg", v.PackagesCount)
-			if v.PackagesCount != 1 {
-				pkgStr += "s"
-			}
-			if v.PackagesMajor > 0 {
-				pkgStr += fmt.Sprintf(" (%d major)", v.PackagesMajor)
-			}
-			planParts = append(planParts, pkgStr)
-		}
-		if v.Features.Dotfiles && !dotBlocked && v.DotBehind > 0 {
-			cStr := fmt.Sprintf("%d dot commit", v.DotBehind)
-			if v.DotBehind != 1 {
-				cStr += "s"
-			}
-			planParts = append(planParts, cStr)
-		}
-		if v.Features.Arcus && v.ArcusSteps > 0 && !v.ArcusHasReview && v.TendSafeArcusCapable && !dotBlocked {
-			sStr := fmt.Sprintf("%d safe arcus step", v.ArcusSteps)
-			if v.ArcusSteps != 1 {
-				sStr += "s"
-			}
-			planParts = append(planParts, sStr)
-		}
-		if v.Features.AUR == "aurlock" && !dotBlocked {
-			autoAUR := v.AURCleanAutoCount + v.AURApprovedInDotCount
-			if autoAUR > 0 {
-				planParts = append(planParts, fmt.Sprintf("%d AUR", autoAUR))
-			}
-		}
+		v.HasAutomatedWork = v.Features.Packages && !v.TendProxmox && v.PackagesCount > 0 ||
+			v.Features.Dotfiles && !dotBlocked && v.DotBehind > 0 ||
+			v.Features.Arcus && v.ArcusSteps > 0 && !v.ArcusHasReview && v.TendSafeArcusCapable && !dotBlocked ||
+			v.Features.AUR == "aurlock" && !dotBlocked && v.AURCleanAutoCount+v.AURApprovedInDotCount > 0
 	}
-	v.HasAutomatedWork = len(planParts) > 0
-	v.PlanSummaryText = strings.Join(planParts, " · ")
 	v.UpdateEligible = v.UpdateMode != "" && v.HasAutomatedWork
 
 	// Compute primary state & tone (strict 4-color semantics: green, blue, amber, red).
@@ -326,97 +292,49 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 	case h.NeedsReconcile:
 		v.State, v.Label, v.Tone = "reconcile", "Reconcile", "red"
 		v.NeedsHumanAction = true
-		v.NeedsReason = "Previous mutation disconnected; refresh to verify outcome"
-		v.ChangesSummary = v.NeedsReason
 	case item.ActiveJob.Changing():
-		v.State, v.Tone = "updating", "blue"
+		v.State, v.Label, v.Tone = "updating", "Updating", "blue"
 		if item.ActiveJob.Status == "queued" {
 			v.Label = "Queued"
-		} else {
-			v.Label = "Updating"
-		}
-		if live != nil && live.Stage != "" {
-			v.ChangesSummary = "Running stage: " + live.Stage
-		} else {
-			v.ChangesSummary = strings.ReplaceAll(item.ActiveJob.Kind, "_", " ")
 		}
 	case snap == nil:
 		v.State, v.Label, v.Tone = "unchecked", "Unchecked", "muted"
-		v.ChangesSummary = "Not checked yet"
 	case !snap.Reachable:
 		v.State, v.Label, v.Tone = "offline", "Offline", "red"
-		v.ChangesSummary = capRunes(snap.LastError, 90)
-		if v.ChangesSummary == "" {
-			v.ChangesSummary = "Host unreachable over SSH"
-		}
 	case snap.Busy || snap.TendLockHeld && !snap.TendUnknown:
 		v.State, v.Label, v.Tone = "updating", "Busy", "blue"
-		v.ChangesSummary = "Something else is running on it"
 	case snap.TendUnknown:
 		v.State, v.Label, v.Tone = "error", "Unknown", "red"
-		v.ChangesSummary = "tend didn't answer the last check"
 	case !v.HasTend && snap.ArcusVersion == "":
 		v.State, v.Label, v.Tone = "error", "No tend", "red"
 		v.NeedsHumanAction = true
-		v.NeedsReason = "tend isn't installed"
-		v.ChangesSummary = v.NeedsReason
 	case v.TendSchemaUnsupported:
 		v.State, v.Label, v.Tone = "error", "Upgrade tend", "red"
 		v.NeedsHumanAction = true
-		v.NeedsReason = fmt.Sprintf("tend %s uses unsupported schema v%d (upgrade to v0.2+)", snap.TendVersion, v.TendSchemaVersion)
-		v.ChangesSummary = v.NeedsReason
 	case v.TendConfigError != "":
 		v.State, v.Label, v.Tone = "error", "Config error", "red"
 		v.NeedsHumanAction = true
-		v.NeedsReason = "tend config.toml error: " + v.TendConfigError
-		v.ChangesSummary = v.NeedsReason
 	case dotBlocked:
 		v.State, v.Label, v.Tone = "dirty", "Dotfiles", "amber"
 		v.NeedsHumanAction = true
-		v.NeedsReason = v.DotProblem
-		if v.PackagesCount > 0 {
-			v.ChangesSummary = fmt.Sprintf("%s · %d OS pkg(s)", v.NeedsReason, v.PackagesCount)
-		} else {
-			v.ChangesSummary = v.NeedsReason
-		}
 	case v.UpdateEligible:
 		v.State, v.Label, v.Tone = "ready", "Ready", "blue"
-		v.ChangesSummary = v.PlanSummaryText
-		if extra := v.humanAttentionParts(h, snap); len(extra) > 0 {
-			v.NeedsHumanAction = true
-			v.NeedsReason = strings.Join(extra, " · ")
-			v.ChangesSummary += " · " + v.NeedsReason
+		v.NeedsHumanAction = v.needsReview(h, snap) || v.needsRestart()
+	case v.needsReview(h, snap):
+		v.State, v.Label, v.Tone = "review", "Needs review", "amber"
+		v.NeedsHumanAction = true
+	case v.needsRestart():
+		v.State, v.Label, v.Tone = "restart", "Restart", "amber"
+		if v.HasAutomatedWork && !h.AllowRemoteApply {
+			v.State, v.Label = "review", "Needs review"
 		}
+		v.NeedsHumanAction = true
+	case v.HasAutomatedWork && !h.AllowRemoteApply:
+		v.State, v.Label, v.Tone = "readonly", "Read-only", "amber"
+	case !v.HasTend && v.ArcusSteps > 0:
+		v.State, v.Label, v.Tone = "ready", "Ready", "blue"
 	default:
-		extra := v.humanAttentionParts(h, snap)
-		if len(extra) > 0 {
-			v.NeedsHumanAction = true
-			v.NeedsReason = strings.Join(extra, " · ")
-			v.ChangesSummary = v.NeedsReason
-			needsTendUpgradeArcus := v.HasTend && v.Features.Arcus && v.ArcusSteps > 0 && !v.TendSafeArcusCapable
-			hasPkgBlocker := v.HasTend && v.Features.Packages && ((v.TendProxmox && v.PackagesCount > 0) || (!v.TendProxmox && h.AllowRemoteApply && !snap.TendSudoReady))
-			if v.AURNeedsReviewCount > 0 || v.ArcusHasReview || v.DoctorIssues > 0 || needsTendUpgradeArcus || hasPkgBlocker || (v.HasAutomatedWork && !h.AllowRemoteApply) {
-				v.State, v.Label, v.Tone = "review", "Needs review", "amber"
-			} else {
-				v.State, v.Label, v.Tone = "restart", "Restart", "amber"
-			}
-		} else if v.HasAutomatedWork && !h.AllowRemoteApply {
-			v.State, v.Label, v.Tone = "readonly", "Read-only", "amber"
-			v.ChangesSummary = v.PlanSummaryText + " (remote apply off)"
-		} else if !v.HasTend && v.ArcusSteps > 0 {
-			if v.ArcusHasReview {
-				v.State, v.Label, v.Tone = "review", "Needs review", "amber"
-				v.NeedsHumanAction = true
-				v.NeedsReason = fmt.Sprintf("%d arcus step(s) require review", v.ArcusSteps)
-				v.ChangesSummary = v.NeedsReason
-			} else {
-				v.State, v.Label, v.Tone = "ready", "Ready", "blue"
-				v.ChangesSummary = fmt.Sprintf("%d arcus step(s)", v.ArcusSteps)
-			}
-		} else {
-			v.State, v.Label, v.Tone = "clean", "Clean", "green"
-			v.ChangesSummary = "Up to date"
-		}
+		v.State, v.Label, v.Tone = "clean", "Clean", "green"
 	}
 
 	return v
@@ -493,36 +411,15 @@ func plural(n int, noun string) string {
 	return fmt.Sprintf("%d %s", n, noun)
 }
 
-func (v HostVerdict) humanAttentionParts(h store.ManagedHost, snap *store.ManagedHostSnapshot) []string {
-	var parts []string
-	if v.AURNeedsReviewCount > 0 {
-		parts = append(parts, fmt.Sprintf("%d AUR review", v.AURNeedsReviewCount))
-	}
-	if v.ArcusHasReview {
-		parts = append(parts, fmt.Sprintf("%d arcus review", v.ArcusSteps))
-	} else if v.HasTend && v.Features.Arcus && v.ArcusSteps > 0 && !v.TendSafeArcusCapable {
-		parts = append(parts, fmt.Sprintf("%d arcus step(s) (upgrade tend to 0.3+)", v.ArcusSteps))
-	}
-	if v.HasTend && v.Features.Packages {
-		if v.TendProxmox {
-			if v.PackagesCount > 0 {
-				parts = append(parts, fmt.Sprintf("%d Proxmox pkg(s) (pveupgrade)", v.PackagesCount))
-			}
-		} else if h.AllowRemoteApply && !snap.TendSudoReady {
-			parts = append(parts, "tend sudo not configured")
-		}
-	}
-	for _, svc := range v.ServicesPending {
-		parts = append(parts, "restart "+svc.Name)
-	}
-	if v.RebootRequired {
-		parts = append(parts, "reboot required")
-	}
-	if v.DoctorIssues > 0 {
-		parts = append(parts, fmt.Sprintf("%d doctor issue(s)", v.DoctorIssues))
-	}
-	return parts
+// needsReview reports whether something on a host has to be looked at or done by hand.
+func (v HostVerdict) needsReview(h store.ManagedHost, snap *store.ManagedHostSnapshot) bool {
+	return v.AURNeedsReviewCount > 0 || v.ArcusHasReview || v.DoctorIssues > 0 ||
+		v.HasTend && v.Features.Arcus && v.ArcusSteps > 0 && !v.TendSafeArcusCapable ||
+		v.HasTend && v.Features.Packages && v.TendProxmox && v.PackagesCount > 0 ||
+		v.HasTend && v.Features.Packages && !v.TendProxmox && h.AllowRemoteApply && !snap.TendSudoReady
 }
+
+func (v HostVerdict) needsRestart() bool { return len(v.ServicesPending) > 0 || v.RebootRequired }
 
 func splitDirtyFiles(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
