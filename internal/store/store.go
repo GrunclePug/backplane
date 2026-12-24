@@ -115,15 +115,12 @@ type migration struct {
 	sql     string
 }
 
-func (s *Store) migrate(ctx context.Context, path string) error {
-	var current int
-	if err := s.write.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
-		return fmt.Errorf("read user_version: %w", err)
-	}
-
-	entries, err := fs.ReadDir(migrationFS, "migrations")
+// loadMigrations returns the migrations in order. Two with the same version are refused: a
+// database that already has one of them would never get the other.
+func loadMigrations(fsys fs.FS) ([]migration, error) {
+	entries, err := fs.ReadDir(fsys, "migrations")
 	if err != nil {
-		return fmt.Errorf("read migrations dir: %w", err)
+		return nil, fmt.Errorf("read migrations dir: %w", err)
 	}
 
 	var migs []migration
@@ -137,16 +134,34 @@ func (s *Store) migrate(ctx context.Context, path string) error {
 		}
 		ver, err := strconv.Atoi(prefix)
 		if err != nil {
-			return fmt.Errorf("parse migration version %s: %w", entry.Name(), err)
+			return nil, fmt.Errorf("parse migration version %s: %w", entry.Name(), err)
 		}
-		raw, err := migrationFS.ReadFile("migrations/" + entry.Name())
+		raw, err := fs.ReadFile(fsys, "migrations/"+entry.Name())
 		if err != nil {
-			return fmt.Errorf("read migration %s: %w", entry.Name(), err)
+			return nil, fmt.Errorf("read migration %s: %w", entry.Name(), err)
 		}
 		migs = append(migs, migration{version: ver, name: entry.Name(), sql: string(raw)})
 	}
-	migs = slices.DeleteFunc(migs, func(m migration) bool { return m.version <= current })
 	slices.SortFunc(migs, func(a, b migration) int { return a.version - b.version })
+	for i, m := range migs {
+		if i > 0 && migs[i-1].version == m.version {
+			return nil, fmt.Errorf("migrations %s and %s have the same version", migs[i-1].name, m.name)
+		}
+	}
+	return migs, nil
+}
+
+func (s *Store) migrate(ctx context.Context, path string) error {
+	var current int
+	if err := s.write.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+		return fmt.Errorf("read user_version: %w", err)
+	}
+
+	migs, err := loadMigrations(migrationFS)
+	if err != nil {
+		return err
+	}
+	migs = slices.DeleteFunc(migs, func(m migration) bool { return m.version <= current })
 
 	if current > 0 && len(migs) > 0 {
 		if err := vacuumInto(ctx, s.write, path+preUpgradeSuffix); err != nil {
