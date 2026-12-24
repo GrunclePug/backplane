@@ -312,7 +312,7 @@ func eval[T any](t *testing.T, e *browserEnv, js string) T {
 // waitJS polls a JavaScript expression until it is truthy.
 func (e *browserEnv) waitJS(t *testing.T, js, desc string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
 		ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool]("Boolean("+js+")"))

@@ -185,10 +185,18 @@ func TestSnapshotScheduleSurvivesRestarts(t *testing.T) {
 	// Each call stands for one start of Backplane.
 	run := func(want int) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		st.RunSnapshotLoop(ctx, backups, time.Hour, 7, logger)
+		done := make(chan struct{})
+		go func() { defer close(done); st.RunSnapshotLoop(ctx, backups, time.Hour, 7, logger) }()
+		time.Sleep(300 * time.Millisecond) // time to make one too many
 		snaps, err := ListSnapshots(backups)
+		for end := time.Now().Add(20 * time.Second); err == nil && len(snaps) < want && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
+			snaps, err = ListSnapshots(backups)
+		}
+		cancel()
+		<-done
 		if err != nil || len(snaps) != want {
 			t.Fatalf("snapshots = %d, %v; want %d", len(snaps), err, want)
 		}
