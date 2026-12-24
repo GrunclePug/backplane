@@ -109,6 +109,14 @@ func parsePortAndSide(raw, fallbackSide string) (int64, string) {
 	return id, fallbackSide
 }
 
+func (s *Server) cableHint(ctx context.Context, rackID, cableID int64) string {
+	c, err := s.store.GetCableInRack(ctx, rackID, cableID)
+	if err != nil {
+		return ""
+	}
+	return c.Hint()
+}
+
 func (s *Server) handleCreateCable(w http.ResponseWriter, r *http.Request) {
 	rackID, err := parseID(r.PathValue("id"))
 	if err != nil {
@@ -123,7 +131,7 @@ func (s *Server) handleCreateCable(w http.ResponseWriter, r *http.Request) {
 	portB, sideB := parsePortAndSide(r.FormValue("port_b_id"), strings.TrimSpace(r.FormValue("port_b_side")))
 	lengthM, _ := strconv.ParseFloat(r.FormValue("length_m"), 64)
 
-	_, err = s.store.CreateCable(r.Context(), store.Cable{
+	cableID, err := s.store.CreateCable(r.Context(), store.Cable{
 		RackID:    rackID,
 		PortAID:   portA,
 		PortASide: sideA,
@@ -144,7 +152,7 @@ func (s *Server) handleCreateCable(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_cable", "rack", strconv.FormatInt(rackID, 10), r.FormValue("label"), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	w.WriteHeader(http.StatusCreated)
+	replyDone(w, http.StatusCreated, s.cableHint(r.Context(), rackID, cableID))
 }
 
 func (s *Server) buildCableInspector(ctx context.Context, rackID, cableID int64, viewFace, okMsg, errMsg string) (views.CableInspectorData, error) {
@@ -215,6 +223,8 @@ func (s *Server) handleUpdateCable(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
+
+	hintBefore := cur.Hint()
 
 	isHTML := strings.Contains(r.Header.Get("Accept"), "text/html")
 	viewFace := normalizeFaceParam(r.FormValue("view_face"))
@@ -305,7 +315,11 @@ func (s *Server) handleUpdateCable(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !isHTML {
-		w.WriteHeader(http.StatusNoContent)
+		hint := s.cableHint(r.Context(), rackID, cableID)
+		if hint == hintBefore {
+			hint = ""
+		}
+		replyDone(w, http.StatusNoContent, hint)
 		return
 	}
 	redirectWithMsg(w, r, targetURL, "ok", "Cable saved")

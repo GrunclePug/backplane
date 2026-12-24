@@ -318,10 +318,12 @@ type Cable struct {
 	DeviceAName string
 	PortAName   string
 	PortAIdx    int
+	PortAKind   string
 	DeviceBID   int64
 	DeviceBName string
 	PortBName   string
 	PortBIdx    int
+	PortBKind   string
 	CableType   string
 	Color       string
 	LengthM     float64

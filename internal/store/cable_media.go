@@ -26,3 +26,34 @@ func cableMismatch(kindA, kindB, cableType string) string {
 	}
 	return ""
 }
+
+// Hint says what c needs besides its two ports, or returns "" when it needs nothing. Such a cable is allowed,
+// because backplane doesn't always know what is plugged in between.
+func (c Cable) Hint() string {
+	jack, cage, keystone := false, false, false
+	for _, kind := range []string{c.PortAKind, c.PortBKind} {
+		switch NormalizePortKind(kind) {
+		case "rj45", "console":
+			jack = true
+		case "sfp", "sfp_plus", "sfp28", "qsfp":
+			cage = true
+		case "keystone":
+			keystone = true
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(c.CableType)) {
+	case "dac":
+		if jack || keystone {
+			return "A DAC only plugs into SFP and QSFP ports. Use a copper cable for the other kinds."
+		}
+	case "fiber_om4", "fiber_os2":
+		if jack {
+			return "Fiber needs a media converter at an RJ45 port."
+		}
+	case "cat5e", "cat6", "cat6a":
+		if cage {
+			return "A copper cable needs an RJ45 transceiver in an SFP or QSFP port."
+		}
+	}
+	return ""
+}

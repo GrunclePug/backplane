@@ -1,9 +1,12 @@
 package views
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/grunclepug/backplane/internal/store"
 )
 
 // Plural is a count with its noun, as in "2 updates".
@@ -86,4 +89,10 @@ func Minutes(d time.Duration) string {
 		return "under a minute"
 	}
 	return Plural(int(d.Round(time.Minute)/time.Minute), "minute")
+}
+
+// DepthClashText says which two devices meet in the middle of the rack and by how much.
+func DepthClashText(c store.DepthClash) string {
+	return fmt.Sprintf("%s (%d mm) and %s behind it (%d mm) need %d mm. The rack is %d mm deep.",
+		c.Front.Name, c.Front.DepthMM, c.Rear.Name, c.Rear.DepthMM, c.Front.DepthMM+c.Rear.DepthMM, c.RackMM)
 }

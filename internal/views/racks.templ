@@ -577,6 +577,9 @@ templ RackStudioFragment(data RackViewData) {
 		@RackCableManifest(data)
 	</div>
 	<span id="rack-cables-tab-count" hx-swap-oob="innerMorph">{ strconv.Itoa(len(data.Cables)) }</span>
+	<div id="rack-depth-clashes" hx-swap-oob="innerMorph">
+		@depthClashes(data.DepthClashes)
+	</div>
 }
 
 templ RackElevationsLiveFragment(data RackViewData) {
@@ -1418,6 +1421,9 @@ templ RackOverviewInspector(data RackViewData) {
 		<!-- Tab: Overview -->
 		<div id="bp-panel-overview" role="tabpanel" data-inspector-panel="overview" hidden?={ ovTab != "overview" } class="space-y-4">
 			<p class="text-mute">Select a device, a port or a free unit to change it.</p>
+			<div id="rack-depth-clashes" class="empty:hidden">
+				@depthClashes(data.DepthClashes)
+			</div>
 			<dl class="facts">
 				<dt>Free</dt>
 				<dd>
@@ -1741,6 +1747,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 				</div>
 			</div>
 			@actionNote(data.ActionResult, data.ActionError)
+			@depthClashes(data.DepthClashes)
 			<div class="bp-tab-bar overflow-x-auto" role="tablist">
 				<button type="button" role="tab" aria-selected={ strconv.FormatBool(activeTab == "overview") } aria-controls="bp-dev-panel-overview" data-inspector-tab="overview" class="bp-tab">Overview</button>
 				if showDevicesTab {
@@ -2761,13 +2768,17 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 				}
 				<div class="grid grid-cols-2 gap-2">
 					<div>
-						<label class="field-label">MAC address</label>
-						<input type="text" name="mac" value={ data.Device.MAC } class="field"/>
+						<label class="field-label">Depth (mm)</label>
+						<input type="number" name="depth_mm" value={ strconv.Itoa(data.Device.DepthMM) } min="0" class="field"/>
 					</div>
 					<div>
 						<label class="field-label">Rated power (W)</label>
 						<input type="number" name="wattage_w" value={ strconv.Itoa(data.Device.WattageW) } min="0" class="field"/>
 					</div>
+				</div>
+				<div>
+					<label class="field-label">MAC address</label>
+					<input type="text" name="mac" value={ data.Device.MAC } class="field"/>
 				</div>
 				<div>
 					<label class="field-label">Link to its web page</label>
@@ -3180,6 +3191,9 @@ templ CableInspectorFragment(data CableInspectorData) {
 			@backToOverview(data.Rack.ID, data.ViewFace, "Close")
 		</div>
 		@actionNote(data.ActionResult, data.ActionError)
+		if hint := data.Cable.Hint(); hint != "" {
+			<p class="text-mute">{ hint }</p>
+		}
 		<div class="rows">
 			<button
 				type="button"
@@ -3331,6 +3345,16 @@ templ CableInspectorFragment(data CableInspectorData) {
 			</form>
 		</div>
 	</div>
+}
+
+// depthClashes warns about devices that meet in the middle of the rack. Depths can be estimates, so nothing is blocked.
+templ depthClashes(clashes []store.DepthClash) {
+	for _, c := range clashes {
+		<p class="text-warn">{ DepthClashText(c) }</p>
+	}
+	if len(clashes) > 0 {
+		<p class="text-xs text-mute">Is a depth wrong? Change it in the settings of the device.</p>
+	}
 }
 
 templ actionNote(result, problem string) {

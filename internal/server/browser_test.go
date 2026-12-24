@@ -589,6 +589,24 @@ func TestBrowser(t *testing.T) {
 		}
 	})
 
+	t.Run("patching copper into a cage works and mentions the transceiver", func(t *testing.T) {
+		env.exec(t, `(() => {
+			document.querySelector("[data-toggle-patch-mode]").click();
+			document.getElementById("patch-cable-type").value = "cat6a";
+			window.__bp.free("SFP+PLUS").click();
+			window.__bp.free("RJ45").click();
+		})()`)
+		env.waitJS(t, `/^Patched .* needs an RJ45 transceiver/.test(document.getElementById("bp-toast")?.textContent)`, "patched, with a hint")
+		env.exec(t, `document.querySelector("[data-toggle-patch-mode]").click()`)
+		cables, err := env.st.ListRackCables(ctx, 1)
+		if err != nil || len(cables) == 0 || cables[len(cables)-1].Hint() == "" {
+			t.Fatalf("the last cable has no hint: %v", err)
+		}
+		if err := env.st.DeleteCableInRack(ctx, 1, cables[len(cables)-1].ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("back navigation reloads the page and restores zoom", func(t *testing.T) {
 		env.exec(t, `(() => {
 			document.querySelector('[data-rack-zoom="1.15"]').click();
@@ -887,6 +905,25 @@ func TestBrowser(t *testing.T) {
 		if problems := env.takeProblems(); len(problems) > 0 {
 			t.Errorf("browser console/CSP problems:\n%s", strings.Join(problems, "\n"))
 		}
+	})
+
+	t.Run("the open overview follows depth clashes", func(t *testing.T) {
+		env.open(t, "/racks/1")
+		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
+		if text := eval[string](t, env, `document.getElementById("rack-depth-clashes").textContent.trim()`); text != "" {
+			t.Fatalf("clashes before there are any: %q", text)
+		}
+		d, err := env.st.CreateDevice(ctx, store.Device{RackID: 1, Name: "deep-rear", Category: "server", UPosition: 15, UHeight: 1, DepthMM: 850, Face: "rear"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.broker.Publish("live", "")
+		env.waitJS(t, `document.getElementById("rack-depth-clashes").textContent.includes("deep-rear behind it (850 mm)")`, "the clash in the overview")
+		if err := env.st.DeleteDevice(ctx, d.ID); err != nil {
+			t.Fatal(err)
+		}
+		env.broker.Publish("live", "")
+		env.waitJS(t, `document.getElementById("rack-depth-clashes").textContent.trim() === ""`, "the clash is gone")
 	})
 
 	t.Run("a new incident shows up in the navigation without a reload", func(t *testing.T) {

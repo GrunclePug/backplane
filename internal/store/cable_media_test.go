@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -35,6 +36,32 @@ func TestCableMismatch(t *testing.T) {
 				t.Errorf("the order of the ends matters: %q and %q", got, swapped)
 			}
 		})
+	}
+}
+
+func TestCableHint(t *testing.T) {
+	const dac, converter, transceiver = "A DAC only", "Fiber needs", "A copper cable needs"
+	for _, tc := range []struct{ kindA, kindB, cable, want string }{
+		{"rj45", "keystone", "cat6", ""},
+		{"sfp_plus", "qsfp", "dac", ""},
+		{"sfp", "sfp28", "fiber_om4", ""},
+		{"sfp", "keystone", "fiber_os2", ""}, // an LC keystone
+		{"power", "power", "power", ""},
+		{"rj45", "sfp", "other", ""},
+		{"rj45", "rj45", "coax", ""},
+		{"rj45", "sfp_plus", "dac", dac},
+		{"keystone", "sfp_plus", "dac", dac},
+		{"rj45", "rj45", "fiber_om4", converter},
+		{"sfp_plus", "keystone", "cat6a", transceiver},
+	} {
+		for _, got := range []string{
+			Cable{PortAKind: tc.kindA, PortBKind: tc.kindB, CableType: tc.cable}.Hint(),
+			Cable{PortAKind: tc.kindB, PortBKind: tc.kindA, CableType: tc.cable}.Hint(),
+		} {
+			if (got == "") != (tc.want == "") || !strings.HasPrefix(got, tc.want) {
+				t.Errorf("%s to %s with %s: %q, want %q", tc.kindA, tc.kindB, tc.cable, got, tc.want)
+			}
+		}
 	}
 }
 

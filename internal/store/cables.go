@@ -30,8 +30,8 @@ func resolveCablePortSide(requested, portFace string) (string, error) {
 func (s *Store) ListRackCables(ctx context.Context, rackID int64) ([]Cable, error) {
 	rows, err := s.read.QueryContext(ctx,
 		`SELECT c.id, c.rack_id, c.port_a_id, c.port_a_side, c.port_b_id, c.port_b_side,
-		        da.id, da.name, pa.name, pa.port_idx,
-		        db.id, db.name, pb.name, pb.port_idx,
+		        da.id, da.name, pa.name, pa.port_idx, pa.kind,
+		        db.id, db.name, pb.name, pb.port_idx, pb.kind,
 		        c.cable_type, c.color, c.length_m, c.label, c.notes, c.created_at
 		 FROM cables c
 		 JOIN device_ports pa ON pa.id = c.port_a_id
@@ -52,8 +52,8 @@ func (s *Store) ListRackCables(ctx context.Context, rackID int64) ([]Cable, erro
 		var c Cable
 		if err := rows.Scan(
 			&c.ID, &c.RackID, &c.PortAID, &c.PortASide, &c.PortBID, &c.PortBSide,
-			&c.DeviceAID, &c.DeviceAName, &c.PortAName, &c.PortAIdx,
-			&c.DeviceBID, &c.DeviceBName, &c.PortBName, &c.PortBIdx,
+			&c.DeviceAID, &c.DeviceAName, &c.PortAName, &c.PortAIdx, &c.PortAKind,
+			&c.DeviceBID, &c.DeviceBName, &c.PortBName, &c.PortBIdx, &c.PortBKind,
 			&c.CableType, &c.Color, &c.LengthM, &c.Label, &c.Notes, &c.CreatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan cable: %w", err)
@@ -168,8 +168,8 @@ func (s *Store) GetCableInRack(ctx context.Context, rackID, cableID int64) (Cabl
 	var c Cable
 	err := s.read.QueryRowContext(ctx,
 		`SELECT c.id, c.rack_id, c.port_a_id, c.port_a_side, c.port_b_id, c.port_b_side,
-		        da.id, da.name, pa.name, pa.port_idx,
-		        db.id, db.name, pb.name, pb.port_idx,
+		        da.id, da.name, pa.name, pa.port_idx, pa.kind,
+		        db.id, db.name, pb.name, pb.port_idx, pb.kind,
 		        c.cable_type, c.color, c.length_m, c.label, c.notes, c.created_at
 		 FROM cables c
 		 JOIN device_ports pa ON pa.id = c.port_a_id
@@ -180,8 +180,8 @@ func (s *Store) GetCableInRack(ctx context.Context, rackID, cableID int64) (Cabl
 		cableID, rackID,
 	).Scan(
 		&c.ID, &c.RackID, &c.PortAID, &c.PortASide, &c.PortBID, &c.PortBSide,
-		&c.DeviceAID, &c.DeviceAName, &c.PortAName, &c.PortAIdx,
-		&c.DeviceBID, &c.DeviceBName, &c.PortBName, &c.PortBIdx,
+		&c.DeviceAID, &c.DeviceAName, &c.PortAName, &c.PortAIdx, &c.PortAKind,
+		&c.DeviceBID, &c.DeviceBName, &c.PortBName, &c.PortBIdx, &c.PortBKind,
 		&c.CableType, &c.Color, &c.LengthM, &c.Label, &c.Notes, &c.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {

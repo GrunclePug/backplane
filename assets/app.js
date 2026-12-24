@@ -17,7 +17,13 @@
     clearTimeout(box._timer);
     box._timer = setTimeout(() => {
       box.hidden = true;
-    }, 3600);
+    }, Math.max(3600, msg.length * 60));
+  }
+
+  // showDone tells that something worked, with what the server says to watch out for.
+  async function showDone(res, msg) {
+    const note = (res.headers.get("Content-Type") || "").startsWith("text/plain") ? (await res.text()).trim() : "";
+    showToast(note ? `${msg}. ${note}` : msg, false);
   }
 
   // --- In-App Confirmation Modal (replaces browser window.confirm) ---
@@ -1531,7 +1537,7 @@
           })
             .then(async (res) => {
               if (!res.ok) throw new Error((await res.text()) || "Could not move cable end");
-              showToast(`Moved cable end to ${label}`, false);
+              await showDone(res, `Moved cable end to ${label}`);
               const movedId = String(cable.id);
               setPatchMode(true);
               refreshRackElevations();
@@ -1583,7 +1589,7 @@
         })
           .then(async (res) => {
             if (!res.ok) throw new Error((await res.text()) || "Could not patch cable");
-            showToast(`Patched ${startLabel} to ${label}`, false);
+            await showDone(res, `Patched ${startLabel} to ${label}`);
             setPatchMode(true);
             refreshRackElevations();
           })
@@ -2007,7 +2013,7 @@
       })
         .then(async (res) => {
           if (!res.ok) throw new Error(await res.text());
-          showToast(`Swapped ${payload.deviceName} with ${hit.targetName}`, false);
+          await showDone(res, `Swapped ${payload.deviceName} with ${hit.targetName}`);
           refreshRackElevations();
         })
         .catch((err) => showToast(err.message || "Could not swap devices", true));
@@ -2029,7 +2035,7 @@
       })
         .then(async (res) => {
           if (!res.ok) throw new Error(await res.text());
-          showToast(`Moved to U${targetU}`, false);
+          await showDone(res, `Moved to U${targetU}`);
           refreshRackElevations();
         })
         .catch((err) => showToast(err.message || "Could not move device", true));
@@ -2046,7 +2052,7 @@
       })
         .then(async (res) => {
           if (!res.ok) throw new Error(await res.text());
-          showToast(`Mounted ${payload.model} at U${targetU}`, false);
+          await showDone(res, `Mounted ${payload.model} at U${targetU}`);
           refreshRackElevations();
         })
         .catch((err) => showToast(err.message || "Could not mount device", true));

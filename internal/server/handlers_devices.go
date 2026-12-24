@@ -118,6 +118,7 @@ func (s *Server) handleMountTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tid := tmpl.ID
+	clashes := s.depthClashes(r.Context(), rackID)
 	dev, err := s.store.CreateDevice(r.Context(), store.Device{
 		RackID:       rackID,
 		TemplateID:   &tid,
@@ -157,10 +158,41 @@ func (s *Server) handleMountTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !strings.Contains(r.Header.Get("Accept"), "text/html") {
-		w.WriteHeader(http.StatusCreated)
+		replyDone(w, http.StatusCreated, s.clashNote(r.Context(), rackID, clashes, dev.ID, false))
 		return
 	}
 	http.Redirect(w, r, fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace)), http.StatusSeeOther)
+}
+
+// depthClashes finds the devices of a rack that meet in the middle, by the ids of the front and the rear one.
+func (s *Server) depthClashes(ctx context.Context, rackID int64) map[[2]int64]store.DepthClash {
+	rk, err := s.store.GetRack(ctx, rackID)
+	if err != nil {
+		return nil
+	}
+	devs, err := s.store.ListRackDevices(ctx, rackID)
+	if err != nil {
+		return nil
+	}
+	out := make(map[[2]int64]store.DepthClash)
+	for _, c := range store.DepthClashes(rk, devs) {
+		out[[2]int64{c.Front.ID, c.Rear.ID}] = c
+	}
+	return out
+}
+
+// clashNote names the clashes of a device that was moved, unless the reply lists them anyway, and those that other
+// devices didn't have before: a swap or a resize can push them.
+func (s *Server) clashNote(ctx context.Context, rackID int64, before map[[2]int64]store.DepthClash, devID int64, listed bool) string {
+	var notes []string
+	for pair, c := range s.depthClashes(ctx, rackID) {
+		_, known := before[pair]
+		if own := pair[0] == devID || pair[1] == devID; own && !listed || !own && !known {
+			notes = append(notes, views.DepthClashText(c))
+		}
+	}
+	slices.Sort(notes)
+	return strings.Join(notes, " ")
 }
 
 func (s *Server) handleMoveDevice(w http.ResponseWriter, r *http.Request) {
@@ -185,6 +217,7 @@ func (s *Server) handleMoveDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	face := r.FormValue("face")
+	clashes := s.depthClashes(r.Context(), rackID)
 	if err := s.store.SwapOrMoveDeviceInRack(r.Context(), rackID, devID, uPos, swapWith, face); err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, store.ErrUCollision) {
@@ -196,7 +229,7 @@ func (s *Server) handleMoveDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	w.WriteHeader(http.StatusNoContent)
+	replyDone(w, http.StatusNoContent, s.clashNote(r.Context(), rackID, clashes, devID, false))
 }
 
 func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +269,9 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	if watts, err := strconv.Atoi(r.FormValue("wattage_w")); err == nil && watts >= 0 {
 		dev.WattageW = watts
 	}
+	if depth, err := strconv.Atoi(r.FormValue("depth_mm")); err == nil && depth >= 0 {
+		dev.DepthMM = depth
+	}
 
 	prevIntID := int64(0)
 	if dev.IntegrationID != nil {
@@ -267,6 +303,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
 
+	clashes := s.depthClashes(r.Context(), rackID)
 	if err := s.store.UpdateDevice(r.Context(), dev); err != nil {
 		if isHTMX(r) {
 			s.renderDeviceInspectorHTMX(w, r, devID, viewFace, activeTab, "", err.Error(), false)
@@ -291,11 +328,15 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_device", "device", dev.Name, fmt.Sprintf("U%d", dev.UPosition), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	msg := "Saved " + dev.Name
+	if note := s.clashNote(r.Context(), rackID, clashes, devID, isHTMX(r)); note != "" {
+		msg += ". " + note
+	}
 	if isHTMX(r) {
-		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, activeTab, "Saved "+dev.Name, "", true)
+		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, activeTab, msg, "", true)
 		return
 	}
-	redirectWithMsg(w, r, targetURL, "ok", "Saved "+dev.Name)
+	redirectWithMsg(w, r, targetURL, "ok", msg)
 }
 
 func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
@@ -447,8 +488,11 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 	}
 
 	return views.DeviceInspectorData{
-		Rack:              rk,
-		Device:            dev,
+		Rack:   rk,
+		Device: dev,
+		DepthClashes: slices.DeleteFunc(store.DepthClashes(rk, rackDevs), func(c store.DepthClash) bool {
+			return c.Front.ID != dev.ID && c.Rear.ID != dev.ID
+		}),
 		ParentDevice:      parentPtr,
 		Children:          children,
 		ChildLive:         childLive,
@@ -518,6 +562,7 @@ func (s *Server) handleResizeDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev.UHeight = newH
+	clashes := s.depthClashes(r.Context(), rackID)
 	if err := s.store.UpdateDevice(r.Context(), dev); err != nil {
 		if isHTMX(r) {
 			s.renderDeviceInspectorHTMX(w, r, devID, viewFace, activeTab, "", err.Error(), false)
@@ -529,6 +574,9 @@ func (s *Server) handleResizeDevice(w http.ResponseWriter, r *http.Request) {
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "resize_device", "device", dev.Name, fmt.Sprintf("%dU", dev.UHeight), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
 	msg := fmt.Sprintf("%s takes %dU now", dev.Name, dev.UHeight)
+	if note := s.clashNote(r.Context(), rackID, clashes, devID, isHTMX(r)); note != "" {
+		msg += ". " + note
+	}
 	if isHTMX(r) {
 		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, activeTab, msg, "", true)
 		return
@@ -715,11 +763,13 @@ func (s *Server) handleDetachChildDevice(w http.ResponseWriter, r *http.Request)
 		parentDevID = *dev.ParentDeviceID
 	}
 	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+	showParent := parentDevID > 0 && r.FormValue("return_parent") == "1"
+	clashes := s.depthClashes(r.Context(), rackID)
 	if err := s.store.DetachDeviceFromParent(r.Context(), rackID, devID); err != nil {
 		if isHTMX(r) {
 			inspectID := devID
 			tab := "overview"
-			if parentDevID > 0 && r.FormValue("return_parent") == "1" {
+			if showParent {
 				inspectID = parentDevID
 				tab = "devices"
 			}
@@ -732,8 +782,11 @@ func (s *Server) handleDetachChildDevice(w http.ResponseWriter, r *http.Request)
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "detach_device", "device", dev.Name, "", "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
 	msg := fmt.Sprintf("%s has its own place in the rack now", dev.Name)
+	if note := s.clashNote(r.Context(), rackID, clashes, devID, isHTMX(r) && !showParent); note != "" {
+		msg += ". " + note
+	}
 	if isHTMX(r) {
-		if parentDevID > 0 && r.FormValue("return_parent") == "1" {
+		if showParent {
 			s.renderDeviceInspectorHTMX(w, r, parentDevID, viewFace, "devices", msg, "", true)
 			return
 		}

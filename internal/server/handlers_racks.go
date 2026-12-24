@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -19,6 +20,20 @@ func isHTMX(r *http.Request) bool {
 
 func triggerRackDirty(w http.ResponseWriter) {
 	w.Header().Set("HX-Trigger", `{"bpRackDirty":true}`)
+}
+
+// replyDone tells the page's scripts that something worked. note is what to watch out for, if anything.
+func replyDone(w http.ResponseWriter, status int, note string) {
+	if note == "" {
+		w.WriteHeader(status)
+		return
+	}
+	if status == http.StatusNoContent {
+		status = http.StatusOK
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, note)
 }
 
 func (s *Server) renderRackOverviewHTMX(w http.ResponseWriter, r *http.Request, rackID int64, viewFace, tab, okMsg, errMsg string, dirty bool) {
@@ -414,6 +429,7 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 		SuggestedCables:  suggested,
 		Live:             live,
 		Summary:          store.SummarizeRack(rk, devs, cables, live.Devices),
+		DepthClashes:     store.DepthClashes(rk, devs),
 		TotalPorts:       totalPorts,
 		FreePorts:        freePorts,
 		FreePortsBySpeed: freeBySpeed,

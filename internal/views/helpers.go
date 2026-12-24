@@ -500,6 +500,7 @@ type RackViewData struct {
 	SuggestedCables  []SuggestedCable
 	Live             store.RackLiveState
 	Summary          store.RackSummary
+	DepthClashes     []store.DepthClash
 	TotalPorts       int
 	FreePorts        int
 	FreePortsBySpeed []PortSpeedCount
@@ -547,6 +548,7 @@ type SlotPickerData struct {
 type DeviceInspectorData struct {
 	Rack              store.Rack
 	Device            store.Device
+	DepthClashes      []store.DepthClash // those of Device
 	ParentDevice      *store.Device
 	Children          []store.Device
 	ChildLive         map[int64]store.LiveDevice
