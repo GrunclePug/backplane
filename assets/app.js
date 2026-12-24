@@ -2262,10 +2262,29 @@
   let lastUserActivityAt = Date.now();
   let lastServerPingAt = Date.now();
   let hasUnreportedActivity = false;
+  let unlocks = 0; // tells the requests sent before the last unlock from newer ones
 
   function isLockOverlayOpen() {
     const ov = document.getElementById("bp-lock-overlay");
     return Boolean(ov && !ov.hidden);
+  }
+
+  // Shows the lock screen if the server refused a request because the session is locked.
+  // sentAt is the value of unlocks when the request went out.
+  function handleLockedAnswer(res, sentAt) {
+    if (res?.status !== 423 && res?.headers?.get?.("X-Backplane-Locked") !== "true") return false;
+    if (isLockOverlayOpen()) return true; // keep what is typed there
+    if (sentAt < unlocks) {
+      // The session was unlocked in the meantime, so this answer no longer tells whether it's locked.
+      // Ask again, with a request that doesn't count as activity. Only a success means unlocked.
+      const askedAt = unlocks;
+      fetch("/home/badge", { headers: { "HX-Request": "true" }, signal: AbortSignal.timeout(30000) })
+        .then((again) => again.ok, () => false)
+        .then((open) => open || handleLockedAnswer({ status: 423 }, askedAt));
+    } else {
+      showLockOverlay("idle");
+    }
+    return true;
   }
 
   function setLockCardError(card, msg) {
@@ -2356,6 +2375,7 @@
   function hideLockOverlay() {
     const ov = document.getElementById("bp-lock-overlay");
     if (!ov) return;
+    unlocks++;
     const card = ov.querySelector("[data-lock-card]");
     setLockCardError(card, "");
     clearLockCardInputs(card);
@@ -2570,11 +2590,10 @@
       if (hasUnreportedActivity && now - lastServerPingAt >= 60 * 1000) {
         hasUnreportedActivity = false;
         lastServerPingAt = now;
-        fetch("/account/activity", { method: "POST" }).then((res) => {
-          if (res.status === 423 || res.headers.get("X-Backplane-Locked") === "true") {
-            showLockOverlay("idle");
-          }
-        }).catch(() => {});
+        const sentAt = unlocks;
+        fetch("/account/activity", { method: "POST" })
+          .then((res) => handleLockedAnswer(res, sentAt))
+          .catch(() => {});
       }
     };
 
@@ -2873,16 +2892,17 @@
     }
   });
 
+  // htmx sends the request right after this event, so nothing can unlock the page in between.
+  document.addEventListener("htmx:before:request", (e) => {
+    e.detail.ctx.bpSentAt = unlocks;
+  });
+
   // htmx 4 swaps 4xx/5xx by default; the htmx-config meta tag restores no-swap for them, and this
   // handler surfaces the server's error text instead. Background refreshes stay quiet.
   document.addEventListener("htmx:response:error", (e) => {
     const ctx = e.detail?.ctx;
-    const headers = ctx?.response?.headers;
-    if (ctx?.response?.status === 423 || headers?.get?.("X-Backplane-Locked") === "true") {
-      showLockOverlay("idle");
-      return;
-    }
-    if (headers?.get?.("HX-Redirect")) return;
+    if (handleLockedAnswer(ctx?.response, ctx?.bpSentAt)) return;
+    if (ctx?.response?.headers?.get?.("HX-Redirect")) return;
     if (e.target?.matches?.("[data-fleet-live], #rack-elevations-live")) return;
     const msg = (ctx?.text || "").trim();
     showToast(msg || "That didn't work. Try again.", true);
