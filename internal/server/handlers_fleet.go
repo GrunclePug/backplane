@@ -41,18 +41,15 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 	}
 
 	recentJobs, _ := s.store.ListFleetJobs(ctx, host.ID, 25)
-	var activeJob, latestPreview *store.FleetJob
+	activeJob := store.MainJob(recentJobs)
+	var latestPreview *store.FleetJob
 	var latestPreviewPlan *fleet.ArcusPreview
 	var latestResiduals []string
 	seenLatestTendRun := false
 
 	for i := range recentJobs {
 		j := recentJobs[i]
-		if activeJob == nil && j.IsActiveStatus() {
-			jc := j
-			activeJob = &jc
-		}
-		if latestPreview == nil && (j.Kind == "preview" || j.Kind == "merge_plan") && j.Status == "succeeded" && j.ConsumedAt == nil && j.PlanJSON != "" &&
+		if latestPreview == nil && !store.IsTokenActor(j.Actor) && (j.Kind == "preview" || j.Kind == "merge_plan") && j.Status == "succeeded" && j.ConsumedAt == nil && j.PlanJSON != "" &&
 			j.HostConfigVersion == host.ConfigVersion && j.HostMutationSeq == host.MutationSeq {
 			if parsed, pErr := fleet.ParseArcusPreview(j.PlanJSON); pErr == nil {
 				jc := j
@@ -132,13 +129,7 @@ func (s *Server) buildFleetRackSummary(ctx context.Context, hostID int64) (*view
 	}
 	var activeJob *store.FleetJob
 	if jobs, err := s.store.ListFleetJobs(ctx, host.ID, 5); err == nil {
-		for i := range jobs {
-			if jobs[i].IsActiveStatus() {
-				jc := jobs[i]
-				activeJob = &jc
-				break
-			}
-		}
+		activeJob = store.MainJob(jobs)
 	}
 	approvedAUR, _ := s.store.ListApprovedAURCommits(ctx)
 	verdict := fleet.EvaluateHost(store.ManagedHostWithStatus{

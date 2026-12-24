@@ -359,7 +359,7 @@ func (c *Coordinator) scheduleReconcileWatch(hostID int64) {
 				return
 			}
 			if !c.isHostBusy(hostID) {
-				if _, err := c.EnqueueRefresh(c.bgCtx, hostID, "reconciler", false); err != nil {
+				if _, err := c.EnqueueRefresh(c.bgCtx, hostID, store.ActorReconciler, false); err != nil {
 					if errors.Is(err, ErrShuttingDown) {
 						return
 					}
@@ -530,6 +530,9 @@ func validatePreviewForRemoteApply(host store.ManagedHost, _ store.ManagedHostSn
 	return nil
 }
 
+// CancelledBy starts the error of a queued job that someone cancelled. Their name follows.
+const CancelledBy = "cancelled by "
+
 // CancelJob cancels a queued job (any kind) or a running read-only job.
 // Running mutations cannot be cancelled; use DetachJob if a mutation is stuck.
 func (c *Coordinator) CancelJob(ctx context.Context, jobID int64, actor string) error {
@@ -538,7 +541,7 @@ func (c *Coordinator) CancelJob(ctx context.Context, jobID int64, actor string) 
 		return err
 	}
 	if job.Status == "queued" {
-		ok, err := c.store.MarkFleetJobCancelled(ctx, jobID, "cancelled by "+actor)
+		ok, err := c.store.MarkFleetJobCancelled(ctx, jobID, CancelledBy+actor)
 		if err != nil {
 			return err
 		}

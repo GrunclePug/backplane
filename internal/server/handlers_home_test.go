@@ -354,17 +354,21 @@ func TestHomeRefresh(t *testing.T) {
 	if _, err := e.st.CreateFleetJob(t.Context(), store.FleetJob{HostID: busy.ID, Kind: "tend_run", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
+	scripted := e.add(box(5, "scripted"))
+	if _, err := e.st.CreateFleetJob(t.Context(), store.FleetJob{HostID: scripted.ID, Kind: "preview", Actor: "api:script", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
 	if got := e.post("/home/refresh", nil); got != "went to /" {
 		t.Errorf("refresh = %q", got)
 	}
-	if got, want := checks(e), []string{"guest ", "pc probe-sudo"}; !slices.Equal(got, want) {
+	if got, want := checks(e), []string{"guest ", "pc probe-sudo", "scripted probe-sudo"}; !slices.Equal(got, want) {
 		t.Errorf("checked %q, want %q", got, want)
 	}
 
 	if _, err := e.st.LockSession(t.Context(), e.cookie.Value); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.post("/home/refresh", nil); !strings.HasPrefix(got, "423: ") || len(checks(e)) != 2 {
+	if got := e.post("/home/refresh", nil); !strings.HasPrefix(got, "423: ") || len(checks(e)) != 3 {
 		t.Errorf("refresh while locked = %q, checks %q", got, checks(e))
 	}
 }

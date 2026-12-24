@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/a-h/templ"
@@ -48,6 +49,7 @@ type Server struct {
 	passwordLimiter *loginRateLimiter
 	totpLimiter     *loginRateLimiter
 	joinCodes       joinCodes
+	apiJobs         sync.Mutex // held while the API starts a job
 	mux             *http.ServeMux
 	handler         http.Handler
 }
@@ -104,6 +106,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /join", s.handleJoinScript)
 	s.mux.HandleFunc("POST /join/check", s.handleJoin)
 	s.mux.HandleFunc("POST /join", s.handleJoin)
+
+	s.apiRoutes()
 
 	// Auth endpoints.
 	s.mux.HandleFunc("GET /setup", s.handleSetupForm)
