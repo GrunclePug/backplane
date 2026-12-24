@@ -1,6 +1,7 @@
 package integrations
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ type IntegrationSnapshot struct {
 	DrivesByDev   map[string][]store.LiveDrive
 	OutletsByDev  map[string][]store.LiveOutlet
 	RadiosByDev   map[string][]store.LiveRadio
+	Containers    map[string][]store.LiveContainer // by the external ID of their host
 	WLANs         []store.LiveWLAN
 	WANs          []store.LiveWAN
 	Networks      []store.LiveNetwork
@@ -147,6 +149,16 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 		radiosByDev[r.DeviceExternalID] = append(radiosByDev[r.DeviceExternalID], r)
 	}
 
+	containers := make(map[string][]store.LiveContainer)
+	for _, c := range payload.Containers {
+		c.IntegrationID = integrationID
+		c.Host = cmp.Or(devsByExt[c.DeviceExternalID].Name, c.DeviceExternalID)
+		containers[c.DeviceExternalID] = append(containers[c.DeviceExternalID], c)
+	}
+	for _, cs := range containers {
+		sortContainers(cs)
+	}
+
 	wlans := make([]store.LiveWLAN, len(payload.WLANs))
 	for i, w := range payload.WLANs {
 		w.IntegrationID = integrationID
@@ -189,6 +201,7 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 		DrivesByDev:   drivesByDev,
 		OutletsByDev:  outletsByDev,
 		RadiosByDev:   radiosByDev,
+		Containers:    containers,
 		WLANs:         wlans,
 		WANs:          wans,
 		Networks:      networks,
@@ -241,6 +254,11 @@ func (ls *LiveStore) MarkFailure(integrationID, siteID int64, pollErr error) Int
 	for i := range snap.Devices {
 		snap.Devices[i].Stale = true
 		snap.DevicesByExt[snap.Devices[i].ExternalID] = snap.Devices[i]
+	}
+	for _, cs := range snap.Containers {
+		for i := range cs {
+			cs[i].Stale = true
+		}
 	}
 	return cloneSnapshot(snap)
 }
@@ -408,6 +426,20 @@ func (ls *LiveStore) ListRadiosForDevice(integrationID int64, externalID string)
 	return slices.Clone(snap.RadiosByDev[externalID])
 }
 
+// ListContainers returns the containers of every host.
+func (ls *LiveStore) ListContainers() []store.LiveContainer {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	var out []store.LiveContainer
+	for _, snap := range ls.snaps {
+		for _, cs := range snap.Containers {
+			out = append(out, cs...)
+		}
+	}
+	sortContainers(out)
+	return out
+}
+
 // ListWANs returns all live WAN/ISP uplinks across integrations.
 func (ls *LiveStore) ListWANs() []store.LiveWAN {
 	ls.mu.RLock()
@@ -562,6 +594,7 @@ func (ls *LiveStore) LoadRackLiveState(devices []store.Device, probesByDev map[i
 		Outlets:     make(map[int64][]store.LiveOutlet),
 		Radios:      make(map[int64][]store.LiveRadio),
 		Guests:      make(map[int64][]store.LiveGuest),
+		Containers:  make(map[int64][]store.LiveContainer),
 		Pools:       make(map[int64][]store.LivePool),
 		ProbesByDev: probesByDev,
 	}
@@ -608,6 +641,9 @@ func (ls *LiveStore) LoadRackLiveState(devices []store.Device, probesByDev map[i
 		if radios := snap.RadiosByDev[d.ExternalID]; len(radios) > 0 {
 			state.Radios[d.ID] = slices.Clone(radios)
 		}
+		if containers := snap.Containers[d.ExternalID]; len(containers) > 0 {
+			state.Containers[d.ID] = slices.Clone(containers)
+		}
 
 		if ld.Kind == "proxmox_node" {
 			var guests []store.LiveGuest
@@ -640,6 +676,7 @@ func cloneSnapshot(src *IntegrationSnapshot) IntegrationSnapshot {
 		DrivesByDev:   make(map[string][]store.LiveDrive, len(src.DrivesByDev)),
 		OutletsByDev:  make(map[string][]store.LiveOutlet, len(src.OutletsByDev)),
 		RadiosByDev:   make(map[string][]store.LiveRadio, len(src.RadiosByDev)),
+		Containers:    make(map[string][]store.LiveContainer, len(src.Containers)),
 		WLANs:         slices.Clone(src.WLANs),
 		WANs:          slices.Clone(src.WANs),
 		Networks:      slices.Clone(src.Networks),
@@ -685,6 +722,9 @@ func cloneSnapshot(src *IntegrationSnapshot) IntegrationSnapshot {
 	}
 	for devID, rs := range src.RadiosByDev {
 		cp.RadiosByDev[devID] = slices.Clone(rs)
+	}
+	for devID, cs := range src.Containers {
+		cp.Containers[devID] = slices.Clone(cs)
 	}
 	return cp
 }

@@ -578,6 +578,20 @@ func (s *Server) resolveWidget(ctx context.Context, w store.DashboardWidget) vie
 		}
 		out.RadioDevNames = devNames
 
+	case "containers":
+		if cfg.DeviceID == 0 {
+			out.Containers = s.ints.Live().ListContainers()
+			return out
+		}
+		dev, err := s.store.GetDevice(ctx, cfg.DeviceID)
+		if err != nil {
+			out.ErrorMsg = "This device is gone"
+			return out
+		}
+		if !s.isRackBlueprint(ctx, dev.RackID) {
+			out.Containers = s.ints.Live().LoadRackLiveState([]store.Device{dev}, nil).Containers[dev.ID]
+		}
+
 	case "power_outlets":
 		if cfg.DeviceID > 0 {
 			if dev, err := s.store.GetDevice(ctx, cfg.DeviceID); err == nil && dev.IntegrationID != nil && dev.ExternalID != "" {

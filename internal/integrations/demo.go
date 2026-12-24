@@ -476,6 +476,15 @@ func (d *DemoProvider) Poll(_ context.Context, _ *http.Client, cfg store.Integra
 		{IntegrationID: cfg.ID, PoolName: "nvme-fast", Status: "ONLINE", Healthy: true, UsedBytes: 620_000_000_000, TotalBytes: 2_000_000_000_000},
 	}
 
+	snap.Containers = []store.LiveContainer{
+		{DeviceExternalID: "demo-nas-01", Project: "media", Name: "jellyfin", Image: "jellyfin/jellyfin:10.11", State: "running", Ports: []string{"8096"}},
+		{DeviceExternalID: "demo-nas-01", Project: "photos", Name: "server", Image: "ghcr.io/immich-app/immich-server:release", State: "running", Ports: []string{"2283"}},
+		{DeviceExternalID: "demo-nas-01", Project: "photos", Name: "machine-learning", Image: "ghcr.io/immich-app/immich-machine-learning:release", State: "starting"},
+		{DeviceExternalID: "demo-nas-01", Project: "photos", Name: "database", Image: "ghcr.io/immich-app/postgres:14", State: "running"},
+		{DeviceExternalID: "demo-nas-01", Project: "files", Name: "permissions", Image: "busybox:1.37", State: "exited"},
+		{DeviceExternalID: "demo-nas-01", Project: "files", Name: "syncthing", Image: "syncthing/syncthing:2", State: "running", Ports: []string{"8384", "22000", "22000/udp"}},
+	}
+
 	snap.Drives = []store.LiveDrive{
 		// demo-pve-01: 2x NVMe + 2x SATA SSD
 		{IntegrationID: cfg.ID, DeviceExternalID: "demo-pve-01", SlotIdx: 1, Name: "nvme0n1", DriveType: "nvme", Model: "Samsung PM9A3 1.92TB", Interface: "NVMe", SizeBytes: 1_920_000_000_000, TempC: 39, Health: "healthy", Pool: "nvme-vm"},

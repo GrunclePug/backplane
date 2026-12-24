@@ -205,6 +205,7 @@ type SnapshotPayload struct {
 	Links         []DiscoveredLink
 	Clients       []LiveClient
 	Guests        []LiveGuest
+	Containers    []LiveContainer
 	Alerts        []LiveAlert
 	Pools         []LivePool
 	PartialErrors []string

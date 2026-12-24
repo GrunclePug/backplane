@@ -2071,6 +2071,12 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 						</div>
 					</div>
 				}
+				if len(data.Containers) > 0 {
+					<div>
+						<h3 class="insp-heading">Containers</h3>
+						@containerList(data.Containers)
+					</div>
+				}
 				if len(data.Pools) > 0 {
 					<div>
 						<h3 class="insp-heading">Storage pools</h3>

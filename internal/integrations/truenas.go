@@ -1,6 +1,7 @@
 package integrations
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -218,8 +219,67 @@ type tnInterface struct {
 	} `json:"state"`
 }
 
+// tnApp is an app with its containers. The query asks for these fields only.
+type tnApp struct {
+	Name      string `json:"name"`
+	State     string `json:"state"`
+	Workloads struct {
+		Containers []struct {
+			Service string `json:"service_name"`
+			Image   string `json:"image"`
+			State   string `json:"state"` // running, starting (or unhealthy), created, exited, crashed
+			Ports   []struct {
+				Container int    `json:"container_port"`
+				Protocol  string `json:"protocol"`
+				Host      []struct {
+					Port int    `json:"host_port"`
+					IP   string `json:"host_ip"`
+				} `json:"host_ports"`
+			} `json:"port_config"`
+		} `json:"container_details"`
+	} `json:"active_workloads"`
+}
+
+var tnAppQuery = []any{[]any{}, map[string]any{"select": []string{"name", "state", "active_workloads.container_details"}}}
+
+// cannotReadApps reports whether TrueNAS keeps its apps from this key, or is too old to have any.
+func cannotReadApps(err error) bool {
+	var rpc *jsonRPCError
+	if !errors.As(err, &rpc) {
+		return false
+	}
+	var data struct {
+		Name string `json:"errname"`
+	}
+	_ = json.Unmarshal(rpc.Data, &data)
+	return rpc.Code == -32601 || data.Name == "EACCES"
+}
+
+func appContainers(hostID string, apps []tnApp) []store.LiveContainer {
+	var out []store.LiveContainer
+	for _, app := range apps {
+		if app.State == "STOPPED" && len(app.Workloads.Containers) == 0 { // stopping an app removes its containers
+			out = append(out, store.LiveContainer{DeviceExternalID: hostID, Name: app.Name, Project: app.Name, State: "exited"})
+		}
+		for _, c := range app.Workloads.Containers {
+			var ports []portRange
+			for _, p := range c.Ports {
+				for _, h := range p.Host {
+					ports = append(ports, portRange{ip: h.IP, host: h.Port, container: p.Container, count: 1, protocol: p.Protocol})
+				}
+			}
+			out = append(out, store.LiveContainer{
+				DeviceExternalID: hostID, Name: cmp.Or(c.Service, app.Name), Project: app.Name,
+				Image: c.Image, State: c.State, Ports: portTexts(ports),
+			})
+		}
+	}
+	return out
+}
+
 // Poll connects to TrueNAS over wss:///api/current, authenticates, and reads host info,
-// ZFS pools, alerts, physical drives (disk.query), and physical NICs (interface.query).
+// ZFS pools, alerts, physical drives (disk.query), physical NICs (interface.query), and the
+// containers of its apps (app.query).
 func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.Integration, prev *IntegrationSnapshot) (store.SnapshotPayload, error) {
 	wsURL, err := truenasWSURL(cfg.BaseURL)
 	if err != nil {
@@ -398,6 +458,21 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 		}
 	}
 
+	// The containers of its apps. A key that may not see them isn't a fault.
+	var apps []tnApp
+	reqID++
+	if err := truenasRPCCall(ctx, ws, reqID, "app.query", tnAppQuery, &apps); err == nil {
+		snap.Containers = appContainers(hostID, apps)
+	} else if !cannotReadApps(err) {
+		snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("app.query: %v", err))
+		if prev != nil {
+			for _, c := range prev.Containers[hostID] {
+				c.Stale = true
+				snap.Containers = append(snap.Containers, c)
+			}
+		}
+	}
+
 	cpuPct := 0.0
 	if sys.Cores > 0 && len(sys.LoadAvg) > 0 {
 		cpuPct = math.Min(100, math.Max(0, (sys.LoadAvg[0]/float64(sys.Cores))*100.0))
@@ -412,6 +487,9 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 	}
 	if len(snap.Drives) > 0 {
 		snap.Capabilities = append(snap.Capabilities, "drives")
+	}
+	if len(snap.Containers) > 0 {
+		snap.Capabilities = append(snap.Capabilities, "containers")
 	}
 	snap.Devices = append(snap.Devices, store.LiveDevice{
 		IntegrationID: cfg.ID,

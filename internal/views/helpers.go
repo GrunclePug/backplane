@@ -563,6 +563,7 @@ type DeviceInspectorData struct {
 	Outlets           []store.LiveOutlet
 	Radios            []store.LiveRadio
 	Guests            []store.LiveGuest
+	Containers        []store.LiveContainer
 	Pools             []store.LivePool
 	Probes            []store.Probe
 	Integrations      []store.Integration
@@ -927,6 +928,7 @@ type WidgetRenderData struct {
 	RadioDevNames map[string]string
 	Outlets       []store.LiveOutlet
 	OutletDevName string
+	Containers    []store.LiveContainer
 	ErrorMsg      string
 }
 

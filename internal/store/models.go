@@ -594,6 +594,27 @@ type LiveGuest struct {
 	UpdatedAt     time.Time
 }
 
+// LiveContainer is a container on a host, whatever runs it there.
+type LiveContainer struct {
+	IntegrationID    int64
+	DeviceExternalID string
+	Host             string // the name of the host
+	Name             string
+	Project          string // the app or Compose project it belongs to
+	Image            string
+	State            string   // running, starting (not healthy yet), created, exited, crashed
+	Ports            []string // published on the host, ready to show: "443", "8080 → 80", "53/udp"
+	Stale            bool
+}
+
+// ShownState is the state to display, like LiveDevice.ShownState.
+func (c LiveContainer) ShownState() string {
+	if c.Stale {
+		return "stale"
+	}
+	return c.State
+}
+
 // LivePool is a TrueNAS ZFS storage pool status snapshot.
 type LivePool struct {
 	IntegrationID int64
@@ -777,6 +798,7 @@ type RackLiveState struct {
 	Outlets     map[int64][]LiveOutlet
 	Radios      map[int64][]LiveRadio
 	Guests      map[int64][]LiveGuest
+	Containers  map[int64][]LiveContainer
 	Pools       map[int64][]LivePool
 	ProbesByDev map[int64][]Probe
 }

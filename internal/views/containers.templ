@@ -1,0 +1,138 @@
+package views
+
+import (
+	"cmp"
+	"fmt"
+	"github.com/grunclepug/backplane/internal/store"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// containerList is for the inspector, where nothing is left out. A long list starts folded, with
+// the lamp of the container that is worst off.
+templ containerList(cs []store.LiveContainer) {
+	{{ cs = containersByNeed(cs) }}
+	{{ number, rest := containersRunning(cs) }}
+	<details class="group" open?={ len(cs) <= 8 }>
+		<summary class="fold">
+			@chevron("transition-transform group-open:rotate-90")
+			@lamp(containerLamp(cs[0]))
+			{ number } { rest }
+		</summary>
+		<div class="rows mt-1">
+			for _, c := range cs {
+				<div class="row">
+					<div class="flex min-w-0 items-baseline gap-2.5">
+						@lamp(containerLamp(c))
+						<div class="min-w-0">
+							<div class="flex flex-wrap items-baseline gap-x-2">
+								<span class="font-medium break-all">{ c.Name }</span>
+								<span class="text-xs text-mute">{ projectOf(c) }</span>
+							</div>
+							<div class="text-xs text-mute break-all">{ c.Image }</div>
+							if len(c.Ports) > 0 {
+								<div class="text-xs text-mute tabular">Published: { strings.Join(c.Ports, ", ") }</div>
+							}
+						</div>
+					</div>
+					if s := c.ShownState(); s != "running" {
+						<span class="shrink-0 text-mute">{ containerState(s) }</span>
+					}
+				</div>
+			}
+		</div>
+	</details>
+}
+
+// containersTile can hang on a public wall, so images and ports stay out of it.
+templ containersTile(cs []store.LiveContainer) {
+	if len(cs) == 0 {
+		<p class="tile-note">No containers found yet.</p>
+	} else {
+		@tileFigure(containersRunning(cs))
+	}
+	{{ oneHost := !slices.ContainsFunc(cs, func(c store.LiveContainer) bool { return c.Host != cs[0].Host }) }}
+	<ul class="tile-rows tile-pairs">
+		for _, c := range containersByNeed(cs) {
+			<li>
+				@lamp(containerLamp(c))
+				<div class="min-w-0">
+					<strong>{ c.Name }</strong>
+					<span class="tile-more">
+						{ projectOf(c) }
+						if !oneHost {
+							on { c.Host }
+						}
+					</span>
+				</div>
+				if s := c.ShownState(); s != "running" {
+					<span class="tile-more">{ containerState(s) }</span>
+				}
+			</li>
+		}
+	</ul>
+}
+
+// projectOf names the project of a container whose own name doesn't start with it.
+func projectOf(c store.LiveContainer) string {
+	if c.Name == c.Project || strings.HasPrefix(c.Name, c.Project+"-") {
+		return ""
+	}
+	return c.Project
+}
+
+// containersRunning sums them up as a number and what follows it. One that has ended without an
+// error did its job or was stopped, so nobody expects it to run.
+func containersRunning(cs []store.LiveContainer) (number, rest string) {
+	states := map[string]int{}
+	for _, c := range cs {
+		states[c.ShownState()]++
+	}
+	running, expected := states["running"], len(cs)-states["exited"]
+	switch {
+	case states["stale"] == len(cs):
+		return strconv.Itoa(len(cs)), "not seen lately"
+	case running < expected:
+		return strconv.Itoa(running), fmt.Sprintf("of %d running", expected)
+	}
+	return strconv.Itoa(running), "running"
+}
+
+// containersByNeed puts what may need a look first, and what has ended last.
+func containersByNeed(cs []store.LiveContainer) []store.LiveContainer {
+	order := []string{"bad", "wait", "ok", "off"}
+	return slices.SortedStableFunc(slices.Values(cs), func(a, b store.LiveContainer) int {
+		return cmp.Compare(slices.Index(order, containerLamp(a)), slices.Index(order, containerLamp(b)))
+	})
+}
+
+func containerLamp(c store.LiveContainer) string {
+	switch c.ShownState() {
+	case "running":
+		return "ok"
+	case "starting", "stale":
+		return "wait"
+	case "crashed":
+		return "bad"
+	}
+	return "off"
+}
+
+func containerState(state string) string {
+	switch state {
+	case "starting":
+		return "Not healthy yet"
+	case "exited":
+		return "Stopped"
+	case "crashed":
+		return "Stopped with an error"
+	case "created":
+		return "Never started"
+	case "stale":
+		return "Not seen lately"
+	case "":
+		return "Unknown"
+	}
+	return Sentence(state)
+}

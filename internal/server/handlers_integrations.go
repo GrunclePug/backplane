@@ -207,8 +207,9 @@ func (s *Server) handleTestIntegration(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("%s didn't answer: %v", it.Name, err))
 		return
 	}
-	msg := fmt.Sprintf("%s answers, with %s, %s, %s and %s.", it.Name, views.Plural(len(snap.Devices), "device"),
-		views.Plural(len(snap.Ports), "port"), views.Plural(len(snap.Guests), "guest"), views.Plural(len(snap.Pools), "pool"))
+	msg := fmt.Sprintf("%s answers, with %s, %s, %s, %s and %s.", it.Name, views.Plural(len(snap.Devices), "device"),
+		views.Plural(len(snap.Ports), "port"), views.Plural(len(snap.Guests), "guest"),
+		views.Plural(len(snap.Containers), "container"), views.Plural(len(snap.Pools), "pool"))
 	if len(snap.PartialErrors) > 0 {
 		msg += fmt.Sprintf(" Some of it is missing: %s", snap.PartialErrors[0])
 	}

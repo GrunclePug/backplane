@@ -465,6 +465,7 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		Outlets:           liveState.Outlets[dev.ID],
 		Radios:            liveState.Radios[dev.ID],
 		Guests:            liveState.Guests[dev.ID],
+		Containers:        liveState.Containers[dev.ID],
 		Pools:             liveState.Pools[dev.ID],
 		Probes:            liveState.ProbesByDev[dev.ID],
 		Integrations:      ints,

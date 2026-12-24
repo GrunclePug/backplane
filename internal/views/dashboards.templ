@@ -155,6 +155,7 @@ templ newTileForm(data DashboardViewData) {
 				<option value="wan_health">Internet connections</option>
 				<option value="wifi_overview">Wi-Fi networks and access points</option>
 				<option value="power_outlets">Power outlets of a PDU or plug</option>
+				<option value="containers">Containers</option>
 				<option value="probe_group">Monitors</option>
 				<option value="quick_links">Links</option>
 				<option value="ipam_summary">How full your networks are</option>
@@ -174,7 +175,7 @@ templ newTileForm(data DashboardViewData) {
 				}
 			</select>
 		</label>
-		<label data-widget-for="device_ports,metric_tile,power_outlets">
+		<label data-widget-for="device_ports,metric_tile,power_outlets,containers">
 			<span class="field-label">Device</span>
 			<select name="device_id" class="field">
 				<option value="">Choose a device</option>
@@ -183,6 +184,7 @@ templ newTileForm(data DashboardViewData) {
 				}
 			</select>
 		</label>
+		<p data-widget-for="containers" class="fold-wide text-xs text-mute">Without a device, it shows the containers of all of them.</p>
 		<label data-widget-for="metric_tile">
 			<span class="field-label">Number</span>
 			<select name="metric" class="field">
@@ -458,6 +460,8 @@ templ tileContent(w WidgetRenderData) {
 			} else {
 				@outletsTile(w)
 			}
+		case "containers":
+			@containersTile(w.Containers)
 	}
 }
 

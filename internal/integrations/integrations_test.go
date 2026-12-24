@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -360,7 +361,7 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 	//    - fragmented 2-frame (FIN=0 + continuation) response reassembly
 	//    - auth.login_ex (API_KEY_PLAIN) when Username set, auth.login_with_api_key when Username blank
 	var sawPong atomic.Bool
-	var authMethod atomic.Value
+	var authMethod, apps atomic.Value
 	tnSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/current" {
 			http.NotFound(w, r)
@@ -447,6 +448,22 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 					{"id":"ix0","name":"ix0","type":"PHYSICAL","state":{"link_state":"LINK_STATE_DOWN","link_address":"02:00:5e:10:aa:02","active_media_subtype":"","supported_media":["1000baseT","10Gbase-SR","10Gbase-Twinax"]}},
 					{"id":"br0","name":"br0","type":"BRIDGE","state":{"link_state":"LINK_STATE_UP"}}
 				]}`, req.ID)
+			case "app.query":
+				switch apps.Load() {
+				case "gone":
+					return
+				case "refused":
+					respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32001,"message":"Method call error","data":{"error":13,"errname":"EACCES","reason":"Not authorized"}}}`, req.ID)
+				case "broken":
+					respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32001,"message":"Method call error","data":{"error":14,"errname":"EFAULT","reason":"Docker is not running"}}}`, req.ID)
+				default:
+					respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[
+						{"name":"photos","state":"CRASHED","active_workloads":{"container_details":[
+							{"service_name":"server","image":"example/photos:2","state":"running","port_config":[
+								{"container_port":3001,"protocol":"tcp","host_ports":[{"host_port":2283,"host_ip":"0.0.0.0"},{"host_port":2283,"host_ip":"::"}]}]},
+							{"service_name":"db","image":"postgres:18","state":"crashed","port_config":[]}]}},
+						{"name":"wiki","state":"STOPPED","active_workloads":{"container_details":[]}}]}`, req.ID)
+				}
 			default:
 				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32601,"message":"Method not found"}}`, req.ID)
 			}
@@ -487,6 +504,36 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 	}
 	if snap.Devices[0].MAC != "02:00:5e:10:aa:01" || snap.Devices[0].IP != "192.0.2.10" {
 		t.Fatalf("expected TrueNAS MAC & IP populated from interface.query, got %+v", snap.Devices[0])
+	}
+	wantContainers := []store.LiveContainer{
+		{DeviceExternalID: "nas-01", Name: "server", Project: "photos", Image: "example/photos:2", State: "running", Ports: []string{"2283 → 3001"}},
+		{DeviceExternalID: "nas-01", Name: "db", Project: "photos", Image: "postgres:18", State: "crashed", Ports: []string{}},
+		{DeviceExternalID: "nas-01", Name: "wiki", Project: "wiki", State: "exited"},
+	}
+	if !reflect.DeepEqual(snap.Containers, wantContainers) {
+		t.Fatalf("containers = %+v, want %+v", snap.Containers, wantContainers)
+	}
+
+	// A key that may not see apps gets none. When they can't be read, the last ones stay as history.
+	live := NewLiveStore()
+	_, prev := live.ReplaceSuccess(3, 1, snap)
+	for _, tt := range []struct {
+		mode              string
+		containers, fault int
+	}{{"refused", 0, 0}, {"broken", 3, 1}, {"gone", 3, 1}} {
+		apps.Store(tt.mode)
+		got, err := tn.Poll(context.Background(), nil, store.Integration{
+			ID: 3, SiteID: 1, Kind: "truenas", BaseURL: tnSrv.URL, APIKey: "1-secret", InsecureTLS: true,
+		}, &prev)
+		if err != nil || len(got.Containers) != tt.containers || len(got.PartialErrors) != tt.fault || len(got.Pools) != 2 {
+			t.Fatalf("apps %s: %v, containers %+v, partial errors %q, %d pools", tt.mode, err, got.Containers, got.PartialErrors, len(got.Pools))
+		}
+		_, next := live.ReplaceSuccess(3, 1, got)
+		for _, c := range next.Containers["nas-01"] {
+			if c.ShownState() != "stale" {
+				t.Fatalf("apps %s: %+v passes for current", tt.mode, c)
+			}
+		}
 	}
 
 	// Test without Username -> uses auth.login_with_api_key.
