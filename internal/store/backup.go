@@ -81,6 +81,10 @@ type BackupManagedHost struct {
 	Tags      string `json:"tags,omitempty"`
 	Notes     string `json:"notes,omitempty"`
 	DeviceRef string `json:"device_ref,omitempty"`
+
+	// The virtual machine or container it is, instead of a device.
+	GuestIntegrationRef string `json:"guest_integration_ref,omitempty"`
+	GuestVMID           int    `json:"guest_vmid,omitempty"`
 }
 
 // BackupSite represents a site in a portable JSON bundle.
@@ -1027,7 +1031,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 
 	// 8. Managed Hosts (allow_remote_apply, snapshots, and fleet_jobs are never exported)
 	mhRows, err := tx.QueryContext(ctx,
-		`SELECT name, address, ssh_port, ssh_user, host_key, enabled, tags, notes, device_id
+		`SELECT name, address, ssh_port, ssh_user, host_key, enabled, tags, notes, device_id, guest_integration_id, guest_vmid
 		 FROM managed_hosts ORDER BY id`,
 	)
 	if err != nil {
@@ -1036,14 +1040,17 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 	for mhRows.Next() {
 		var mh BackupManagedHost
 		var enabled int
-		var devID sql.NullInt64
-		if err := mhRows.Scan(&mh.Name, &mh.Address, &mh.SSHPort, &mh.SSHUser, &mh.HostKey, &enabled, &mh.Tags, &mh.Notes, &devID); err != nil {
+		var devID, guestInt, guestVMID sql.NullInt64
+		if err := mhRows.Scan(&mh.Name, &mh.Address, &mh.SSHPort, &mh.SSHUser, &mh.HostKey, &enabled, &mh.Tags, &mh.Notes, &devID, &guestInt, &guestVMID); err != nil {
 			_ = mhRows.Close()
 			return ConfigBundle{}, err
 		}
 		mh.Enabled = enabled != 0
 		if devID.Valid {
 			mh.DeviceRef = devRefByID[devID.Int64]
+		}
+		if guestInt.Valid && guestVMID.Valid {
+			mh.GuestIntegrationRef, mh.GuestVMID = intRefByID[guestInt.Int64], int(guestVMID.Int64)
 		}
 		bundle.ManagedHosts = append(bundle.ManagedHosts, mh)
 	}
@@ -1088,7 +1095,7 @@ func ValidateConfigBundle(b ConfigBundle) error {
 		}
 	}
 
-	intRefs := make(map[string]bool, len(b.Integrations))
+	intKinds := make(map[string]string, len(b.Integrations)) // by ref
 	for i, it := range b.Integrations {
 		if strings.TrimSpace(it.Name) == "" {
 			return fmt.Errorf("integrations[%d]: name is required", i)
@@ -1102,10 +1109,10 @@ func ValidateConfigBundle(b ConfigBundle) error {
 			return fmt.Errorf("integrations[%d] (%s): references unknown site %q", i, it.Name, it.SiteSlug)
 		}
 		if it.Ref != "" {
-			if intRefs[it.Ref] {
+			if intKinds[it.Ref] != "" {
 				return fmt.Errorf("integrations[%d]: duplicate ref %q", i, it.Ref)
 			}
-			intRefs[it.Ref] = true
+			intKinds[it.Ref] = it.Kind
 		}
 	}
 
@@ -1150,7 +1157,7 @@ func ValidateConfigBundle(b ConfigBundle) error {
 					}
 				}
 			}
-			if d.IntegrationRef != "" && !intRefs[d.IntegrationRef] {
+			if d.IntegrationRef != "" && intKinds[d.IntegrationRef] == "" {
 				return fmt.Errorf("racks[%d].devices[%d] (%s): unknown integration_ref %q", ri, di, d.Name, d.IntegrationRef)
 			}
 			ref := d.Ref
@@ -1264,6 +1271,11 @@ func ValidateConfigBundle(b ConfigBundle) error {
 	seenHostName := make(map[string]bool, len(b.ManagedHosts))
 	seenHostTarget := make(map[string]bool, len(b.ManagedHosts))
 	seenHostDev := make(map[string]bool, len(b.ManagedHosts))
+	type guestKey struct {
+		ref  string
+		vmid int
+	}
+	seenHostGuest := make(map[guestKey]bool, len(b.ManagedHosts))
 	for hi, mh := range b.ManagedHosts {
 		name := strings.TrimSpace(mh.Name)
 		addr := strings.TrimSpace(mh.Address)
@@ -1300,6 +1312,17 @@ func ValidateConfigBundle(b ConfigBundle) error {
 				return fmt.Errorf("managed_hosts[%d] (%s): duplicate device_ref %q", hi, name, mh.DeviceRef)
 			}
 			seenHostDev[mh.DeviceRef] = true
+		}
+		if guest := (guestKey{mh.GuestIntegrationRef, mh.GuestVMID}); guest != (guestKey{}) {
+			switch {
+			case mh.DeviceRef != "":
+				return fmt.Errorf("managed_hosts[%d] (%s): has both a device_ref and a guest", hi, name)
+			case !HasGuests(intKinds[guest.ref]) || guest.vmid <= 0:
+				return fmt.Errorf("managed_hosts[%d] (%s): unknown guest %d of integration %q", hi, name, guest.vmid, guest.ref)
+			case seenHostGuest[guest]:
+				return fmt.Errorf("managed_hosts[%d] (%s): duplicate guest %d of integration %q", hi, name, guest.vmid, guest.ref)
+			}
+			seenHostGuest[guest] = true
 		}
 	}
 
@@ -1983,11 +2006,23 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 				}
 			}
 		}
+		var guestInt, guestVMID sql.NullInt64
+		if iid, ok := intIDByRef[mh.GuestIntegrationRef]; ok && mh.GuestVMID > 0 {
+			var inUse int
+			if err := tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM managed_hosts WHERE guest_integration_id = ? AND guest_vmid = ?`, iid, mh.GuestVMID,
+			).Scan(&inUse); err != nil {
+				return ImportSummary{}, fmt.Errorf("check guest of managed host %q: %w", name, err)
+			}
+			if inUse == 0 {
+				guestInt, guestVMID = sql.NullInt64{Int64: iid, Valid: true}, sql.NullInt64{Int64: int64(mh.GuestVMID), Valid: true}
+			}
+		}
 		hostKey, _ := bpssh.NormalizeHostKey(mh.HostKey) // validated above
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, host_key, enabled, allow_remote_apply, allow_auto_approve_clean_aur, tags, notes, device_id)
-			 VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
-			name, addr, port, user, hostKey, boolToInt(mh.Enabled), normalizeTags(mh.Tags), mh.Notes, devID,
+			`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, host_key, enabled, allow_remote_apply, allow_auto_approve_clean_aur, tags, notes, device_id, guest_integration_id, guest_vmid)
+			 VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`,
+			name, addr, port, user, hostKey, boolToInt(mh.Enabled), normalizeTags(mh.Tags), mh.Notes, devID, guestInt, guestVMID,
 		); err != nil {
 			return ImportSummary{}, fmt.Errorf("insert managed host %q: %w", name, err)
 		}

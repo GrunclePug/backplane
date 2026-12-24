@@ -591,8 +591,19 @@ type LiveGuest struct {
 	MemMaxBytes   int64
 	UptimeSec     int64
 	IP            string
+	Stale         bool // from before the integration stopped answering
 	UpdatedAt     time.Time
 }
+
+// GuestRef names a virtual machine or container. Its VMID is unique in a cluster and stays the
+// same when it moves to another node.
+type GuestRef struct {
+	IntegrationID int64
+	VMID          int
+}
+
+// Ref returns the name that a link to the guest is stored under.
+func (g LiveGuest) Ref() GuestRef { return GuestRef{g.IntegrationID, g.VMID} }
 
 // LiveContainer is a container on a host, whatever runs it there.
 type LiveContainer struct {
@@ -803,7 +814,8 @@ type RackLiveState struct {
 	ProbesByDev map[int64][]Probe
 }
 
-// ManagedHost represents an arcus-managed machine that can be linked to a rack Device.
+// ManagedHost represents an arcus-managed machine that can be linked to a rack Device or to a guest
+// of a hypervisor.
 type ManagedHost struct {
 	ID                       int64
 	Name                     string
@@ -818,6 +830,7 @@ type ManagedHost struct {
 	Tags                     string
 	Notes                    string
 	DeviceID                 *int64
+	Guest                    *GuestRef // set instead of DeviceID for a virtual machine or container
 	DeviceName               string
 	RackID                   *int64
 	RackName                 string
