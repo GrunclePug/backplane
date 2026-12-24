@@ -929,12 +929,9 @@ func (s *Store) UpdateAuthPolicies(ctx context.Context, userID int64, p AuthPoli
 	return tx.Commit()
 }
 
-// SetUserPIN configures or updates the user's 4-8 digit quick-unlock PIN.
-// Single-factor verification: uses TOTP code if 2FA for sensitive actions is active, otherwise current password.
-func (s *Store) SetUserPIN(ctx context.Context, userID int64, pin, credential string) error {
-	if err := ValidatePINFormat(pin); err != nil {
-		return err
-	}
+// withCredential runs fn in a transaction once the user has confirmed a security change: with a
+// two-factor or recovery code if those changes need one, otherwise with the password.
+func (s *Store) withCredential(ctx context.Context, userID int64, credential string, fn func(tx *sql.Tx) error) error {
 	u, err := s.GetUserByID(ctx, userID)
 	if err != nil {
 		return err
@@ -942,79 +939,66 @@ func (s *Store) SetUserPIN(ctx context.Context, userID int64, pin, credential st
 	useTOTP := u.Effective2FAOnSensitive()
 	if !useTOTP && !VerifyPassword(credential, u.PasswordHash) {
 		return ErrInvalidCredentials
+	}
+
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin confirmed change tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cur, err := loadUserTx(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if cur.Effective2FAOnSensitive() != useTOTP || (!useTOTP && cur.PasswordHash != u.PasswordHash) {
+		return ErrInvalidCredentials
+	}
+	if useTOTP {
+		if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, credential, time.Now().UTC(), true); err != nil {
+			return err
+		}
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetUserPIN configures or updates the user's 4-8 digit quick-unlock PIN.
+func (s *Store) SetUserPIN(ctx context.Context, userID int64, pin, credential string) error {
+	if err := ValidatePINFormat(pin); err != nil {
+		return err
 	}
 	pinHash, err := HashPIN(pin)
 	if err != nil {
 		return err
 	}
-
-	tx, err := s.write.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin set pin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	cur, err := loadUserTx(ctx, tx, userID)
-	if err != nil {
-		return err
-	}
-	if cur.Effective2FAOnSensitive() != useTOTP || (!useTOTP && cur.PasswordHash != u.PasswordHash) {
-		return ErrInvalidCredentials
-	}
-	if useTOTP {
-		if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, credential, time.Now().UTC(), true); err != nil {
-			return err
+	return s.withCredential(ctx, userID, credential, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE users SET pin_hash = ?, pin_len = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+			pinHash, len(pin), userID,
+		); err != nil {
+			return fmt.Errorf("update user pin: %w", err)
 		}
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET pin_hash = ?, pin_len = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		pinHash, len(pin), userID,
-	); err != nil {
-		return fmt.Errorf("update user pin: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET pin_failed_attempts = 0 WHERE user_id = ?`, userID); err != nil {
-		return fmt.Errorf("reset pin attempts: %w", err)
-	}
-	return tx.Commit()
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET pin_failed_attempts = 0 WHERE user_id = ?`, userID); err != nil {
+			return fmt.Errorf("reset pin attempts: %w", err)
+		}
+		return nil
+	})
 }
 
 // RemoveUserPIN removes the user's quick-unlock PIN.
-// Single-factor verification: uses TOTP code if 2FA for sensitive actions is active, otherwise current password.
 func (s *Store) RemoveUserPIN(ctx context.Context, userID int64, credential string) error {
-	u, err := s.GetUserByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-	useTOTP := u.Effective2FAOnSensitive()
-	if !useTOTP && !VerifyPassword(credential, u.PasswordHash) {
-		return ErrInvalidCredentials
-	}
-
-	tx, err := s.write.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin remove pin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	cur, err := loadUserTx(ctx, tx, userID)
-	if err != nil {
-		return err
-	}
-	if cur.Effective2FAOnSensitive() != useTOTP || (!useTOTP && cur.PasswordHash != u.PasswordHash) {
-		return ErrInvalidCredentials
-	}
-	if useTOTP {
-		if _, err := verifyTOTPOrRecoveryTx(ctx, tx, cur, credential, time.Now().UTC(), true); err != nil {
-			return err
+	return s.withCredential(ctx, userID, credential, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE users SET pin_hash = '', pin_len = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+			userID,
+		); err != nil {
+			return fmt.Errorf("clear user pin: %w", err)
 		}
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET pin_hash = '', pin_len = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		userID,
-	); err != nil {
-		return fmt.Errorf("clear user pin: %w", err)
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // UpdatePassword updates the password hash and revokes all sessions and pending auth challenges atomically.
