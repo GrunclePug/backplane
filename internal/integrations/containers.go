@@ -9,6 +9,17 @@ import (
 	"github.com/grunclepug/backplane/internal/store"
 )
 
+// maxContainers is more than a host in a homelab has. Every page that shows them draws them all, so
+// an answer without a limit could keep Backplane busy.
+const maxContainers = 1000
+
+func checkCount(cs []store.LiveContainer) error {
+	if len(cs) > maxContainers {
+		return fmt.Errorf("%d containers are too many to show", len(cs))
+	}
+	return nil
+}
+
 // portRange is a run of ports that a container publishes on its host.
 type portRange struct {
 	ip        string // the only address it listens on, empty for all of them

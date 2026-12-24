@@ -254,7 +254,7 @@ Configure, edit, and test integrations under **Settings**, **Integrations**:
 
 ## Dashboards on a Wall
 
-A dashboard is a page of tiles you choose under **Dashboards**. At first, only you can see it. Turn on **Show it without signing in** to open it at `/d/<slug>` on a rack monitor, a wall display or in an iframe. If you set an access token, the address needs `?token=<value>`. A public dashboard only shows things and never has a control. A tile with containers gives their names and states, not their images or ports. It updates live, and closes at once when you make it private again or change its token.
+A dashboard is a page of tiles you choose under **Dashboards**. At first, only you can see it. Turn on **Show it without signing in** to open it at `/d/<slug>` on a rack monitor, a wall display or in an iframe. If you set an access token, the address needs `?token=<value>`. A public dashboard only shows things and never has a control. A tile with containers gives their names, projects and states, and which host they're on if it shows several, but not their images or ports. It updates live, and closes at once when you make it private again or change its token.
 
 ## Development
 

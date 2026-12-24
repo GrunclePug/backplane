@@ -111,7 +111,7 @@ func containerLamp(c store.LiveContainer) string {
 	switch c.ShownState() {
 	case "running":
 		return "ok"
-	case "starting", "stale":
+	case "starting", "created", "stale":
 		return "wait"
 	case "crashed":
 		return "bad"

@@ -242,6 +242,21 @@ type tnApp struct {
 
 var tnAppQuery = []any{[]any{}, map[string]any{"select": []string{"name", "state", "active_workloads.container_details"}}}
 
+// whyNoApps explains an empty list of apps. TrueNAS also answers with one while its Docker is down.
+func whyNoApps(ctx context.Context, ws *wsConn, reqID int) error {
+	var docker struct {
+		Status string `json:"status"`
+	}
+	if err := truenasRPCCall(ctx, ws, reqID, "docker.status", []any{}, &docker); err != nil {
+		return err
+	}
+	switch docker.Status {
+	case "RUNNING", "UNCONFIGURED": // nothing is installed, or apps aren't set up
+		return nil
+	}
+	return fmt.Errorf("the status of Docker is %s", docker.Status)
+}
+
 // cannotReadApps reports whether TrueNAS keeps its apps from this key, or is too old to have any.
 func cannotReadApps(err error) bool {
 	var rpc *jsonRPCError
@@ -461,10 +476,19 @@ func (t *TrueNASProvider) Poll(ctx context.Context, _ *http.Client, cfg store.In
 	// The containers of its apps. A key that may not see them isn't a fault.
 	var apps []tnApp
 	reqID++
-	if err := truenasRPCCall(ctx, ws, reqID, "app.query", tnAppQuery, &apps); err == nil {
-		snap.Containers = appContainers(hostID, apps)
+	err = truenasRPCCall(ctx, ws, reqID, "app.query", tnAppQuery, &apps)
+	if err == nil && len(apps) == 0 {
+		reqID++
+		err = whyNoApps(ctx, ws, reqID)
+	}
+	containers := appContainers(hostID, apps)
+	if err == nil {
+		err = checkCount(containers)
+	}
+	if err == nil {
+		snap.Containers = containers
 	} else if !cannotReadApps(err) {
-		snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("app.query: %v", err))
+		snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("containers of apps: %v", err))
 		if prev != nil {
 			for _, c := range prev.Containers[hostID] {
 				c.Stale = true
