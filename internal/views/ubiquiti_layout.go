@@ -970,14 +970,6 @@ func UniFiSpacerClass(slot UniFiPortSlot, bank UniFiPortBank) string {
 	return "port-spacer"
 }
 
-// UniFiDeviceSubtitleClass returns high-contrast muted subtitle typography for light silver/white UniFi faceplates.
-func UniFiDeviceSubtitleClass(faceClass string) string {
-	if faceClass == "face-unifi_silver" || faceClass == "face-unifi_white" {
-		return "text-[10px] font-mono text-slate-600 truncate tabular"
-	}
-	return "text-[10px] font-mono text-mute truncate tabular"
-}
-
 // UniFiBankIsBottomAlignedSingle reports whether bank is a 2-row single-column
 // block whose top cell is an empty physical spacer (e.g., UDM Pro Port 9 or USP PDU Pro Port 21).
 // Rendering the dark port bezel around only the bottom port keeps bare brushed silver above it.

@@ -126,7 +126,7 @@ func (s *Server) handleCreateIntegration(w http.ResponseWriter, r *http.Request)
 	syncErr := s.ints.SyncOne(r.Context(), it)
 	s.ints.ReloadIntegration(r.Context(), it.ID)
 	if syncErr != nil {
-		redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("Saved %s, initial sync failed: %v", it.Name, syncErr))
+		redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("Saved %s, but it didn't answer: %v", it.Name, syncErr))
 		return
 	}
 	redirectWithMsg(w, r, "/integrations", "ok", "Connected and synced "+it.Name)
@@ -188,7 +188,7 @@ func (s *Server) handleUpdateIntegration(w http.ResponseWriter, r *http.Request)
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_integration", existing.Kind, r.FormValue("name"), r.FormValue("base_url"), "ok")
 	s.ints.ReloadIntegration(r.Context(), id)
-	redirectWithMsg(w, r, "/integrations", "ok", "Updated integration "+r.FormValue("name"))
+	redirectWithMsg(w, r, "/integrations", "ok", "Saved "+r.FormValue("name"))
 }
 
 func (s *Server) handleTestIntegration(w http.ResponseWriter, r *http.Request) {
@@ -204,20 +204,20 @@ func (s *Server) handleTestIntegration(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, err := s.ints.TestConnection(r.Context(), it)
 	if err != nil {
-		redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("Test failed for %s: %v", it.Name, err))
+		redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("%s didn't answer: %v", it.Name, err))
 		return
 	}
-	msg := fmt.Sprintf("Connection OK for %s (%d devices, %d ports, %d guests, %d pools)",
-		it.Name, len(snap.Devices), len(snap.Ports), len(snap.Guests), len(snap.Pools))
+	msg := fmt.Sprintf("%s answers, with %s, %s, %s and %s.", it.Name, views.Plural(len(snap.Devices), "device"),
+		views.Plural(len(snap.Ports), "port"), views.Plural(len(snap.Guests), "guest"), views.Plural(len(snap.Pools), "pool"))
 	if len(snap.PartialErrors) > 0 {
-		msg += fmt.Sprintf(" — %d partial warning(s): %s", len(snap.PartialErrors), snap.PartialErrors[0])
+		msg += fmt.Sprintf(" Some of it is missing: %s", snap.PartialErrors[0])
 	}
 	redirectWithMsg(w, r, "/integrations", "ok", msg)
 }
 
 func (s *Server) handleSyncAllIntegrations(w http.ResponseWriter, r *http.Request) {
 	s.ints.SyncAllNow()
-	redirectWithMsg(w, r, "/integrations", "ok", "Queued sync for all enabled integrations")
+	redirectWithMsg(w, r, "/integrations", "ok", "Syncing every integration that is on")
 }
 
 func (s *Server) handleSyncOneIntegration(w http.ResponseWriter, r *http.Request) {
@@ -251,7 +251,7 @@ func (s *Server) handleDeleteIntegration(w http.ResponseWriter, r *http.Request)
 	}
 	s.ints.ReloadIntegration(r.Context(), id)
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_integration", it.Kind, it.Name, "", "ok")
-	redirectWithMsg(w, r, "/integrations", "ok", "Deleted "+it.Name)
+	redirectWithMsg(w, r, "/integrations", "ok", "Removed "+it.Name)
 }
 
 func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
@@ -272,17 +272,17 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if target == nil {
-		redirectWithMsg(w, r, "/integrations", "err", "live device not found (sync integration first)")
+		redirectWithMsg(w, r, "/integrations", "err", "This device is gone. Sync the integration first.")
 		return
 	}
 
 	targetRack, rerr := s.store.GetRack(r.Context(), rackID)
 	if rerr != nil {
-		redirectWithMsg(w, r, "/integrations", "err", "target rack not found")
+		redirectWithMsg(w, r, "/integrations", "err", "This rack is gone")
 		return
 	}
 	if targetRack.IsBlueprint() {
-		redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("%s is a blueprint rack — switch it to Live mode before mounting live hardware", targetRack.Name))
+		redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("%s is a blueprint. Switch it to live first.", targetRack.Name))
 		return
 	}
 
@@ -298,7 +298,7 @@ func (s *Server) handleMountLiveDevice(w http.ResponseWriter, r *http.Request) {
 				if rerr == nil && rk.Name != "" {
 					rackLabel = rk.Name
 				}
-				redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("%s is already mounted in %s (U%d)", d.Name, rackLabel, d.UPosition))
+				redirectWithMsg(w, r, "/integrations", "err", fmt.Sprintf("%s is already in %s, at U%d", d.Name, rackLabel, d.UPosition))
 				return
 			}
 		}

@@ -409,7 +409,7 @@ func TestBackupEndpointsAndJSONImportFlow(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/backups", nil)
 	req.AddCookie(sessionCookie)
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "SQLite Hot Snapshots") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Backups on this server") {
 		t.Fatalf("GET /backups failed: %d", rec.Code)
 	}
 
@@ -536,7 +536,7 @@ func TestBackupEndpointsAndJSONImportFlow(t *testing.T) {
 	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "ok=") {
 		t.Fatalf("replace import failed: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
-	if !strings.Contains(rec.Header().Get("Location"), "Pre-import+snapshot") {
+	if !strings.Contains(rec.Header().Get("Location"), "The+backup+from+before+is") {
 		t.Fatalf("expected pre-import safety snapshot notice in redirect, got %s", rec.Header().Get("Location"))
 	}
 	// Verify pre-import safety snapshot exists on disk and session/user remain valid.
@@ -712,7 +712,7 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(sessionCookie)
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "already+mounted") {
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "is+already+in") {
 		t.Fatalf("expected duplicate mount rejected with redirect error, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 
@@ -830,7 +830,7 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(sessionCookie)
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Resized") {
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "takes+5U+now") {
 		t.Fatalf("resize monitor failed: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 	monResized, _ := st.GetDevice(ctx, mon.ID)
@@ -874,7 +874,7 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(sessionCookie)
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Detached") {
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "has+its+own+place") {
 		t.Fatalf("detach child failed: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 	piDetached, _ := st.GetDevice(ctx, piID)
@@ -982,7 +982,7 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	req.Header.Set("Accept", "text/html")
 	req.AddCookie(sessionCookie)
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Updated+patch+cable") {
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Cable+saved") {
 		t.Fatalf("expected redirect after cable edit, got %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 	c1Edited, _ := st.GetCableInRack(ctx, cRack.ID, cID1)
@@ -996,7 +996,7 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(sessionCookie)
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Removed+patch+cable") {
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Cable+removed") {
 		t.Fatalf("delete cable failed: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 	if _, err := st.GetCableInRack(ctx, cRack.ID, cID1); !errors.Is(err, store.ErrNotFound) {
@@ -1361,7 +1361,7 @@ func TestBlueprintBoundaryAndHTMXInspectorFlows(t *testing.T) {
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/d/rack-monitor/fragment", nil)
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Blueprint") || strings.Contains(rec.Body.String(), "Active PoE draw") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Blueprint") || strings.Contains(rec.Body.String(), "Power over Ethernet") {
 		t.Fatalf("expected kiosk fragment to suppress Blueprint live PoE/CPU, got %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
@@ -1440,7 +1440,7 @@ func TestBlueprintBoundaryAndHTMXInspectorFlows(t *testing.T) {
 	req.Header.Set("HX-Request", "true")
 	req.AddCookie(sessCookie)
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("HX-Trigger"), `"bpRackDirty":true`) || !strings.Contains(rec.Body.String(), "Added 3 SFP+ port(s)") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("HX-Trigger"), `"bpRackDirty":true`) || !strings.Contains(rec.Body.String(), "Added 3 SFP+ ports") {
 		t.Fatalf("HTMX batch add ports failed: code=%d trigger=%q", rec.Code, rec.Header().Get("HX-Trigger"))
 	}
 	portsAfterAdd, _ := st.ListDevicePorts(ctx, bpSrv.ID)

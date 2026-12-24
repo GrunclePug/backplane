@@ -1,6 +1,7 @@
 package views
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -22,46 +23,212 @@ type FleetAURDiffViewData struct {
 	CanRemoteApprove  bool
 }
 
-templ FleetHostCleanChecklist(data FleetHostViewData) {
-	if data.Snapshot != nil && data.Snapshot.Reachable && !data.ActiveJob.Changing() {
-		{{ v := data.Verdict }}
-		if v.State == "clean" && len(data.LatestRunResiduals) == 0 {
-			<div class="rounded border border-good/30 bg-good/10 px-3 py-2 text-[11px] text-good flex items-center gap-2" data-fleet-clean-checklist>
-				<span class="h-1.5 w-1.5 rounded-full bg-good shrink-0"></span>
-				<span>Everything is up to date.</span>
-			</div>
-		} else {
-			<section class="rounded border border-line bg-well/40 px-3 py-2.5 space-y-1.5 text-[11px]" data-fleet-clean-checklist>
-				<div class="flex items-center justify-between gap-2">
-					<span class="fleet-section-label">Summary</span>
-					<span class={ "font-mono text-[10px] " + verdictTextClass(v.Tone) }>{ v.Label }</span>
-				</div>
-				<div class="text-ink">{ v.ChangesSummary }</div>
-				if len(data.LatestRunResiduals) > 0 {
-					<div class="border-t border-line/70 pt-1.5 text-amber-200 space-y-0.5">
-						<div class="font-mono text-[10px] uppercase tracking-wider text-amber-300/80">Last run follow-up</div>
-						for _, r := range data.LatestRunResiduals {
-							<div>• { r }</div>
+// machineUpdates lists what the next update brings.
+templ machineUpdates(data FleetHostViewData) {
+	{{ v := data.Verdict }}
+	{{ packages := data.tendWorks() && v.Features.Packages && !v.TendProxmox && v.PackagesCount > 0 }}
+	{{ aur := data.aurByTend() && v.AURCleanAutoCount+v.AURApprovedInDotCount > 0 }}
+	{{ dot := data.hasArcus() && data.Snapshot.DotTracked && v.DotBehind > 0 && (!data.dotToGet() || v.DotProblem != "") }}
+	{{ setup := data.hasArcus() && v.ArcusSteps > 0 && !data.setupToReview() && data.setupByTend() }}
+	if packages || aur || dot || setup {
+		<section>
+			<h2 class="fleet-heading">New for this machine</h2>
+			<ul class="asks mt-0 grid-cols-1">
+				if packages {
+					<li>
+						@machineNews(Plural(v.PackagesCount, "package update"), majorText(v.PackagesMajor), data.TendCheck != nil && len(data.TendCheck.PackagesPending) > 0) {
+							<ul class="grid max-h-80 gap-x-8 gap-y-1 overflow-auto sm:grid-cols-2">
+								for _, p := range data.TendCheck.PackagesPending {
+									<li class="min-w-0 break-words">
+										{ p.Name }
+										<span class="tabular text-mute">{ p.NewVer }</span>
+										if p.Major {
+											<span class="text-warn">major</span>
+										}
+									</li>
+								}
+							</ul>
 						}
-					</div>
+					</li>
 				}
-			</section>
+				if aur {
+					<li>
+						@machineNews(Plural(v.AURCleanAutoCount+v.AURApprovedInDotCount, "AUR update"), aurText(v), false)
+					</li>
+				}
+				if dot {
+					<li>
+						@machineNews(Plural(v.DotBehind, "dotfiles change"), data.dotRange(), len(data.DotIncomingLog) > 0) {
+							@machineCommits(data)
+						}
+					</li>
+				}
+				if setup {
+					<li>
+						<div class="ask">
+							<div class="ask-text">
+								<strong>{ Plural(v.ArcusSteps, "setup change") }</strong>
+								<p>Routine ones, so the update applies them.</p>
+							</div>
+							if !data.needsCheck() && !data.hasPreview() {
+								<div class="ask-actions ml-0">
+									@previewButton(data, "See the changes")
+								</div>
+							}
+						</div>
+					</li>
+				}
+			</ul>
+		</section>
+	}
+}
+
+// machineNews is a line that opens when there is more to show.
+templ machineNews(title, detail string, more bool) {
+	if !more {
+		<div class="ask">
+			@machineNewsText(title, detail)
+		</div>
+	} else {
+		<details class="group">
+			<summary class="list-none cursor-pointer">
+				<div class="ask">
+					@machineNewsText(title, detail)
+					<div class="ask-actions ml-0">
+						@askToggle("Show")
+					</div>
+				</div>
+			</summary>
+			<div class="px-[18px] pb-4">
+				{ children... }
+			</div>
+		</details>
+	}
+}
+
+templ machineNewsText(title, detail string) {
+	<div class="ask-text">
+		<strong>{ title }</strong>
+		if detail != "" {
+			<p>{ detail }</p>
 		}
+	</div>
+}
+
+func majorText(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return Plural(n, "major version") + " among them."
+}
+
+func aurText(v fleet.HostVerdict) string {
+	var parts []string
+	if v.AURCleanAutoCount > 0 {
+		parts = append(parts, strconv.Itoa(v.AURCleanAutoCount)+" approved automatically")
+	}
+	if v.AURApprovedInDotCount > 0 {
+		parts = append(parts, strconv.Itoa(v.AURApprovedInDotCount)+" approved already")
+	}
+	return Sentence(List(parts)) + "."
+}
+
+// machineLater lists what is worth doing but keeps nothing from working.
+templ machineLater(data FleetHostViewData) {
+	{{ advice := fleet.TendAdvisories{} }}
+	if data.TendCheck != nil {
+		{{ advice = data.TendCheck.Advisories }}
+	}
+	{{ doctor := data.hasArcus() && data.Snapshot.DoctorIssues > 0 }}
+	if doctor || data.hasTend() && len(advice.PacnewFiles)+len(advice.RebuildPackages) > 0 {
+		<section>
+			<h2 class="fleet-heading">When you have time</h2>
+			<ul class="asks mt-0 grid-cols-1">
+				if doctor {
+					<li>
+						<div class="ask">
+							<div class="ask-text">
+								<strong>arcus doctor found { Plural(data.Snapshot.DoctorIssues, "issue") }</strong>
+								if data.Status != nil && data.Status.Doctor.Repairable > 0 {
+									<p>It can repair { strconv.Itoa(data.Status.Doctor.Repairable) } of them.</p>
+								}
+							</div>
+							<div class="ask-actions ml-0">
+								<button type="button" data-fleet-jump-tab="doctor" class={ btn(false) }>See what it found</button>
+							</div>
+						</div>
+					</li>
+				}
+				if len(advice.PacnewFiles) > 0 {
+					<li data-tend-config-drift>
+						@machineNews("Merge "+Plural(len(advice.PacnewFiles), "new config file"), pacnewText(data), true) {
+							<ul class="code overflow-auto whitespace-pre">
+								for _, f := range advice.PacnewFiles {
+									<li>{ f }</li>
+								}
+							</ul>
+						}
+					</li>
+				}
+				if len(advice.RebuildPackages) > 0 {
+					<li data-tend-rebuild-list>
+						@machineNews("Rebuild "+Plural(len(advice.RebuildPackages), "package"), rebuildText(advice), true) {
+							<ul class="space-y-2">
+								for _, rb := range advice.RebuildPackages {
+									<li class="break-words">
+										{ rb.Package }
+										if rb.Hint != "" {
+											<code class="code mt-1 block select-all break-all">{ rb.Hint }</code>
+										}
+									</li>
+								}
+							</ul>
+						}
+					</li>
+				}
+			</ul>
+		</section>
+	}
+}
+
+func pacnewText(d FleetHostViewData) string {
+	if d.Snapshot.TendOSBackend == "pacman" {
+		return "Left by updates, next to the files in use. Run sudo pacdiff on the machine."
+	}
+	return "Left by updates, next to the files in use."
+}
+
+func rebuildText(a fleet.TendAdvisories) string {
+	text := "Built against older versions of other packages"
+	if a.RebuildStale {
+		text += " (from an older scan)"
+	}
+	return text + "."
+}
+
+templ machineRestart(svc fleet.TendServicePending, data FleetHostViewData) {
+	{{ v := data.Verdict }}
+	{{ allowed := data.Host.Enabled && data.Host.AllowRemoteApply && !data.Host.NeedsReconcile && data.Host.RackMode != "blueprint" && data.TransportAllowed && data.FleetConfigured && !v.TendSchemaUnsupported && v.TendConfigError == "" }}
+	@changeForm(fmt.Sprintf("/fleet/hosts/%d/tend/restart", data.Host.ID), "Restart "+svc.Name+"?", data.Require2FAOnFleet) {
+		<input type="hidden" name="service" value={ svc.Name }/>
+		<button type="submit" class={ btn(false) } disabled?={ !allowed } data-tend-restart-btn={ svc.Name }>Restart { svc.Name }</button>
 	}
 }
 
 templ FleetAURDiffError(msg string, hostID int64, pkgbase, commit string) {
-	<div class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-bad/40 bg-bad/10 px-3 py-2 text-[13px] text-red-200 break-words">
-		<span>Couldn't get the change: { msg }</span>
-		<button type="button" class={ btn(false) } hx-get={ aurDiffURL(hostID, pkgbase, commit) } hx-target={ "#" + AURDrawerID(pkgbase, commit) } hx-swap="innerHTML">Try again</button>
+	<div class="aur-review">
+		<p class="wrap-anywhere text-bad">Couldn't get the change: { msg }</p>
+		<div>
+			<button type="button" class={ btn(false) } hx-get={ aurDiffURL(hostID, pkgbase, commit) } hx-target={ "#" + AURDrawerID(pkgbase, commit) } hx-swap="innerHTML">Try again</button>
+		</div>
 	</div>
 }
 
 templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 	{{ adviseBoxID := aurAdviseBoxID(data.Diff.PkgBase, data.Diff.Commit) }}
-	<div class="space-y-3 text-[13px]">
-		<p class="flex flex-wrap gap-x-4 gap-y-0.5 text-mute">
-			<span class="text-ink">
+	<div class="aur-review">
+		<p class="flex flex-wrap gap-x-5 gap-y-0.5 text-mute">
+			<span class="tabular text-ink">
 				if data.Diff.OldVersion != "" {
 					{ data.Diff.OldVersion } to
 				}
@@ -71,26 +238,26 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 				<span>
 					Maintained by { data.Diff.Maintainer }
 					if data.Diff.OldMaintainer != "" && data.Diff.OldMaintainer != data.Diff.Maintainer {
-						<strong class="font-semibold text-amber-200">instead of { data.Diff.OldMaintainer }</strong>
+						<strong class="font-semibold text-warn">instead of { data.Diff.OldMaintainer }</strong>
 					}
 				</span>
 			}
 			<span>Commit <code class="font-mono text-xs">{ shortHex(data.Diff.Commit, 12) }</code></span>
 		</p>
 		if !data.Diff.IsHead {
-			<div class="rounded-md border border-amber-500/45 bg-amber-500/15 px-3 py-2 text-amber-100">
+			<div class="border-l-4 border-warn pl-4">
 				A newer commit, <code class="font-mono text-xs">{ shortHex(data.Diff.Head, 10) }</code>, came out since the last check. Check { data.Host.Name } again before you approve.
 			</div>
 		}
 		if len(data.Diff.Flags) > 0 {
-			<div class="rounded-md border border-bad/50 bg-bad/15 px-3 py-2 space-y-1 text-red-100">
-				<div class="font-semibold text-red-200">Red flags ({ strconv.Itoa(len(data.Diff.Flags)) })</div>
-				<ul class="list-disc pl-4 space-y-0.5">
+			<div class="border-l-4 border-bad pl-4">
+				<div class="font-semibold text-bad">Red flags ({ strconv.Itoa(len(data.Diff.Flags)) })</div>
+				<ul class="mt-1 space-y-0.5">
 					for _, fl := range data.Diff.Flags {
 						<li class="break-words">
 							{ fl.Group }: { fl.Text }
 							if fl.At != "" {
-								<code class="font-mono text-xs text-red-300/80">({ fl.At })</code>
+								<code class="font-mono text-xs text-mute">({ fl.At })</code>
 							}
 						</li>
 					}
@@ -98,7 +265,7 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 			</div>
 		}
 		if len(data.Diff.Flags) == 0 && !data.Diff.Approved && !data.Diff.CleanBump {
-			<p class="text-amber-200" data-aur-clean-reason>
+			<p data-aur-clean-reason>
 				if data.Diff.CleanBumpReason != "" {
 					Needs you because: { data.Diff.CleanBumpReason }
 				} else {
@@ -114,16 +281,7 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 			</ul>
 		}
 		<!-- Plain escaped diff (never templ.Raw; control chars stripped server-side) -->
-		<div class="rounded-md border border-line bg-well p-3 max-h-96 overflow-auto font-mono text-xs leading-relaxed whitespace-pre" tabindex="0" role="region" aria-label={ "Change in " + data.Diff.PkgBase }>
-			if strings.TrimSpace(data.Diff.Diff) == "" {
-				<div class="text-mute">(no text diff)</div>
-			} else {
-				for _, dl := range strings.Split(data.Diff.Diff, "\n") {
-					<div class={ diffLineClass(dl) }>{ dl }</div>
-				}
-			}
-		</div>
-		<!-- On-demand AI second opinion (cached in SQLite by pkgbase + commit) -->
+		@codeDiff(data.Diff.Diff, "max-h-96", "Change in "+data.Diff.PkgBase)
 		<div class="space-y-2">
 			<form hx-post="/fleet/aur/advise" hx-target={ "#" + adviseBoxID } hx-swap="innerHTML" class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
 				<input type="hidden" name="host_id" value={ strconv.FormatInt(data.Host.ID, 10) }/>
@@ -135,7 +293,7 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 				} else {
 					<button type="submit" class={ btn(false) }>Ask an AI for a second opinion</button>
 				}
-				<span class="text-xs text-mute">Runs on { data.Host.Name }, for up to three minutes.</span>
+				<span class="text-mute">Runs on { data.Host.Name }, for up to three minutes.</span>
 			</form>
 			<div id={ adviseBoxID }>
 				if data.CachedAdvice != nil {
@@ -143,19 +301,19 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 				}
 			</div>
 		</div>
-		<div class="border-t border-line pt-3 space-y-2">
+		<div class="space-y-3 pt-2">
 			if data.Diff.Truncated {
-				<div class="rounded-md border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-amber-100 space-y-1.5">
+				<div class="space-y-2">
 					<p>This isn't the whole change: it is too long, or has files that can't be shown. Review and approve it over SSH:</p>
 					if data.SSHUpgradeCommand != "" {
-						<code class="block rounded border border-line bg-base px-2.5 py-1.5 font-mono text-xs text-ink select-all break-all">{ data.SSHUpgradeCommand }</code>
+						<code class="code block select-all break-all">{ data.SSHUpgradeCommand }</code>
 					}
 				</div>
 				<button type="button" disabled class={ btn(false) }>Approve (disabled)</button>
 			} else if !data.CanRemoteApprove {
-				<p class="text-amber-200">Backplane can't approve it, because that needs HTTPS and remote apply on { data.Host.Name }. Approve it over SSH:</p>
+				<p>Backplane can't approve it, because that needs HTTPS and remote apply on { data.Host.Name }. Approve it over SSH:</p>
 				if data.SSHUpgradeCommand != "" {
-					<code class="block rounded border border-line bg-base px-2.5 py-1.5 font-mono text-xs text-ink select-all break-all">{ data.SSHUpgradeCommand }</code>
+					<code class="code block select-all break-all">{ data.SSHUpgradeCommand }</code>
 				}
 			} else {
 				@changeForm("/fleet/aur/approve", "Approve "+data.Diff.PkgBase+"?", data.Require2FAOnFleet) {
@@ -164,13 +322,13 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 					<input type="hidden" name="commit" value={ data.Diff.Commit }/>
 					<div class="flex flex-wrap items-center gap-x-4 gap-y-2">
 						<button type="submit" class={ btn(true) }>Approve</button>
-						<label class="inline-flex min-h-9 items-center gap-2 text-mute cursor-pointer">
-							<input type="checkbox" name="network" value="1"/>
+						<label class="inline-flex min-h-[38px] cursor-pointer items-center gap-2.5 text-mute">
+							<input type="checkbox" name="network" value="1" class="size-[18px] accent-accent"/>
 							Let the build use the network
 						</label>
 					</div>
 				}
-				<p class="text-xs text-mute">Each machine installs it with its next update.</p>
+				<p class="text-mute">Each machine installs it with its next update.</p>
 			}
 		</div>
 	</div>
@@ -178,194 +336,78 @@ templ FleetAURDiffDrawer(data FleetAURDiffViewData) {
 
 templ FleetAURAdviceBox(entry store.AURAICacheEntry, fromCache bool) {
 	<div class="space-y-1.5">
-		<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-mute">
+		<div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-1 text-mute">
 			<span>
-				Advisory only: check the change yourself
+				Advisory only: check the change yourself.
 				if fromCache {
-					· cached
+					This is the saved answer.
 				}
 			</span>
 			if !entry.CreatedAt.IsZero() {
-				<span>{ entry.CreatedAt.UTC().Format("2006-01-02 15:04") } UTC</span>
+				<span class="tabular">{ entry.CreatedAt.UTC().Format("2006-01-02 15:04") } UTC</span>
 			}
 		</div>
-		<pre class="rounded-md border border-line bg-well p-3 max-h-60 overflow-auto font-mono text-xs text-ink whitespace-pre-wrap break-words">{ entry.Advice }</pre>
+		<pre class="code max-h-60 overflow-auto whitespace-pre-wrap break-words">{ entry.Advice }</pre>
 	</div>
 }
 
 templ FleetAURAdviceError(msg string) {
-	<div class="rounded-md border border-bad/40 bg-bad/10 px-3 py-2 text-[13px] text-red-200 break-words">
-		The AI gave no answer: { msg }
-	</div>
+	<p class="break-words text-bad">The AI gave no answer: { msg }</p>
 }
 
+// FleetHostTendSection updates the machine, now or every night.
 templ FleetHostTendSection(data FleetHostViewData) {
-	if data.Snapshot != nil && data.Snapshot.TendVersion != "" {
-		{{ v := data.Verdict }}
-		{{ dualWarn := tendDualBinaryWarning(data.TendCheck) }}
-		{{ baseEligible := data.Host.Enabled && data.Host.AllowRemoteApply && !data.Host.NeedsReconcile && data.Host.RackMode != "blueprint" && data.TransportAllowed && data.FleetConfigured }}
-		{{ canRestartSvc := baseEligible && !v.TendSchemaUnsupported && v.TendConfigError == "" }}
-		<section class="space-y-2.5 pb-4 border-b border-line">
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				<span class="fleet-section-label">System Updates (tend)</span>
-				<div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-					<span class="text-mute">v{ data.Snapshot.TendVersion }</span>
-					if data.Snapshot.TendOSBackend != "" {
-						<span class="text-faint">·</span>
-						<span class="text-mute">{ data.Snapshot.TendOSBackend }</span>
-					}
-					if data.Host.AllowRemoteApply && data.Snapshot.TendSudoProbed {
-						<span class="text-faint">·</span>
-						if data.Snapshot.TendSudoReady {
-							<span class="text-good">tend sudo ok</span>
-						} else {
-							<span class="text-red-300" title="Connect this machine again in its settings to add the rule">tend sudo !</span>
+	if data.hasTend() && !data.ActiveJob.Changing() {
+		if data.Host.AllowRemoteApply {
+			{{ v := data.Verdict }}
+			{{ home := HomeData{CanChange: data.TransportAllowed && data.FleetConfigured, NeedCode: data.Require2FAOnFleet} }}
+			{{ note := updateNote(v) }}
+			<div class="machine-update">
+				<div>
+					if v.UpdateMode != "" && v.HasAutomatedWork {
+						@changeForm("/fleet/update", "Update now?", home.NeedCode) {
+							<input type="hidden" name="host_ids" value={ strconv.FormatInt(data.Host.ID, 10) }/>
+							<button type="submit" class="go" disabled?={ !home.CanChange }>
+								<strong>Update now</strong>
+								<span data-update-note>{ cmp.Or(note, "Installs what is new for this machine.") }</span>
+							</button>
 						}
-					}
-				</div>
-			</div>
-			if v.TendSchemaUnsupported {
-				<div class="rounded border border-bad/50 bg-bad/15 px-2.5 py-2 text-[11px] font-mono text-red-100">
-					Unsupported tend schema v{ strconv.Itoa(v.TendSchemaVersion) } — upgrade tend to v0.2+ on this host.
-				</div>
-			} else if v.TendConfigError != "" {
-				<div class="rounded border border-bad/50 bg-bad/15 px-2.5 py-2 text-[11px] font-mono text-red-100 break-words" data-tend-config-error>
-					<span class="font-semibold text-red-200">config.toml error:</span> { v.TendConfigError }
-				</div>
-			}
-			if dualWarn != "" {
-				<div class="rounded border border-amber-500/50 bg-amber-500/15 px-2.5 py-2 text-[11px] font-mono text-amber-100 break-words" data-tend-dual-binary-warning>
-					{ dualWarn }
-				</div>
-			}
-			if !v.TendSchemaUnsupported && v.TendConfigError == "" {
-				<!-- Status Pills -->
-				<div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-					if !v.Features.Packages {
-						<span class="rounded border border-line bg-well px-2 py-0.5 text-mute">OS packages disabled</span>
-					} else if v.TendProxmox {
-						<span class="rounded border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-amber-200">Proxmox VE (manual pveupgrade)</span>
-					} else if v.PackagesCount > 0 {
-						<span class="rounded border border-accent/45 bg-accent/15 px-2 py-0.5 text-accent">
-							{ strconv.Itoa(v.PackagesCount) } OS { pkgNoun(v.PackagesCount) }
-							if v.PackagesMajor > 0 {
-								<span class="text-amber-200">({ strconv.Itoa(v.PackagesMajor) } major)</span>
-							}
-						</span>
-					} else {
-						<span class="rounded border border-good/30 bg-good/10 px-2 py-0.5 text-good">OS up to date</span>
-					}
-					if data.Snapshot.TendOSBackend == "pacman" && v.Features.AUR == "aurlock" {
-						if v.AURNeedsReviewCount > 0 {
-							<span class="rounded border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-amber-200">{ strconv.Itoa(v.AURNeedsReviewCount) } AUR review</span>
-						}
-						if v.AURCleanAutoCount > 0 {
-							<span class="rounded border border-good/30 bg-good/10 px-2 py-0.5 text-good">{ strconv.Itoa(v.AURCleanAutoCount) } AUR auto</span>
-						}
-						if v.AURApprovedInDotCount > 0 {
-							<span class="rounded border border-good/30 bg-good/10 px-2 py-0.5 text-good">{ strconv.Itoa(v.AURApprovedInDotCount) } AUR approved</span>
-						}
-						if v.AURNeedsReviewCount == 0 && v.AURCleanAutoCount == 0 && v.AURApprovedInDotCount == 0 {
-							<span class="rounded border border-line bg-well px-2 py-0.5 text-mute">AUR current</span>
-						}
-					}
-					if v.RebootRequired {
-						<span class="rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-amber-200" title={ v.RebootReason }>Reboot required</span>
-					}
-					for _, svc := range v.ServicesPending {
-						<span class="rounded border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-amber-200" title={ tendServiceDetail(svc) }>
-							{ svc.Name } restart pending
-						</span>
-					}
-				</div>
-			}
-			if data.TendCheck != nil {
-				if data.TendCheck.PackagesError != "" {
-					<div class="text-[11px] font-mono text-amber-200">packages check: { data.TendCheck.PackagesError }</div>
-				}
-				if data.TendCheck.AURError != "" {
-					<div class="text-[11px] font-mono text-amber-200">AUR check: { data.TendCheck.AURError }</div>
-				}
-				if len(data.TendCheck.Advisories.PacnewFiles) > 0 || len(data.TendCheck.Advisories.RebuildPackages) > 0 || data.TendCheck.Advisories.RebuildSkipped != "" || data.TendCheck.Advisories.RebuildError != "" {
-					<div class="rounded border border-line bg-well/50 px-2.5 py-2 text-[11px] text-mute space-y-1.5">
-						if len(data.TendCheck.Advisories.PacnewFiles) > 0 {
-							<details data-tend-config-drift>
-								<summary class="cursor-pointer select-none hover:text-ink">
-									Config drift: <span class="font-mono text-ink">{ strconv.Itoa(len(data.TendCheck.Advisories.PacnewFiles)) } file(s)</span>
-									if data.Snapshot.TendOSBackend == "pacman" {
-										<span class="text-faint ml-1">(merge with <code class="font-mono">sudo pacdiff</code>)</span>
-									}
-								</summary>
-								<ul class="mt-1.5 pl-3 space-y-0.5 font-mono text-[10px] text-ink/90 break-all">
-									for _, f := range data.TendCheck.Advisories.PacnewFiles {
-										<li>{ f }</li>
-									}
-								</ul>
-							</details>
-						}
-						if len(data.TendCheck.Advisories.RebuildPackages) > 0 {
-							<details data-tend-rebuild-list>
-								<summary class="cursor-pointer select-none hover:text-ink">
-									Needs rebuild: <span class="font-mono text-amber-200">{ strconv.Itoa(len(data.TendCheck.Advisories.RebuildPackages)) } package(s)</span>
-									if data.TendCheck.Advisories.RebuildStale {
-										<span class="text-faint ml-1">(stale cache)</span>
-									}
-								</summary>
-								<ul class="mt-1.5 pl-3 space-y-1 font-mono text-[10px]">
-									for _, rb := range data.TendCheck.Advisories.RebuildPackages {
-										<li class="break-words">
-											<span class="text-amber-200">{ rb.Package }</span>
-											if rb.Hint != "" {
-												<span class="text-mute">— { rb.Hint }</span>
-											}
-										</li>
-									}
-								</ul>
-							</details>
-						}
-						if data.TendCheck.Advisories.RebuildSkipped != "" {
-							<div class="font-mono text-[10px] text-faint">Rebuild scan: { data.TendCheck.Advisories.RebuildSkipped }</div>
-						}
-						if data.TendCheck.Advisories.RebuildError != "" {
-							<div class="font-mono text-[10px] text-amber-200">Rebuild scan error: { data.TendCheck.Advisories.RebuildError }</div>
-						}
-					</div>
-				}
-			}
-			if data.Host.AllowRemoteApply && !data.ActiveJob.Changing() {
-				{{ home := HomeData{CanChange: data.TransportAllowed && data.FleetConfigured, NeedCode: data.Require2FAOnFleet} }}
-				<div class="flex flex-wrap items-center gap-2 pt-0.5">
-					if v.UpdateMode != "" {
-						@updateButton([]int64{data.Host.ID}, v.HasAutomatedWork, home)
+					} else if v.UpdateMode != "" {
+						@updateButton([]int64{data.Host.ID}, false, home)
 					} else {
 						<button type="button" disabled class={ btn(false) }>Update now</button>
 					}
-					if !v.TendSchemaUnsupported && v.TendConfigError == "" {
-						for _, svc := range v.ServicesPending {
-							@changeForm(fmt.Sprintf("/fleet/hosts/%d/tend/restart", data.Host.ID), "Restart "+svc.Name+"?", data.Require2FAOnFleet) {
-								<input type="hidden" name="service" value={ svc.Name }/>
-								<button type="submit" class={ btn(false) } title={ tendServiceDetail(svc) } disabled?={ !canRestartSvc } data-tend-restart-btn={ svc.Name }>Restart { svc.Name }</button>
-							}
-						}
-					}
-				</div>
-				<div class="text-[11px] text-mute" data-update-note>
-					if v.UpdateMode == "os_only" {
-						Only installs OS packages for now: { v.UpdateBlocked }.
-					} else if v.UpdateMode == "" {
-						Can't update now: { v.UpdateBlocked }.
-					} else if v.Features.Arcus && v.TendSafeArcusCapable {
-						Applies routine <code class="font-mono text-ink">arcus</code> steps, and leaves those marked for review alone.
-					} else if v.Features.Arcus {
-						<code class="font-mono text-ink">arcus</code> only checks (<code class="font-mono text-ink">tend</code> 0.3 or newer applies routine steps too).
+					if note != "" && (v.UpdateMode == "" || !v.HasAutomatedWork) {
+						<p class="mt-3 text-mute" data-update-note>{ note }</p>
 					}
 				</div>
 				if !(v.TendProxmox && v.Features.Packages) || data.Host.AutoUpdateSince != nil {
-					@nightlySwitch(data.Host.ID, data.Host.Name, data.Host.AutoUpdateSince != nil, data.Host.AllowRemoteApply, home.CanChange, home.NeedCode)
+					<div class="max-w-[44ch]">
+						@nightlySwitch(data.Host.ID, data.Host.Name, data.Host.AutoUpdateSince != nil, data.Host.AllowRemoteApply, home.CanChange, home.NeedCode)
+					</div>
 				}
-			}
-		</section>
+			</div>
+		} else if data.Host.Enabled && data.Host.RackMode != "blueprint" {
+			<div class="flex flex-wrap items-center gap-x-5 gap-y-3">
+				<p class="text-mute">Backplane only checks this machine. Allow remote apply to update it from here.</p>
+				<button type="button" data-fleet-jump-tab="settings" class={ btn(false) }>Open settings</button>
+			</div>
+		}
 	}
+}
+
+func updateNote(v fleet.HostVerdict) string {
+	switch {
+	case v.UpdateMode == "os_only":
+		return "Only installs packages for now: " + FullStop(v.UpdateBlocked)
+	case v.UpdateMode == "":
+		return "Can't update now: " + FullStop(v.UpdateBlocked)
+	case v.Features.Arcus && v.ArcusHasReview:
+		return "Leaves the setup changes marked for review alone."
+	case v.Features.Arcus && !v.TendSafeArcusCapable:
+		return "Leaves the setup alone. tend 0.3 or newer applies routine changes too."
+	}
+	return ""
 }
 
 func aurDiffURL(hostID int64, pkgbase, commit string) string {
@@ -391,13 +433,6 @@ func aurAdviseBoxID(pkgbase, commit string) string {
 	return "aur-advise-" + AURDrawerID(pkgbase, commit)
 }
 
-func pkgNoun(n int) string {
-	if n == 1 {
-		return "pkg"
-	}
-	return "pkgs"
-}
-
 func tendDualBinaryWarning(chk *fleet.TendCheckReport) string {
 	if chk == nil {
 		return ""
@@ -405,12 +440,19 @@ func tendDualBinaryWarning(chk *fleet.TendCheckReport) string {
 	return chk.Advisories.DualBinaryWarning
 }
 
+// tendServiceDetail says why a service needs a restart.
 func tendServiceDetail(svc fleet.TendServicePending) string {
-	if svc.HaveVersion != "" || svc.WantVersion != "" {
-		return fmt.Sprintf("%s: %s -> %s", svc.Unit, svc.HaveVersion, svc.WantVersion)
+	var text string
+	switch {
+	case svc.HaveVersion != "" && svc.WantVersion != "":
+		text = fmt.Sprintf("%s is running, %s is installed.", svc.HaveVersion, svc.WantVersion)
+	case svc.HaveVersion != "" || svc.WantVersion != "":
+		text = "Another version is installed than the one that runs."
+	case svc.Reason != "":
+		text = FullStop(Sentence(svc.Reason))
 	}
-	if svc.Reason != "" {
-		return fmt.Sprintf("%s: %s", svc.Unit, svc.Reason)
+	if svc.Unit != "" && svc.Unit != svc.Name {
+		text = strings.TrimSpace(text + " Its unit is " + svc.Unit + ".")
 	}
-	return svc.Unit
+	return text
 }

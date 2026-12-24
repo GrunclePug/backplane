@@ -1,6 +1,7 @@
 package views
 
 import (
+	"cmp"
 	"fmt"
 	"github.com/grunclepug/backplane/internal/store"
 	"strconv"
@@ -9,479 +10,514 @@ import (
 
 templ IntegrationsPage(meta PageMeta, sites []store.Site, racks []store.Rack, ints []store.Integration, liveDevs []store.LiveDevice, clients []store.LiveClient, statuses map[int64]IntegrationStatusView, mounted map[string]MountedDeviceRef) {
 	@AppShell(meta) {
-		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
+		<div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-5">
 			<div>
-				<h1 class="text-xl font-semibold tracking-tight text-ink">Integrations</h1>
-				<p class="text-sm text-mute mt-1">Connect UniFi Network, Proxmox VE, TrueNAS, Prometheus (/metrics), and SNMP (v2c/v3) to drive live rack LEDs, inventory discovery, and actions.</p>
+				<h1 class="page-title">Integrations</h1>
+				<p class="mt-3 max-w-[62ch] text-mute">Where the live numbers come from: your network, hypervisors and storage.</p>
 			</div>
-			<form method="POST" action="/integrations/sync-all">
-				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
-					Sync all sources
-				</button>
-			</form>
-		</div>
-		<!-- Split Configured Sources + Add Integration -->
-		<div class="grid grid-cols-1 lg:grid-cols-12 border border-line rounded-md bg-panel overflow-hidden mb-6">
-			<div class="lg:col-span-7 border-b lg:border-b-0 lg:border-r border-line">
-				<div class="border-b border-line bg-well/50 px-4 py-2.5 flex items-center justify-between text-xs">
-					<span class="font-medium text-ink">Connected sources</span>
-					<span class="font-mono text-mute tabular">{ strconv.Itoa(len(ints)) }</span>
-				</div>
-				if len(ints) == 0 {
-					<div class="p-6 text-xs text-mute">No integrations configured yet. Add a UniFi console, Proxmox node, or TrueNAS host on the right.</div>
-				} else {
-					<div class="divide-y divide-line">
-						for _, it := range ints {
-							{{ st, hasSt := statuses[it.ID] }}
-							<div class="px-4 py-3.5 space-y-2">
-								<div class="flex flex-wrap items-start justify-between gap-2">
-									<div>
-										<div class="flex flex-wrap items-center gap-2">
-											<span class="text-sm font-semibold text-ink">{ it.Name }</span>
-											<span class="rounded border border-line-strong bg-well px-1.5 py-0.5 font-mono text-[10px] text-accent">{ it.Kind }</span>
-											if !it.Enabled {
-												<span class="rounded border border-line bg-well px-1.5 py-0.5 font-mono text-[10px] text-faint">paused</span>
-											}
-											if hasSt {
-												for _, cap := range st.Capabilities {
-													<span class="rounded border border-line bg-well px-1.5 py-0.5 font-mono text-[10px] text-mute">{ cap }</span>
-												}
-											}
-											<span class="text-xs text-mute">{ it.SiteName }</span>
-										</div>
-										<div class="font-mono text-xs text-mute mt-1 tabular">
-											{ it.BaseURL }
-											if it.SiteRef != "" {
-												<span class="ml-2">site { it.SiteRef }</span>
-											}
-											<span class="ml-2">every { fmt.Sprintf("%ds", it.PollIntervalSec) }</span>
-										</div>
-									</div>
-									<div class="flex items-center gap-1.5 text-xs">
-										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/test", it.ID)) }>
-											<button type="submit" class="rounded border border-line bg-well px-2.5 py-1 text-mute hover:text-ink hover:border-line-strong cursor-pointer">Test</button>
-										</form>
-										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/sync", it.ID)) }>
-											<button type="submit" class="rounded border border-line bg-raised px-2.5 py-1 text-ink hover:border-line-strong cursor-pointer">Sync</button>
-										</form>
-										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/delete", it.ID)) } data-confirm={ fmt.Sprintf("Remove integration %q and clear its live cache?", it.Name) }>
-											<button type="submit" class="rounded border border-line bg-well px-2.5 py-1 text-mute hover:border-bad/50 hover:text-bad cursor-pointer">Remove</button>
-										</form>
-									</div>
-								</div>
-								<div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-									<span class="text-faint">
-										if hasSt && st.LastSuccessAt != nil {
-											Synced { FormatAgo(st.LastSuccessAt) }
-										} else {
-											Synced { FormatAgo(it.LastSyncAt) }
-										}
-										if hasSt && st.WarmedUp {
-											<span class="ml-2 text-mute">({ strconv.Itoa(st.DeviceCount) } devices)</span>
-										}
-									</span>
-									if hasSt && st.LastError != "" {
-										<span class="text-bad truncate max-w-md" title={ st.LastError }>{ st.LastError }</span>
-									} else if it.LastError != "" {
-										<span class="text-warn truncate max-w-md" title={ it.LastError }>{ it.LastError }</span>
-									} else if hasSt && len(st.PartialErrors) > 0 {
-										<span class="text-warn truncate max-w-md" title={ strings.Join(st.PartialErrors, "; ") }>Partial: { st.PartialErrors[0] }</span>
-									} else if !it.Enabled {
-										<span class="text-mute">Disabled</span>
-									} else if hasSt && st.WarmedUp {
-										<span class="text-good">Connected</span>
-									} else {
-										<span class="text-mute">Waiting for first sync</span>
-									}
-								</div>
-								<details class="pt-1">
-									<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Edit settings &amp; credentials</summary>
-									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/update", it.ID)) } class="mt-2.5 space-y-2.5 rounded border border-line bg-well/60 p-3 text-xs">
-										<div class="grid grid-cols-2 gap-2">
-											<div>
-												<label class="block text-[10px] text-mute mb-0.5">Display name</label>
-												<input type="text" name="name" value={ it.Name } required class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
-											</div>
-											<div>
-												<label class="block text-[10px] text-mute mb-0.5">Site</label>
-												<select name="site_id" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
-													for _, s := range sites {
-														<option value={ strconv.FormatInt(s.ID, 10) } selected?={ s.ID == it.SiteID }>{ s.Name }</option>
-													}
-												</select>
-											</div>
-										</div>
-										<div>
-											<label class="block text-[10px] text-mute mb-0.5">Base URL</label>
-											<input type="text" name="base_url" value={ it.BaseURL } class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-										</div>
-										<div class="grid grid-cols-2 gap-2">
-											<div>
-												<label class="block text-[10px] text-mute mb-0.5">Site / node filter</label>
-												<input type="text" name="site_ref" value={ it.SiteRef } class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-											</div>
-											<div>
-												<label class="block text-[10px] text-mute mb-0.5">Poll interval (sec)</label>
-												<input type="number" name="poll_interval_sec" value={ strconv.Itoa(it.PollIntervalSec) } min="5" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-											</div>
-										</div>
-										<div class="grid grid-cols-2 gap-2">
-											<div>
-												<label class="block text-[10px] text-mute mb-0.5">Username / Token ID</label>
-												<input type="text" name="username" value={ it.Username } class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-											</div>
-											<div>
-												<label class="block text-[10px] text-mute mb-0.5">Rotate API key (blank keeps current)</label>
-												<input type="password" name="api_key" placeholder="Leave blank to keep stored secret" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-											</div>
-										</div>
-										if it.Kind == "unifi" {
-											<div class="grid grid-cols-2 gap-2 border-t border-line pt-2">
-												<div>
-													<label class="block text-[10px] text-mute mb-0.5">Local admin user (PoE W, SFP DOM, LLDP, outlets, WS push)</label>
-													<input type="text" name="local_username" value={ it.LocalUsername } placeholder="Optional local admin" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-												</div>
-												<div>
-													<label class="block text-[10px] text-mute mb-0.5">Local admin password</label>
-													<input type="password" name="local_password" placeholder="Leave blank to keep stored" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-												</div>
-											</div>
-										}
-										if it.Kind == "snmp" {
-											{{ snmpVer, snmpAuth, snmpPriv := SNMPProfileFields(it.SiteRef, it.Username) }}
-											<div class="grid grid-cols-3 gap-2 border-t border-line pt-2">
-												<div>
-													<label class="block text-[10px] text-mute mb-0.5">SNMP version</label>
-													<select name="snmp_version" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
-														<option value="v2c" selected?={ snmpVer == "v2c" }>SNMPv2c</option>
-														<option value="v3" selected?={ snmpVer == "v3" }>SNMPv3 (USM)</option>
-													</select>
-												</div>
-												<div>
-													<label class="block text-[10px] text-mute mb-0.5">v3 Auth protocol</label>
-													<select name="snmp_auth_proto" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
-														<option value="none" selected?={ snmpAuth == "none" }>None</option>
-														<option value="sha256" selected?={ snmpAuth == "sha256" }>SHA-256</option>
-														<option value="sha512" selected?={ snmpAuth == "sha512" }>SHA-512</option>
-														<option value="sha384" selected?={ snmpAuth == "sha384" }>SHA-384</option>
-														<option value="sha224" selected?={ snmpAuth == "sha224" }>SHA-224</option>
-														<option value="sha1" selected?={ snmpAuth == "sha1" }>SHA-1</option>
-														<option value="md5" selected?={ snmpAuth == "md5" }>MD5</option>
-													</select>
-												</div>
-												<div>
-													<label class="block text-[10px] text-mute mb-0.5">v3 Priv protocol</label>
-													<select name="snmp_priv_proto" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
-														<option value="none" selected?={ snmpPriv == "none" }>None</option>
-														<option value="aes128" selected?={ snmpPriv == "aes128" }>AES-128</option>
-														<option value="aes256" selected?={ snmpPriv == "aes256" }>AES-256</option>
-														<option value="aes192" selected?={ snmpPriv == "aes192" }>AES-192</option>
-														<option value="des" selected?={ snmpPriv == "des" }>DES</option>
-													</select>
-												</div>
-											</div>
-											<div>
-												<label class="block text-[10px] text-mute mb-0.5">SNMPv3 Privacy passphrase (blank keeps stored)</label>
-												<input type="password" name="snmp_priv_password" placeholder="Leave blank to keep stored" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-											</div>
-										}
-										<div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-											<div class="flex items-center gap-4">
-												<label class="flex items-center gap-1.5 text-mute cursor-pointer">
-													<input type="checkbox" name="enabled" value="1" checked?={ it.Enabled }/>
-													<span>Enabled</span>
-												</label>
-												<label class="flex items-center gap-1.5 text-mute cursor-pointer">
-													<input type="checkbox" name="insecure_tls" value="1" checked?={ it.InsecureTLS }/>
-													<span>Allow self-signed TLS</span>
-												</label>
-											</div>
-											<button type="submit" class="rounded bg-accent px-3 py-1 font-medium text-white hover:bg-accent-hover cursor-pointer">Save</button>
-										</div>
-									</form>
-								</details>
-							</div>
-						}
-					</div>
-				}
-			</div>
-			<div class="lg:col-span-5 p-4">
-				<h2 class="text-xs font-semibold text-ink mb-3">Connect new source</h2>
-				<form method="POST" action="/integrations" class="space-y-3 text-xs">
-					<div class="grid grid-cols-2 gap-2">
-						<div>
-							<label class="block text-[11px] text-mute mb-1">Site</label>
-							<select name="site_id" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
-								for _, s := range sites {
-									<option value={ strconv.FormatInt(s.ID, 10) }>{ s.Name }</option>
-								}
-							</select>
-						</div>
-						<div>
-							<label class="block text-[11px] text-mute mb-1">Type</label>
-							<select name="kind" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
-								<option value="unifi">UniFi Network (v1 API)</option>
-								<option value="proxmox">Proxmox VE (Cluster API)</option>
-								<option value="truenas">TrueNAS (25.10+ WSS JSON-RPC)</option>
-								<option value="prometheus">Prometheus / node_exporter (/metrics)</option>
-								<option value="snmp">SNMP (v2c / v3)</option>
-								<option value="demo">Built-in simulator</option>
-							</select>
-						</div>
-					</div>
-					<div>
-						<label class="block text-[11px] text-mute mb-1">Display name</label>
-						<input type="text" name="name" required placeholder="Homelab switch / Linux host" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
-					</div>
-					<div>
-						<label class="block text-[11px] text-mute mb-1">Base URL or SNMP host (e.g. https://... or host:9100 or host:161)</label>
-						<input type="text" name="base_url" placeholder="https://gateway.example.local" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-					</div>
-					<div class="grid grid-cols-2 gap-2">
-						<div>
-							<label class="block text-[11px] text-mute mb-1">Site, node, or host override</label>
-							<input type="text" name="site_ref" placeholder="Auto-discover" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-						</div>
-						<div>
-							<label class="block text-[11px] text-mute mb-1">Poll interval (sec)</label>
-							<input type="number" name="poll_interval_sec" value="15" min="5" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono tabular text-ink"/>
-						</div>
-					</div>
-					<div>
-						<label class="block text-[11px] text-mute mb-1">Username / Token ID / SNMPv3 user (optional)</label>
-						<input type="text" name="username" placeholder="root@pam!backplane, TrueNAS user, or SNMPv3 user" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-					</div>
-					<div>
-						<label class="block text-[11px] text-mute mb-1">API key, SNMPv2c community, or SNMPv3 auth passphrase</label>
-						<input type="password" name="api_key" placeholder="X-API-Key, token secret, community, or auth pass" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-					</div>
-					<details class="rounded border border-line bg-well/40 px-2.5 py-2">
-						<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">SNMP v2c / v3 options (version, auth &amp; privacy)</summary>
-						<div class="space-y-2 mt-2">
-							<div class="grid grid-cols-3 gap-2">
-								<div>
-									<label class="block text-[10px] text-mute mb-0.5">Version</label>
-									<select name="snmp_version" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
-										<option value="v2c">SNMPv2c</option>
-										<option value="v3">SNMPv3 (USM)</option>
-									</select>
-								</div>
-								<div>
-									<label class="block text-[10px] text-mute mb-0.5">v3 Auth</label>
-									<select name="snmp_auth_proto" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
-										<option value="sha256">SHA-256</option>
-										<option value="sha512">SHA-512</option>
-										<option value="sha384">SHA-384</option>
-										<option value="sha224">SHA-224</option>
-										<option value="sha1">SHA-1</option>
-										<option value="md5">MD5</option>
-										<option value="none">None</option>
-									</select>
-								</div>
-								<div>
-									<label class="block text-[10px] text-mute mb-0.5">v3 Priv</label>
-									<select name="snmp_priv_proto" class="w-full rounded border border-line bg-well px-2 py-1 text-ink">
-										<option value="aes128">AES-128</option>
-										<option value="aes256">AES-256</option>
-										<option value="aes192">AES-192</option>
-										<option value="des">DES</option>
-										<option value="none">None</option>
-									</select>
-								</div>
-							</div>
-							<input type="password" name="snmp_priv_password" placeholder="SNMPv3 privacy passphrase (authPriv only)" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-							<p class="text-[10px] text-faint">v2c uses API key above as community (default &ldquo;public&rdquo;). v3 uses Username + API key (auth pass) + Privacy pass here.</p>
-						</div>
-					</details>
-					<details class="rounded border border-line bg-well/40 px-2.5 py-2">
-						<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Optional UniFi local enrichment (PoE W, SFP DOM, LLDP, smart outlets, port/PoE toggles &amp; live WS push)</summary>
-						<div class="grid grid-cols-2 gap-2 mt-2">
-							<input type="text" name="local_username" placeholder="Local admin username" class="rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-							<input type="password" name="local_password" placeholder="Local admin password" class="rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-						</div>
-					</details>
-					<label class="flex items-center gap-2 text-mute cursor-pointer">
-						<input type="checkbox" name="insecure_tls" value="1" checked/>
-						<span>Allow self-signed TLS certificates</span>
-					</label>
-					<button type="submit" class="w-full rounded bg-accent px-3 py-2 font-medium text-white hover:bg-accent-hover cursor-pointer">
-						Connect &amp; sync
-					</button>
+			if len(ints) > 0 {
+				<form method="POST" action="/integrations/sync-all">
+					<button type="submit" class="btn">Sync all</button>
 				</form>
-			</div>
+			}
 		</div>
-		<!-- Discovered Hardware -->
-		{{
-			var unmountedDevs []store.LiveDevice
-			var mountedDevs []store.LiveDevice
-			for _, ld := range liveDevs {
-				if _, isMounted := mounted[MountedBindingKey(ld.IntegrationID, ld.ExternalID)]; isMounted {
-					mountedDevs = append(mountedDevs, ld)
-				} else {
-					unmountedDevs = append(unmountedDevs, ld)
-				}
-			}
-		}}
-		<div class="rounded-md border border-line bg-panel overflow-hidden mb-6">
-			<div class="border-b border-line bg-well/50 px-4 py-2.5 flex items-center justify-between text-xs">
-				<span class="font-medium text-ink">Discovered hardware</span>
-				<span class="font-mono text-mute tabular">
-					{ strconv.Itoa(len(unmountedDevs)) } unmounted
-					if len(mountedDevs) > 0 {
-						<span class="text-faint ml-1.5">· { strconv.Itoa(len(mountedDevs)) } mounted</span>
-					}
-				</span>
-			</div>
-			if len(liveDevs) == 0 {
-				<p class="p-4 text-xs text-mute">Sync an integration above to discover devices and mount them directly into a rack.</p>
-			} else if len(unmountedDevs) == 0 {
-				<p class="p-4 text-xs text-mute">All { strconv.Itoa(len(mountedDevs)) } discovered devices are already mounted in racks.</p>
-			} else {
-				<div class="overflow-x-auto">
-					<table class="w-full text-left text-xs">
-						<thead class="border-b border-line text-[11px] text-mute bg-well/30">
-							<tr>
-								<th class="py-2.5 px-4 font-medium">Device</th>
-								<th class="py-2.5 px-3 font-medium">Model</th>
-								<th class="py-2.5 px-3 font-medium">Address</th>
-								<th class="py-2.5 px-3 font-medium">Status</th>
-								<th class="py-2.5 px-3 font-medium">Telemetry</th>
-								<th class="py-2.5 px-4 font-medium text-right">Mount to rack</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y divide-line/70">
-							for _, ld := range unmountedDevs {
-								<tr class="hover:bg-raised/40">
-									<td class="py-2.5 px-4 font-medium text-ink">{ ld.Name }</td>
-									<td class="py-2.5 px-3 text-mute">{ ld.Model }</td>
-									<td class="py-2.5 px-3 font-mono text-mute tabular">{ ld.IP }</td>
-									<td class="py-2.5 px-3">
-										<span class="inline-flex items-center gap-1.5 font-mono text-[11px]">
-											<span class={ liveStateDotClass(ld.ShownState()) }></span>
-											<span>{ ld.State }</span>
-											if ld.Stale {
-												<span class="text-warn">(stale)</span>
-											}
-										</span>
-									</td>
-									<td class="py-2.5 px-3 font-mono text-[11px] text-mute tabular">
-										CPU { fmt.Sprintf("%.0f%%", ld.CPUPct) } RAM { fmt.Sprintf("%.0f%%", ld.MemPct) }
-										if ld.PoEWattsKnown && ld.PoETotalW > 0 {
-											<span class="text-warn ml-2">PoE { fmt.Sprintf("%.1fW", ld.PoETotalW) }</span>
-										}
-									</td>
-									<td class="py-2.5 px-4 text-right">
-										if len(racks) > 0 {
-											<form method="POST" action="/integrations/mount" class="inline-flex items-center gap-1.5">
-												<input type="hidden" name="integration_id" value={ strconv.FormatInt(ld.IntegrationID, 10) }/>
-												<input type="hidden" name="external_id" value={ ld.ExternalID }/>
-												<select name="rack_id" class="rounded border border-line bg-well px-2 py-1 text-[11px] text-ink">
-													for _, r := range racks {
-														<option value={ strconv.FormatInt(r.ID, 10) }>{ r.Name }</option>
-													}
-												</select>
-												<button type="submit" class="rounded border border-line-strong bg-raised px-2.5 py-1 text-[11px] font-medium text-ink hover:border-accent hover:text-accent cursor-pointer">
-													Mount
-												</button>
-											</form>
-										}
-									</td>
-								</tr>
-							}
-						</tbody>
-					</table>
-				</div>
-			}
-			if len(mountedDevs) > 0 {
-				<details class="border-t border-line bg-well/20">
-					<summary class="cursor-pointer px-4 py-2.5 text-xs text-mute hover:text-ink select-none">
-						Show mounted hardware ({ strconv.Itoa(len(mountedDevs)) })
-					</summary>
-					<div class="overflow-x-auto border-t border-line/70">
-						<table class="w-full text-left text-xs">
-							<thead class="border-b border-line text-[11px] text-mute bg-well/30">
-								<tr>
-									<th class="py-2 px-4 font-medium">Device</th>
-									<th class="py-2 px-3 font-medium">Model</th>
-									<th class="py-2 px-3 font-medium">Address</th>
-									<th class="py-2 px-3 font-medium">Status</th>
-									<th class="py-2 px-4 font-medium text-right">Mounted in</th>
-								</tr>
-							</thead>
-							<tbody class="divide-y divide-line/70">
-								for _, ld := range mountedDevs {
-									{{ ref := mounted[MountedBindingKey(ld.IntegrationID, ld.ExternalID)] }}
-									<tr class="hover:bg-raised/40">
-										<td class="py-2 px-4 font-medium text-ink">{ ld.Name }</td>
-										<td class="py-2 px-3 text-mute">{ ld.Model }</td>
-										<td class="py-2 px-3 font-mono text-mute tabular">{ ld.IP }</td>
-										<td class="py-2 px-3">
-											<span class="inline-flex items-center gap-1.5 font-mono text-[11px]">
-												<span class={ liveStateDotClass(ld.ShownState()) }></span>
-												<span>{ ld.State }</span>
-											</span>
-										</td>
-										<td class="py-2 px-4 text-right font-mono text-[11px]">
-											<a href={ templ.SafeURL(fmt.Sprintf("/racks/%d", ref.RackID)) } class="inline-flex items-center gap-1.5 rounded border border-good/30 bg-good/10 px-2 py-0.5 text-emerald-200 hover:border-accent hover:text-accent">
-												<span>{ ref.RackName }</span>
-												<span class="text-faint">·</span>
-												if ref.ParentName != "" {
-													<span>on { ref.ParentName } (U{ strconv.Itoa(ref.UPosition) })</span>
-												} else {
-													<span>U{ strconv.Itoa(ref.UPosition) }</span>
-												}
-											</a>
-										</td>
-									</tr>
+		if len(ints) > 0 {
+			<ul class="asks">
+				for _, it := range ints {
+					{{ st, known := statuses[it.ID] }}
+					{{ lampState, summary, problem := integrationState(it, st, known) }}
+					<li id={ fmt.Sprintf("integration-%d", it.ID) }>
+						<div class="ask">
+							@lamp(lampState)
+							<div class="ask-text">
+								<strong>
+									{ it.Name }
+									<span class="ml-2 text-sm font-normal text-mute">{ integrationKind(it.Kind) }</span>
+								</strong>
+								<p>
+									{ summary }
+									if last := cmp.Or(st.LastSuccessAt, it.LastSyncAt); last != nil && !last.IsZero() {
+										<span class="tabular">Synced { FormatAgo(last) }.</span>
+									}
+								</p>
+								if problem != "" {
+									<p class={ templ.KV("!text-bad", lampState == "bad"), templ.KV("!text-warn", lampState == "wait") }>{ problem }</p>
 								}
-							</tbody>
-						</table>
-					</div>
+							</div>
+							<div class="ask-actions">
+								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/test", it.ID)) }>
+									<button type="submit" class="btn">Test</button>
+								</form>
+								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/sync", it.ID)) }>
+									<button type="submit" class="btn">Sync</button>
+								</form>
+								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/delete", it.ID)) } data-confirm={ fmt.Sprintf("Remove integration %q and clear its live cache?", it.Name) }>
+									<button type="submit" class="btn btn-danger">Remove</button>
+								</form>
+							</div>
+						</div>
+						<details class="group -mt-3 pb-1.5 pl-[41px] pr-3.5">
+							<summary class="fold text-xs">
+								@chevron("transition-transform group-open:rotate-90")
+								Settings
+							</summary>
+							@integrationSettings(it, st, sites)
+						</details>
+					</li>
+				}
+			</ul>
+		}
+		<details class="mt-6" open?={ len(ints) == 0 }>
+			<summary class="btn btn-add">Connect something new</summary>
+			@connectForm(sites)
+		</details>
+		@foundDevices(racks, liveDevs, mounted)
+		if len(clients) > 0 {
+			<details class="group mt-10">
+				<summary class="fold">
+					@chevron("transition-transform group-open:rotate-90")
+					{ fmt.Sprintf("%d client%s on your network", len(clients), pluralS(len(clients))) }
+				</summary>
+				@clientTable(clients)
+			</details>
+		}
+	}
+}
+
+templ integrationSettings(it store.Integration, st IntegrationStatusView, sites []store.Site) {
+	<div class="space-y-1 pt-1 text-mute">
+		<p class="break-all">
+			<span class="mr-4">{ it.BaseURL }</span>
+			if it.SiteRef != "" {
+				<span class="mr-4">{ it.SiteRef }</span>
+			}
+			<span>{ it.SiteName }</span>
+		</p>
+		if can := capabilitySentence(st.Capabilities); can != "" {
+			<p class="max-w-[70ch]">{ can }</p>
+		}
+		for _, e := range st.PartialErrors {
+			<p class="text-warn break-words">{ e }</p>
+		}
+	</div>
+	<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/integrations/%d/update", it.ID)) } class="fold-form !px-0">
+		<label>
+			<span class="field-label">Name</span>
+			<input type="text" name="name" value={ it.Name } required class="field"/>
+		</label>
+		<label>
+			<span class="field-label">Address</span>
+			<input type="text" name="base_url" value={ it.BaseURL } class="field"/>
+		</label>
+		<label>
+			<span class="field-label">{ usernameLabel(it.Kind) }</span>
+			<input type="text" name="username" value={ it.Username } autocomplete="off" class="field"/>
+		</label>
+		<label>
+			<span class="field-label">{ secretLabel(it.Kind) }</span>
+			<input type="password" name="api_key" placeholder="Empty keeps the present one" autocomplete="new-password" class="field"/>
+		</label>
+		if it.Kind == "unifi" {
+			<label>
+				<span class="field-label">Local admin</span>
+				<input type="text" name="local_username" value={ it.LocalUsername } placeholder="None" autocomplete="off" class="field"/>
+			</label>
+			<label>
+				<span class="field-label">Password of the local admin</span>
+				<input type="password" name="local_password" placeholder="Empty keeps the present one" autocomplete="new-password" class="field"/>
+			</label>
+			<p class="fold-wide text-xs text-mute">{ localAdminHelp }</p>
+		}
+		if it.Kind == "snmp" {
+			{{ ver, auth, priv := SNMPProfileFields(it.SiteRef, it.Username) }}
+			@snmpFields(ver, auth, priv, "Empty keeps the present one")
+		}
+		<label>
+			<span class="field-label">{ siteRefLabel(it.Kind) }</span>
+			<input type="text" name="site_ref" value={ it.SiteRef } class="field"/>
+		</label>
+		<label>
+			<span class="field-label">Seconds between updates</span>
+			<input type="number" name="poll_interval_sec" value={ strconv.Itoa(it.PollIntervalSec) } min="5" class="field tabular"/>
+		</label>
+		<label>
+			<span class="field-label">Site</span>
+			<select name="site_id" class="field">
+				for _, s := range sites {
+					<option value={ strconv.FormatInt(s.ID, 10) } selected?={ s.ID == it.SiteID }>{ s.Name }</option>
+				}
+			</select>
+		</label>
+		<div class="fold-wide flex flex-wrap gap-x-7">
+			<label class="check">
+				<input type="checkbox" name="enabled" value="1" checked?={ it.Enabled }/>
+				<span>Keep it connected</span>
+			</label>
+			<label class="check">
+				<input type="checkbox" name="insecure_tls" value="1" checked?={ it.InsecureTLS }/>
+				<span>Accept a self-signed certificate</span>
+			</label>
+		</div>
+		<div class="fold-wide">
+			<button type="submit" class="btn btn-primary">Save settings</button>
+		</div>
+	</form>
+}
+
+// connectForm asks what the chosen kind needs: input.css hides what has another kind in data-for.
+templ connectForm(sites []store.Site) {
+	<form method="POST" action="/integrations" class="connect fold-form">
+		<label>
+			<span class="field-label">What it is</span>
+			<select name="kind" class="field">
+				for _, k := range integrationKinds {
+					<option value={ k.Kind }>{ k.Option }</option>
+				}
+			</select>
+		</label>
+		<label>
+			<span class="field-label">Name</span>
+			<input type="text" name="name" required placeholder="Home network" class="field"/>
+		</label>
+		<label class="fold-wide" data-for="unifi proxmox truenas prometheus snmp">
+			<span class="field-label">
+				for _, k := range integrationKinds {
+					<span data-for={ k.Kind }>Address, for example { k.Example }</span>
+				}
+			</span>
+			<input type="text" name="base_url" class="field"/>
+		</label>
+		<label data-for="proxmox truenas prometheus snmp">
+			<span class="field-label">
+				for _, k := range integrationKinds {
+					<span data-for={ k.Kind }>{ usernameLabel(k.Kind) }</span>
+				}
+			</span>
+			<input type="text" name="username" autocomplete="off" class="field"/>
+		</label>
+		<label data-for="unifi proxmox truenas prometheus snmp">
+			<span class="field-label">
+				for _, k := range integrationKinds {
+					<span data-for={ k.Kind }>{ secretLabel(k.Kind) }</span>
+				}
+			</span>
+			<input type="password" name="api_key" autocomplete="new-password" class="field"/>
+		</label>
+		<div class="contents">
+			<label data-for="unifi">
+				<span class="field-label">Local admin, if you like</span>
+				<input type="text" name="local_username" autocomplete="off" class="field"/>
+			</label>
+			<label data-for="unifi">
+				<span class="field-label">Password of the local admin</span>
+				<input type="password" name="local_password" autocomplete="new-password" class="field"/>
+			</label>
+			<p class="fold-wide text-xs text-mute" data-for="unifi">{ localAdminHelp }</p>
+		</div>
+		<div class="fold-wide grid gap-x-5 gap-y-4 sm:grid-cols-2" data-for="snmp">
+			@snmpFields("v2c", "sha256", "aes128", "")
+		</div>
+		<details class="group fold-wide">
+			<summary class="fold">
+				@chevron("transition-transform group-open:rotate-90")
+				More options
+			</summary>
+			<div class="grid gap-x-5 gap-y-4 pt-2 sm:grid-cols-2">
+				<label>
+					<span class="field-label">
+						for _, k := range integrationKinds {
+							<span data-for={ k.Kind }>{ siteRefLabel(k.Kind) }</span>
+						}
+					</span>
+					<input type="text" name="site_ref" class="field"/>
+				</label>
+				<label>
+					<span class="field-label">Seconds between updates</span>
+					<input type="number" name="poll_interval_sec" value="15" min="5" class="field tabular"/>
+				</label>
+				<label>
+					<span class="field-label">Site</span>
+					<select name="site_id" class="field">
+						for _, s := range sites {
+							<option value={ strconv.FormatInt(s.ID, 10) }>{ s.Name }</option>
+						}
+					</select>
+				</label>
+				<label class="check self-end">
+					<input type="checkbox" name="insecure_tls" value="1" checked/>
+					<span>Accept a self-signed certificate</span>
+				</label>
+			</div>
+		</details>
+		<div class="fold-wide">
+			<button type="submit" class="btn btn-primary">Connect and sync</button>
+		</div>
+	</form>
+}
+
+templ snmpFields(ver, auth, priv, keep string) {
+	<label>
+		<span class="field-label">SNMP version</span>
+		@options("snmp_version", ver, [][2]string{{"v2c", "v2c"}, {"v3", "v3"}})
+	</label>
+	<label>
+		<span class="field-label">Sign with (v3)</span>
+		@options("snmp_auth_proto", auth, [][2]string{{"sha256", "SHA-256"}, {"sha512", "SHA-512"}, {"sha384", "SHA-384"}, {"sha224", "SHA-224"}, {"sha1", "SHA-1"}, {"md5", "MD5"}, {"none", "Nothing"}})
+	</label>
+	<label>
+		<span class="field-label">Encrypt with (v3)</span>
+		@options("snmp_priv_proto", priv, [][2]string{{"aes128", "AES-128"}, {"aes256", "AES-256"}, {"aes192", "AES-192"}, {"des", "DES"}, {"none", "Nothing"}})
+	</label>
+	<label>
+		<span class="field-label">Encryption passphrase (v3)</span>
+		<input type="password" name="snmp_priv_password" placeholder={ keep } autocomplete="new-password" class="field"/>
+	</label>
+}
+
+templ options(name, selected string, opts [][2]string) {
+	<select name={ name } class="field">
+		for _, o := range opts {
+			<option value={ o[0] } selected?={ o[0] == selected }>{ o[1] }</option>
+		}
+	</select>
+}
+
+// foundDevices lists what the integrations found: first what has no place in a rack.
+templ foundDevices(racks []store.Rack, liveDevs []store.LiveDevice, mounted map[string]MountedDeviceRef) {
+	{{
+		var loose, placed []store.LiveDevice
+		for _, ld := range liveDevs {
+			if _, ok := mounted[MountedBindingKey(ld.IntegrationID, ld.ExternalID)]; ok {
+				placed = append(placed, ld)
+			} else {
+				loose = append(loose, ld)
+			}
+		}
+	}}
+	if len(liveDevs) > 0 {
+		<section class="mt-12">
+			<h2 class="text-[21px] font-semibold">Found, but not in a rack</h2>
+			if len(loose) == 0 {
+				<p class="mt-1 text-mute">Everything that was found has its place.</p>
+			} else {
+				<ul class="asks !mt-3">
+					for _, ld := range loose {
+						<li class="ask">
+							@lamp(deviceLamp(ld))
+							<div class="ask-text">
+								<strong>{ ld.Name }</strong>
+								@deviceFacts(ld)
+							</div>
+							if len(racks) > 0 {
+								<form method="POST" action="/integrations/mount" class="ask-actions !flex-nowrap max-sm:w-[calc(100%-23px)]">
+									<input type="hidden" name="integration_id" value={ strconv.FormatInt(ld.IntegrationID, 10) }/>
+									<input type="hidden" name="external_id" value={ ld.ExternalID }/>
+									<select name="rack_id" aria-label={ "Rack for " + ld.Name } class="field min-w-0 sm:w-44">
+										for _, r := range racks {
+											<option value={ strconv.FormatInt(r.ID, 10) }>{ r.Name }</option>
+										}
+									</select>
+									<button type="submit" class="btn">Put in rack</button>
+								</form>
+							}
+						</li>
+					}
+				</ul>
+			}
+			if len(placed) > 0 {
+				<details class="group mt-3">
+					<summary class="fold">
+						@chevron("transition-transform group-open:rotate-90")
+						Show mounted hardware ({ strconv.Itoa(len(placed)) })
+					</summary>
+					<ul class="asks !mt-2">
+						for _, ld := range placed {
+							{{ ref := mounted[MountedBindingKey(ld.IntegrationID, ld.ExternalID)] }}
+							<li class="ask">
+								@lamp(deviceLamp(ld))
+								<div class="ask-text">
+									<strong>{ ld.Name }</strong>
+									@deviceFacts(ld)
+								</div>
+								<div class="ask-actions">
+									<a href={ templ.SafeURL(fmt.Sprintf("/racks/%d", ref.RackID)) } class="btn tabular">{ mountedPlace(ref) }</a>
+								</div>
+							</li>
+						}
+					</ul>
 				</details>
 			}
-		</div>
-		<!-- Connected Clients -->
-		<div class="rounded-md border border-line bg-panel overflow-hidden">
-			<div class="border-b border-line bg-well/50 px-4 py-2.5 flex items-center justify-between text-xs">
-				<span class="font-medium text-ink">Connected network clients</span>
-				<span class="font-mono text-mute tabular">{ strconv.Itoa(len(clients)) } active</span>
-			</div>
-			if len(clients) == 0 {
-				<p class="p-4 text-xs text-mute">No active clients discovered yet.</p>
-			} else {
-				<div class="overflow-x-auto max-h-72 overflow-y-auto">
-					<table class="w-full text-left text-xs font-mono tabular">
-						<thead class="border-b border-line font-sans text-[11px] text-mute bg-well/30">
-							<tr>
-								<th class="py-2 px-4 font-medium">Client</th>
-								<th class="py-2 px-3 font-medium">IP address</th>
-								<th class="py-2 px-3 font-medium">MAC</th>
-								<th class="py-2 px-3 font-medium">Link</th>
-								<th class="py-2 px-3 font-medium">Switch port</th>
-								<th class="py-2 px-4 font-medium">VLAN</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y divide-line/60">
-							for _, c := range clients {
-								<tr class="hover:bg-raised/40">
-									<td class="py-2 px-4 font-sans font-medium text-ink">{ c.Name }</td>
-									<td class="py-2 px-3 text-accent">{ c.IP }</td>
-									<td class="py-2 px-3 text-mute">{ c.MAC }</td>
-									<td class="py-2 px-3 text-mute">{ strings.ToLower(c.ConnectionType) }</td>
-									<td class="py-2 px-3 text-mute">
-										if c.UplinkPortIdx > 0 {
-											{ fmt.Sprintf("%s / P%d", c.UplinkDeviceID, c.UplinkPortIdx) }
-										} else {
-											—
-										}
-									</td>
-									<td class="py-2 px-4 text-mute">{ c.VLAN }</td>
-								</tr>
-							}
-						</tbody>
-					</table>
-				</div>
-			}
-		</div>
+		</section>
 	}
+}
+
+templ deviceFacts(ld store.LiveDevice) {
+	<p class="flex flex-wrap gap-x-4 tabular">
+		if ld.Stale {
+			<span class="text-warn">Not seen lately, last { ld.State }</span>
+		} else {
+			<span>{ Sentence(ld.State) }</span>
+		}
+		<span>{ ld.Model }</span>
+		<span>{ ld.IP }</span>
+		if ld.CPUPct > 0 || ld.MemPct > 0 {
+			<span>{ fmt.Sprintf("Processor %.0f%%", ld.CPUPct) }</span>
+			<span>{ fmt.Sprintf("Memory %.0f%%", ld.MemPct) }</span>
+		}
+		if ld.PoEWattsKnown && ld.PoETotalW > 0 {
+			<span>{ fmt.Sprintf("Gives %.1f W over Ethernet", ld.PoETotalW) }</span>
+		}
+	</p>
+}
+
+templ clientTable(clients []store.LiveClient) {
+	<div class="mt-2 max-h-96 overflow-auto rounded-lg bg-panel">
+		<table class="w-full whitespace-nowrap text-left text-sm tabular">
+			<thead class="sticky top-0 bg-panel text-xs text-mute">
+				<tr>
+					<th class="py-2.5 pl-4 pr-3 font-medium">Client</th>
+					<th class="px-3 font-medium">IP address</th>
+					<th class="px-3 font-medium">MAC address</th>
+					<th class="px-3 font-medium">Connection</th>
+					<th class="px-3 font-medium">Switch port</th>
+					<th class="pl-3 pr-4 font-medium">VLAN</th>
+				</tr>
+			</thead>
+			<tbody>
+				for _, c := range clients {
+					<tr class="border-t border-line text-mute">
+						<td class="py-2 pl-4 pr-3 font-medium text-ink">{ c.Name }</td>
+						<td class="px-3 text-ink">{ c.IP }</td>
+						<td class="px-3">{ c.MAC }</td>
+						<td class="px-3">{ Sentence(strings.ToLower(c.ConnectionType)) }</td>
+						<td class="px-3">
+							if c.UplinkPortIdx > 0 {
+								{ fmt.Sprintf("%s, port %d", c.UplinkDeviceID, c.UplinkPortIdx) }
+							}
+						</td>
+						<td class="pl-3 pr-4">{ c.VLAN }</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	</div>
+}
+
+const localAdminHelp = "UniFi only shares some things with a local admin: watts per port, fibre modules, neighbours and outlets. It also lets you switch ports, and changes show up at once."
+
+// integrationKinds are what can be connected, with how each one calls itself and an address.
+var integrationKinds = []struct{ Kind, Label, Option, Example string }{
+	{"unifi", "UniFi", "UniFi Network", "https://gateway.example.local"},
+	{"proxmox", "Proxmox VE", "Proxmox VE", "https://pve.example.local:8006"},
+	{"truenas", "TrueNAS", "TrueNAS (25.10 or newer)", "https://nas.example.local"},
+	{"prometheus", "Prometheus", "Prometheus or node_exporter", "server.example.local:9100"},
+	{"snmp", "SNMP", "SNMP device", "switch.example.local:161"},
+	{"demo", "Simulator", "Simulator, to try things out", "sim://local"},
+}
+
+func integrationKind(kind string) string {
+	for _, k := range integrationKinds {
+		if k.Kind == kind {
+			return k.Label
+		}
+	}
+	return kind
+}
+
+func usernameLabel(kind string) string {
+	switch kind {
+	case "proxmox":
+		return "Token ID, for example root@pam!backplane"
+	case "unifi", "demo":
+		return "User name, not needed here"
+	case "snmp":
+		return "User name (v3)"
+	}
+	return "User name, if it needs one"
+}
+
+func secretLabel(kind string) string {
+	switch kind {
+	case "proxmox":
+		return "Token secret"
+	case "prometheus":
+		return "Password or token, if it needs one"
+	case "snmp":
+		return "Community, or passphrase for signing (v3)"
+	}
+	return "API key"
+}
+
+func siteRefLabel(kind string) string {
+	switch kind {
+	case "unifi":
+		return "UniFi site, or empty to find it"
+	case "proxmox":
+		return "Only this node, or empty for all"
+	case "prometheus":
+		return "Host name, or empty to find it"
+	case "snmp":
+		return "SNMP profile, overrides the choices above"
+	}
+	return "Filter, not needed here"
+}
+
+// integrationState says in one sentence how an integration is doing, and what is wrong if anything is.
+func integrationState(it store.Integration, st IntegrationStatusView, known bool) (lamp, summary, problem string) {
+	switch {
+	case !it.Enabled:
+		return "off", "Paused.", cmp.Or(st.LastError, it.LastError)
+	case st.LastError != "":
+		return "bad", "Doesn't answer.", st.LastError
+	case it.LastError != "":
+		return "wait", "The last sync failed.", it.LastError
+	case known && len(st.PartialErrors) > 0:
+		return "wait", "Connected, but a part can't be read.", st.PartialErrors[0]
+	case known && st.WarmedUp:
+		return "ok", fmt.Sprintf("Connected, with %d device%s.", st.DeviceCount, pluralS(st.DeviceCount)), ""
+	}
+	return "off", "Waiting for its first answer.", ""
+}
+
+// capabilitySentence names what an integration offers beyond its numbers.
+func capabilitySentence(caps []string) string {
+	words := map[string]string{
+		"client_control": "manage clients", "locate": "blink a device to find it", "sfp_dom": "read fibre modules",
+		"lldp_links": "see which devices are connected", "outlets": "switch power outlets", "port_overrides": "change ports",
+		"ipam_networks": "read your networks", "realtime_ws": "hear about changes at once", "interfaces": "read network interfaces",
+		"drives": "read drives", "cluster_resources": "see virtual machines", "upid_tasks": "follow tasks",
+	}
+	var can []string
+	for _, c := range caps {
+		if w := words[c]; w != "" {
+			can = append(can, w)
+		}
+	}
+	switch len(can) {
+	case 0:
+		return ""
+	case 1:
+		return "Backplane can " + can[0] + " with it."
+	}
+	return "Backplane can " + strings.Join(can[:len(can)-1], ", ") + " and " + can[len(can)-1] + " with it."
+}
+
+func deviceLamp(ld store.LiveDevice) string {
+	switch ld.ShownState() {
+	case "online":
+		return "ok"
+	case "offline":
+		return "bad"
+	case "adopting", "degraded", "stale":
+		return "wait"
+	}
+	return "off"
+}
+
+// mountedPlace says where in a rack a device is.
+func mountedPlace(ref MountedDeviceRef) string {
+	if ref.ParentName != "" {
+		return fmt.Sprintf("%s, U%d on %s", ref.RackName, ref.UPosition, ref.ParentName)
+	}
+	return fmt.Sprintf("%s, U%d", ref.RackName, ref.UPosition)
 }

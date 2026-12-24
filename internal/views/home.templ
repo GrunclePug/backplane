@@ -2,6 +2,7 @@ package views
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/grunclepug/backplane/internal/fleet"
@@ -14,22 +15,38 @@ type HomeData struct {
 	Asks      []HomeAsk
 	Machines  []HomeMachine
 	Systems   []HomeSystem
-	Nightly   string // when machines update themselves, if any does
+	Nightly   string       // when machines update themselves, if any does
+	Clock     HomeLogLine  // the same for the screen in a rack
+	Updates   []HomeUpdate // the buttons that update many machines
+	LeftOut   string       // machines with updates that those can't start, and why
+	Lately    []HomeLogLine
 	Setup     string // what keeps Backplane from checking or changing machines at all
 	CanChange bool
 	NeedCode  bool // changes need a 2FA code
+
+	// The machines and systems again, where they stand.
+	Racks  []HomeRack
+	Beside []HomeUnit // those without a place in a rack
+	Screen bool       // a rack has a screen
+}
+
+// HomeUpdate is a button that updates several machines at once.
+type HomeUpdate struct {
+	Title, Detail string
+	HostIDs       []int64
+	Safe          bool // no laptops and desktops, whatever the page still says about them
 }
 
 // HomeAsk is one thing that needs a decision, with what can be done about it.
 type HomeAsk struct {
 	ID         string
-	Kind       string // incident | lost | blocked | dotfiles | arcus | aur | restart | update | system
+	Kind       string // incident | lost | blocked | dotfiles | arcus | aur | restart | system | update, for which HomeData.Updates holds the buttons
 	Title      string
 	Detail     string
 	Failed     string // why the last try didn't work
 	Link       string
 	HostID     int64
-	HostIDs    []int64 // machines to update
+	HostIDs    []int64 // machines whose update an incident offers
 	AlertID    int64
 	Service    string
 	Settle     bool // a check couldn't settle it, so the operator has to
@@ -41,70 +58,132 @@ type HomeAsk struct {
 	System     HomeSystem
 }
 
-// HomeMachine is one line of the machine list and what it opens to.
+// HomeMachine is what is known about one machine, and what its line opens to.
 type HomeMachine struct {
 	ID          int64
 	Name        string
 	Icon        string // ok | wait | bad | busy | off
 	Status      string
 	Pending     bool // checked, and something is left to do
-	Step, Steps int  // progress of a running update
+	Updating    bool
+	Step, Steps int // progress of a running update
 	Managed     bool
 	RemoteApply bool
 	Nightly     bool
-	ByHand      bool // never updated by Backplane
+	ByHand      bool   // never updated by Backplane
+	Form        string // laptop | desktop, if it is known to be one
 	CanUpdate   bool
+	Blocked     string // why it can't be updated
+	Waiting     bool   // and has something to install
 	Log         []HomeLogLine
 }
 
-// HomeLogLine is something that happened on a machine.
+// HomeLogLine is something that happened, and when.
 type HomeLogLine struct{ At, Text string }
 
 templ HomePage(meta PageMeta, data HomeData) {
 	@AppShell(meta) {
-		<div class="mx-auto w-full max-w-[720px] text-sm pb-10">
-			if data.Setup != "" {
-				<div class="mb-6 rounded-md border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-amber-100">{ data.Setup }</div>
-			}
+		if data.Setup != "" {
+			<p class="notice mb-8">{ data.Setup }</p>
+		}
+		<div class="home">
 			// Signals from the server make this fetch itself again and morph in place.
-			<div id="home-live" data-fleet-live hx-get="/home/fragment" hx-trigger="bp:fleet-refresh" hx-swap="innerMorph" hx-sync="this:replace">
+			<div id="home-live" class="contents" data-fleet-live hx-get="/home/fragment" hx-trigger="bp:fleet-refresh" hx-swap="innerMorph" hx-sync="this:replace">
 				@HomeLive(data)
 			</div>
-			<div id="add-machine" class="mt-3 border-t border-line pt-4">
-				@joinForm("join-line", "/fleet/join", "Add a machine", data.CanChange, data.NeedCode)
+			<div id="add-machine" class="home-add">
+				@joinForm("join-line", "/fleet/join", "Add a machine", "btn btn-add", data.CanChange, data.NeedCode)
 			</div>
 		</div>
 	}
 }
 
 templ HomeLive(data HomeData) {
-	<h1 id="home-headline" class="mt-3 mb-1.5 text-[28px] leading-tight font-semibold tracking-tight text-ink text-balance" aria-live="polite">{ data.Headline }</h1>
-	<p id="home-notes" class="mb-6 text-mute">
-		for _, n := range data.Notes {
-			<span class="mr-1">{ n }</span>
-		}
-	</p>
-	<ul id="home-asks">
-		for _, a := range data.Asks {
-			<li id={ "ask-" + a.ID } data-ask={ a.Kind } class="border-t border-line">
-				@homeAsk(a, data)
-			</li>
-		}
-	</ul>
-	if len(data.Machines) > 0 {
-		<h2 class="mt-9 mb-1 font-semibold text-ink">Your machines</h2>
-		<ul id="home-machines">
-			for _, m := range data.Machines {
-				<li class="border-t border-line">
-					@homeMachine(m, data)
-				</li>
+	<div id="home-todo" class={ "home-todo", templ.KV("home-first", len(data.Machines) == 0 && len(data.Systems) == 0) }>
+		<h1 id="home-headline" class="home-headline" aria-live="polite">{ data.Headline }</h1>
+		<p id="home-notes" class="home-notes">
+			for _, n := range data.Notes {
+				<span>{ n }</span>
+				{ " " }
+			}
+		</p>
+		@homeUpdate(data)
+		<ul id="home-asks" class="asks">
+			for _, a := range data.Asks {
+				if a.Kind != "update" {
+					<li id={ "ask-" + a.ID } data-ask={ a.Kind }>
+						@homeAsk(a, data)
+					</li>
+				}
 			}
 		</ul>
-		if data.Nightly != "" {
-			<p class="border-t border-line pt-3 text-xs text-mute">{ data.Nightly }</p>
+		if len(data.Lately) > 0 {
+			<section id="home-lately" class="home-lately">
+				<h2>Lately</h2>
+				@homeLog(data.Lately)
+			</section>
 		}
-	}
-	@homeSystems(data.Systems)
+	</div>
+	<div id="home-machines" class="home-machines">
+		for _, r := range data.Racks {
+			@homeRack(r, data)
+		}
+		@homeBeside(data)
+		if data.Nightly != "" && !data.Screen {
+			<p class="home-nightly">{ data.Nightly }</p>
+		}
+	</div>
+}
+
+// homeUpdate holds the buttons that update many machines, and shows how far running updates are.
+templ homeUpdate(data HomeData) {
+	<div id="home-update">
+		if !data.allUpdating() {
+			<div class="gos">
+				for _, u := range data.Updates {
+					@changeForm("/fleet/update", u.Title+"?", data.NeedCode) {
+						for _, id := range u.HostIDs {
+							<input type="hidden" name="host_ids" value={ strconv.FormatInt(id, 10) }/>
+						}
+						if u.Safe {
+							<input type="hidden" name="safe" value="1"/>
+						}
+						<button type="submit" class="go" disabled?={ !data.CanChange || len(u.HostIDs) == 0 }>
+							<strong>{ u.Title }</strong>
+							<span>{ u.Detail }</span>
+						</button>
+					}
+				}
+			</div>
+			if data.LeftOut != "" {
+				<p class="mt-3 text-mute">{ data.LeftOut }</p>
+			}
+		}
+		if data.updating() {
+			<ul class="runs">
+				for _, m := range data.Machines {
+					if m.Updating {
+						<li>
+							<strong>{ m.Name }</strong>
+							<span>{ m.Status }</span>
+							if m.Step > 0 {
+								<progress value={ strconv.Itoa(m.Step) } max={ strconv.Itoa(m.Steps) } aria-label={ fmt.Sprintf("Step %d of %d", m.Step, m.Steps) }></progress>
+							}
+						</li>
+					}
+				}
+			</ul>
+		}
+	</div>
+}
+
+func (d HomeData) updating() bool {
+	return slices.ContainsFunc(d.Machines, func(m HomeMachine) bool { return m.Updating })
+}
+
+// allUpdating reports whether updates run and none is left to start.
+func (d HomeData) allUpdating() bool {
+	return d.updating() && !slices.ContainsFunc(d.Updates, func(u HomeUpdate) bool { return len(u.HostIDs) > 0 })
 }
 
 templ homeAsk(a HomeAsk, data HomeData) {
@@ -123,7 +202,7 @@ templ homeAsk(a HomeAsk, data HomeData) {
 						@askToggle("See the change")
 					}
 				</summary>
-				<div id={ a.ID } class="pb-4" hx-morph-skip-children>
+				<div id={ a.ID } class="ask-more" hx-morph-skip-children>
 					<p class="text-mute">Getting the change from { a.AUR.PrimaryHost }…</p>
 				</div>
 			</details>
@@ -139,9 +218,9 @@ templ homeAsk(a HomeAsk, data HomeData) {
 							@askToggle("What to do")
 						}
 					</summary>
-					<div class="pb-4 space-y-2">
+					<div class="ask-more space-y-2">
 						if len(a.Files) > 0 {
-							<ul class="max-h-48 overflow-auto rounded-md border border-line bg-well px-3 py-2 font-mono text-xs text-ink">
+							<ul class="code max-h-48 overflow-auto">
 								for _, f := range a.Files {
 									<li>{ f }</li>
 								}
@@ -149,7 +228,7 @@ templ homeAsk(a HomeAsk, data HomeData) {
 						}
 						if a.Command != "" {
 							<p class="text-mute">Open them with this command:</p>
-							<code class="block rounded-md border border-line bg-well px-3 py-2 font-mono text-xs text-ink select-all break-all">{ a.Command }</code>
+							<code class="code block select-all break-all">{ a.Command }</code>
 						}
 					</div>
 				</details>
@@ -194,8 +273,6 @@ templ homeAsk(a HomeAsk, data HomeData) {
 							<input type="hidden" name="service" value={ a.Service }/>
 							<button type="submit" class={ btn(false) } disabled?={ !data.CanChange }>Restart</button>
 						}
-					case "update":
-						@updateButton(a.HostIDs, true, data)
 					case "system":
 						@openSystem(a.System)
 				}
@@ -204,17 +281,22 @@ templ homeAsk(a HomeAsk, data HomeData) {
 }
 
 templ askRow(a HomeAsk) {
-	<div class="flex flex-col sm:flex-row sm:items-center gap-x-4 gap-y-2.5 py-3.5">
-		<div class="min-w-0 flex-1">
-			<strong class="text-[15px] font-semibold text-ink">{ a.Title }</strong>
+	<div class="ask">
+		if a.Kind == "incident" || a.Kind == "lost" {
+			@lamp("bad")
+		} else {
+			@lamp("wait")
+		}
+		<div class="ask-text">
+			<strong>{ a.Title }</strong>
 			if a.Detail != "" {
-				<p class="mt-0.5 text-mute break-words">{ a.Detail }</p>
+				<p>{ a.Detail }</p>
 			}
 			if a.Failed != "" {
-				<p class="mt-0.5 text-red-300 break-words">The last try didn't work: { a.Failed }</p>
+				<p class="text-bad">The last try didn't work: { a.Failed }</p>
 			}
 		</div>
-		<div class="flex shrink-0 items-center gap-2">
+		<div class="ask-actions">
 			{ children... }
 		</div>
 	</div>
@@ -225,38 +307,23 @@ templ askToggle(label string) {
 	<span class={ btn(false) + " not-group-open:hidden" }>Close</span>
 }
 
-templ homeMachine(m HomeMachine, data HomeData) {
-	<details id={ fmt.Sprintf("machine-%d", m.ID) } class="group" data-machine={ m.Name }>
-		<summary class="list-none cursor-pointer flex items-center gap-3 py-2.5">
-			@stateIcon(m.Icon)
-			<span class="w-28 sm:w-36 shrink-0 truncate font-medium text-ink">{ m.Name }</span>
-			<span class="min-w-0 flex-1 text-mute break-words" data-machine-status>{ m.Status }</span>
-			if m.Step > 0 {
-				<progress class="hidden sm:block h-1.5 w-36 appearance-none overflow-hidden rounded-full bg-raised [&::-webkit-progress-bar]:bg-raised [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" value={ strconv.Itoa(m.Step) } max={ strconv.Itoa(m.Steps) } aria-label={ "Step " + strconv.Itoa(m.Step) + " of " + strconv.Itoa(m.Steps) }></progress>
-			}
-			@chevron("text-faint transition-transform group-open:rotate-90")
-		</summary>
-		<div class="pl-7 pb-4 space-y-3">
-			if m.Managed && (!m.ByHand || m.Nightly) {
-				@nightlySwitch(m.ID, m.Name, m.Nightly, m.RemoteApply, data.CanChange, data.NeedCode)
-			}
-			@homeLog(m.Log)
-			<div class="flex flex-wrap items-center gap-2">
-				if m.CanUpdate {
-					@updateButton([]int64{m.ID}, false, data)
-				}
-				<a href={ templ.SafeURL(fmt.Sprintf("/machines/%d", m.ID)) } class={ btn(false) }>Details</a>
-			</div>
-		</div>
-	</details>
+// machineBody is what a machine opens to.
+templ machineBody(m HomeMachine, data HomeData) {
+	if m.Managed && (!m.ByHand || m.Nightly) {
+		@nightlySwitch(m.ID, m.Name, m.Nightly, m.RemoteApply, data.CanChange, data.NeedCode)
+	}
+	@homeLog(m.Log)
+	<div>
+		<a href={ templ.SafeURL(fmt.Sprintf("/machines/%d", m.ID)) } class={ btn(false) }>Details</a>
+	</div>
 }
 
 templ homeLog(log []HomeLogLine) {
 	if len(log) > 0 {
-		<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-mute">
+		<dl class="log">
 			for _, l := range log {
-				<dt class="tabular">{ l.At }</dt>
-				<dd class="min-w-0 break-words">{ l.Text }</dd>
+				<dt>{ l.At }</dt>
+				<dd>{ l.Text }</dd>
 			}
 		</dl>
 	}
@@ -273,11 +340,9 @@ templ nightlySwitch(id int64, name string, on, remoteApply, canChange, needCode 
 			role="switch"
 			aria-checked={ strconv.FormatBool(on) }
 			disabled?={ !on && (!remoteApply || !canChange) }
-			class="group/switch flex min-h-9 items-center gap-2.5 text-left text-ink cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+			class="switch"
 		>
-			<span class="relative h-5 w-9 shrink-0 rounded-full border border-line-strong bg-well transition-colors group-aria-checked/switch:border-accent group-aria-checked/switch:bg-accent" aria-hidden="true">
-				<span class="absolute left-0.5 top-0.5 h-3.5 w-3.5 rounded-full bg-ink transition-transform group-aria-checked/switch:translate-x-4"></span>
-			</span>
+			<span class="switch-track" aria-hidden="true"></span>
 			<span>Update every night</span>
 		</button>
 	}
@@ -285,6 +350,26 @@ templ nightlySwitch(id int64, name string, on, remoteApply, canChange, needCode 
 		<p class="text-xs text-mute">Allow remote apply in this machine's <a class="underline underline-offset-2 hover:text-ink" href={ templ.SafeURL(fmt.Sprintf("/machines/%d?tab=settings", id)) }>settings</a> first.</p>
 	} else if !on {
 		<p class="text-xs text-mute">For machines that are always on. On Arch, that includes the AUR updates it approves automatically.</p>
+	}
+}
+
+// machineUpdate is the button every machine has next to its name.
+templ machineUpdate(m HomeMachine, data HomeData) {
+	if m.Managed && !m.ByHand && !m.Updating {
+		<div class="unit-update" data-update={ m.Name }>
+			@changeForm("/fleet/update", "Update "+m.Name+"?", data.NeedCode) {
+				<input type="hidden" name="host_ids" value={ strconv.FormatInt(m.ID, 10) }/>
+				<button
+					type="submit"
+					class={ "btn btn-small", templ.KV("btn-primary", m.Waiting) }
+					aria-label={ "Update " + m.Name }
+					if !m.CanUpdate && m.Blocked != "" {
+						title={ "Not now: " + m.Blocked }
+					}
+					disabled?={ !data.CanChange || !m.CanUpdate }
+				>Update</button>
+			}
+		</div>
 	}
 }
 
@@ -319,27 +404,18 @@ templ changeForm(url, question string, needCode bool) {
 	</form>
 }
 
-templ stateIcon(state string) {
-	<span class="flex h-4 w-4 shrink-0 items-center justify-center" data-state={ state }>
-		switch state {
-			case "ok":
-				<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-good" role="img" aria-label="Fine"><path d="M3.5 8.5l3 3 6-7"></path></svg>
-			case "wait":
-				<span class="h-2 w-2 rounded-full bg-warn" role="img" aria-label="Something is left to do"></span>
-			case "bad":
-				<span class="h-2 w-2 rounded-full bg-bad" role="img" aria-label="Problem"></span>
-			case "busy":
-				<span class="h-2 w-2 rounded-full bg-accent animate-pulse" role="img" aria-label="Busy"></span>
-			default:
-				<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" class="text-faint" role="img" aria-label="Off"><path d="M13 9.8A5.6 5.6 0 016.2 3 5.6 5.6 0 1013 9.8z"></path></svg>
-		}
-	</span>
+// lamp shows a state the way a front panel does. The words next to it say what it means.
+templ lamp(state string) {
+	<span class="lamp" data-state={ state } role="img" aria-label={ lampLabels[state] }></span>
+}
+
+var lampLabels = map[string]string{
+	"ok": "Fine", "wait": "Something is left to do", "bad": "Problem", "busy": "Busy", "off": "Off",
 }
 
 func btn(primary bool) string {
-	base := "inline-flex min-h-9 items-center justify-center rounded-md border px-3 py-1.5 font-medium whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 "
 	if primary {
-		return base + "border-accent bg-accent text-white hover:bg-accent-hover"
+		return "btn btn-primary"
 	}
-	return base + "border-line-strong bg-raised text-ink hover:border-accent"
+	return "btn"
 }

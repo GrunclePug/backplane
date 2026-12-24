@@ -114,6 +114,7 @@ type HostVerdict struct {
 	Label string // short human label for badge
 	Tone  string // green | blue | amber | red | muted
 
+	Profiles              []string // arcus profiles that are on
 	HasTend               bool
 	TendSchemaVersion     int
 	TendSchemaUnsupported bool
@@ -193,6 +194,11 @@ func EvaluateHost(item store.ManagedHostWithStatus, approvedInDot map[string]boo
 		if snap.StatusJSON != "" && snap.StatusJSON != "{}" {
 			if st, err := ParseArcusStatus(snap.StatusJSON); err == nil {
 				arcusSt = &st
+				for _, p := range st.Profiles {
+					if p.On {
+						v.Profiles = append(v.Profiles, p.Name)
+					}
+				}
 			}
 		}
 		if snap.TendVersion != "" {

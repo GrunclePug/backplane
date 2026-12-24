@@ -261,6 +261,7 @@ func TestUpdateClick(t *testing.T) {
 	e := newHomeEnv(t, true, nil)
 	pc, laptop := e.add(box(1, "pc", packages(2))), e.add(box(2, "laptop", dirty, packages(1)))
 	guest, attic := e.add(box(3, "guest", readOnly, packages(1))), e.add(box(4, "attic", noSudo))
+	travel := e.add(box(5, "travel", tagged("laptop"), packages(1)))
 	ids := func(hosts ...store.ManagedHost) url.Values {
 		f := url.Values{}
 		for _, h := range hosts {
@@ -280,6 +281,13 @@ func TestUpdateClick(t *testing.T) {
 	}
 	if got := e.updates(); len(got) != 0 {
 		t.Fatalf("refused updates were queued: %v", got)
+	}
+
+	// Update safe leaves out a machine that became a laptop after the page was loaded.
+	safe := ids(travel)
+	safe.Set("safe", "1")
+	if got, want := e.post("/fleet/update", safe), "err: Can't update now. travel: it's a laptop"; got != want || len(e.updates()) != 0 {
+		t.Errorf("safe update of a laptop = %q, want %q, queued %v", got, want, e.updates())
 	}
 
 	// What an outdated or forged page asks for doesn't matter.
@@ -330,8 +338,8 @@ func TestHomeAndMachinePages(t *testing.T) {
 		t.Errorf("GET /fleet = %d to %q, want a redirect home", rec.Code, rec.Header().Get("Location"))
 	}
 	for path, want := range map[string]string{
-		"/":                   "pc has 2 updates ready",
-		"/home/fragment":      "pc has 2 updates ready",
+		"/":                   "2 updates on pc.",
+		"/home/fragment":      "2 updates on pc.",
 		machine:               "<title>pc",
 		machine + "/fragment": "Check now",
 	} {
@@ -359,7 +367,7 @@ func TestHomeAndMachinePages(t *testing.T) {
 	}
 	e.cookie = nil
 	for _, path := range []string{"/", "/home/fragment", machine, machine + "/fragment"} {
-		if rec := e.do(http.MethodGet, path, nil); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "updates ready") {
+		if rec := e.do(http.MethodGet, path, nil); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "updates on") {
 			t.Errorf("GET %s signed out = %d", path, rec.Code)
 		}
 	}
@@ -376,7 +384,7 @@ func TestMachinePageWithoutArcus(t *testing.T) {
 		body := e.do(http.MethodGet, fmt.Sprintf("/machines/%d/fragment?tab=%s", h.ID, tab), nil).Body.String()
 		return strings.ToLower(body)
 	}
-	if body := page(with, "modules"); !strings.Contains(body, `data-active-tab="modules"`) || !strings.Contains(body, "setup changes (arcus)") {
+	if body := page(with, "modules"); !strings.Contains(body, `data-active-tab="modules"`) || !strings.Contains(body, "setup changes") {
 		t.Error("the page of a machine with arcus lacks its sections")
 	}
 	body := page(without, "modules")

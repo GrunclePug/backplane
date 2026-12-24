@@ -40,6 +40,12 @@ type homeMachine struct {
 
 func (m homeMachine) reachable() bool { return m.Snapshot != nil && m.Snapshot.Reachable }
 func (m homeMachine) nightly() bool   { return m.Host.AutoUpdateSince != nil }
+
+// canUpdate reports whether an update can start now.
+func (m homeMachine) canUpdate() bool {
+	return m.v.UpdateMode != "" && !byHand(m.v) && !m.ActiveJob.Changing() && !m.Host.NeedsReconcile
+}
+
 func (m homeMachine) off() bool {
 	return m.Snapshot != nil && !m.Snapshot.Reachable && !m.Snapshot.Answered
 }
@@ -67,7 +73,7 @@ func buildHome(in homeInput) views.HomeData {
 		if h.Host.Enabled && h.Host.RackMode != "blueprint" {
 			machines = append(machines, m)
 			if m.nightly() {
-				data.Nightly = nightlyText(in.now, in.next)
+				data.Nightly, data.Clock = nightlyText(in.now, in.next)
 			}
 			if !h.Host.NeedsReconcile {
 				checked = append(checked, h)
@@ -160,8 +166,8 @@ func buildHome(in homeInput) views.HomeData {
 		}
 	}
 	data.Asks = append(data.Asks, services...)
-	if ask, ok := askUpdate(machines, offered); ok {
-		data.Asks = append(data.Asks, ask)
+	if updateWaits(machines, offered) {
+		data.Asks = append(data.Asks, views.HomeAsk{ID: "update", Kind: "update"})
 	}
 	for _, s := range in.systems {
 		line := systemLine(s, in.now)
@@ -171,6 +177,8 @@ func buildHome(in homeInput) views.HomeData {
 		}
 	}
 	headline(&data, in.now, machines, in.systems, underWay, handled)
+	data.Lately = lately(in, machines)
+	data.Updates, data.LeftOut = updateButtons(machines), leftOut(machines)
 	return data
 }
 
@@ -185,7 +193,7 @@ func latestActions(jobs []store.FleetJob) (aur, restarts map[string]store.FleetJ
 			restarts[restartKey(j.HostID, j.TargetRef)] = j
 		}
 		if j.IsActiveStatus() {
-			text := sentence(jobText(j, fleet.HostVerdict{}))
+			text := views.Sentence(jobText(j, fleet.HostVerdict{}))
 			if j.Kind == "tend_restart_service" && j.HostName != "" {
 				text += " on " + j.HostName
 			}
@@ -260,7 +268,7 @@ func askUnchecked(m homeMachine, now time.Time) (views.HomeAsk, bool) {
 	return views.HomeAsk{
 		ID: fmt.Sprintf("blocked-%d", m.Host.ID), Kind: "blocked", HostID: m.Host.ID,
 		Title:  "Backplane can't check " + m.Host.Name,
-		Detail: strings.TrimSpace(fullStop(s.LastError) + " The machine is on, but it isn't updated until this works."),
+		Detail: strings.TrimSpace(views.FullStop(s.LastError) + " The machine is on, but it isn't updated until this works."),
 	}, true
 }
 
@@ -297,7 +305,7 @@ func askBlocked(m homeMachine, now time.Time) (views.HomeAsk, bool) {
 		}
 	case v.TendConfigError != "":
 		ask.Title = "tend's config on " + name + " has an error"
-		ask.Detail = fullStop(v.TendConfigError)
+		ask.Detail = views.FullStop(v.TendConfigError)
 	case v.Features.Packages && !v.TendProxmox && !m.Snapshot.TendSudoReady:
 		ask.Title = name + " can't be updated: tend's sudo rule is missing"
 		ask.Detail, ask.Reconnect = "Connect the machine again to add the rule.", true
@@ -324,16 +332,16 @@ func askDotfiles(m homeMachine) views.HomeAsk {
 		ask.Detail = "Commit and push them, or throw them away."
 	case v.DotDiverged:
 		ask.Title = "The dotfiles on " + name + " have diverged"
-		ask.Detail = fmt.Sprintf("It has %s of its own and misses %d.", plural(v.DotAhead, "commit"), v.DotBehind)
+		ask.Detail = fmt.Sprintf("It has %s of its own and misses %d.", views.Plural(v.DotAhead, "commit"), v.DotBehind)
 	case v.DotAhead > 0:
 		ask.Title = name + " has unpushed dotfiles"
-		ask.Detail = fmt.Sprintf("Push %s so that every machine gets them.", plural(v.DotAhead, "commit"))
+		ask.Detail = fmt.Sprintf("Push %s so that every machine gets them.", views.Plural(v.DotAhead, "commit"))
 	case v.DotBlockedReason != "":
 		ask.Title = "The dotfiles on " + name + " can't be updated"
-		ask.Detail = fullStop(v.DotBlockedReason)
+		ask.Detail = views.FullStop(v.DotBlockedReason)
 	default:
 		ask.Title = "The dotfiles on " + name + " couldn't be fetched"
-		ask.Detail, ask.Command, ask.CheckAgain = fullStop(m.Snapshot.DotFetchError), "", true
+		ask.Detail, ask.Command, ask.CheckAgain = views.FullStop(m.Snapshot.DotFetchError), "", true
 	}
 	if v.UpdateMode == "os_only" {
 		ask.Detail += " Until then, only its packages are updated."
@@ -344,11 +352,11 @@ func askDotfiles(m homeMachine) views.HomeAsk {
 func askArcus(m homeMachine) views.HomeAsk {
 	ask := views.HomeAsk{
 		ID: fmt.Sprintf("arcus-%d", m.Host.ID), Kind: "arcus", HostID: m.Host.ID,
-		Title:  fmt.Sprintf("%s has %s to review", m.Host.Name, plural(m.v.ArcusSteps, "setup change")),
+		Title:  fmt.Sprintf("%s has %s to review", m.Host.Name, views.Plural(m.v.ArcusSteps, "setup change")),
 		Detail: "They aren't applied until you have seen them.",
 	}
 	if r := m.v.ArcusReviewReasons; len(r) > 0 {
-		ask.Detail = sentence(strings.Join(r[:min(len(r), 3)], "; "))
+		ask.Detail = views.Sentence(strings.Join(r[:min(len(r), 3)], "; "))
 		if len(r) > 3 {
 			ask.Detail += fmt.Sprintf("; and %d more", len(r)-3)
 		}
@@ -360,21 +368,21 @@ func askAUR(item fleet.PendingAURItem, last store.FleetJob) views.HomeAsk {
 	ask := views.HomeAsk{ID: views.AURDrawerID(item.PkgBase, item.Commit), Kind: "aur", HostID: item.PrimaryHostID, AUR: item, Failed: failure(last)}
 	switch {
 	case len(item.Flags) > 0:
-		ask.Title = item.PkgBase + " has " + plural(len(item.Flags), "warning")
+		ask.Title = item.PkgBase + " has " + views.Plural(len(item.Flags), "warning")
 		texts := make([]string, len(item.Flags))
 		for i, f := range item.Flags {
 			texts[i] = f.Text
 		}
-		ask.Detail = fullStop(strings.Join(texts, "; "))
+		ask.Detail = views.FullStop(strings.Join(texts, "; "))
 	case item.CleanBumpReason != "":
 		ask.Title = item.PkgBase + " has a change to review"
-		ask.Detail = fullStop(item.CleanBumpReason)
+		ask.Detail = views.FullStop(item.CleanBumpReason)
 	case !item.CleanBump:
 		ask.Title = item.PkgBase + " has a change to review"
 		ask.Detail = "It changed more than its version."
 	default:
 		ask.Title = item.PkgBase + " has a new version"
-		ask.Detail = "AUR updates aren't approved automatically on " + list(item.AutoApproveDisabledHosts) + "."
+		ask.Detail = "AUR updates aren't approved automatically on " + views.List(item.AutoApproveDisabledHosts) + "."
 	}
 	ask.Detail += " Your answer counts for every machine."
 	return ask
@@ -389,55 +397,111 @@ func askRestart(m homeMachine, svc fleet.TendServicePending, last store.FleetJob
 	case svc.HaveVersion != "" && svc.WantVersion != "":
 		ask.Detail = fmt.Sprintf("%s is running, %s is installed.", svc.HaveVersion, svc.WantVersion)
 	case svc.Reason != "":
-		ask.Detail = fullStop(svc.Reason)
+		ask.Detail = views.FullStop(svc.Reason)
 	}
 	ask.Detail = strings.TrimSpace(ask.Detail + " Whatever it is doing stops.")
 	return ask
 }
 
-// askUpdate offers every update that waits for a click at once, except those offered elsewhere.
-func askUpdate(machines []homeMachine, offered map[int64]bool) (views.HomeAsk, bool) {
-	ask := views.HomeAsk{ID: "update", Kind: "update"}
-	var names, what, reasons, left []string // reasons say why only packages are updated
+// updateWaits reports whether an update waits for a click, other than those offered elsewhere.
+func updateWaits(machines []homeMachine, offered map[int64]bool) bool {
+	return slices.ContainsFunc(machines, func(m homeMachine) bool {
+		return m.canUpdate() && updatesCount(m.v) > 0 && !m.nightly() && !offered[m.Host.ID]
+	})
+}
+
+// updateButtons are the two that start updates on many machines at once: on all of them, and on
+// those nobody sits in front of. Without a laptop or a desktop the second would be the first.
+func updateButtons(machines []homeMachine) []views.HomeUpdate {
+	all, safe := views.HomeUpdate{Title: "Update all"}, views.HomeUpdate{Title: "Update safe", Safe: true}
+	var allOf, safeOf []homeMachine
+	personal := false
 	for _, m := range machines {
-		text := updatesText(m.v)
-		if m.nightly() || text == "" || byHand(m.v) || m.ActiveJob.Changing() || m.Host.NeedsReconcile || offered[m.Host.ID] {
+		if byHand(m.v) {
 			continue
 		}
-		if m.v.UpdateMode == "" {
+		allOf = append(allOf, m)
+		if machineForm(m) == "" {
+			safeOf = append(safeOf, m)
+		} else {
+			personal = true
+		}
+	}
+	if len(allOf) == 0 {
+		return nil
+	}
+	all.HostIDs, all.Detail = canUpdate(allOf)
+	if !personal {
+		return []views.HomeUpdate{all}
+	}
+	safe.HostIDs, safe.Detail = canUpdate(safeOf)
+	safe.Detail = "Servers only. " + safe.Detail
+	return []views.HomeUpdate{all, safe}
+}
+
+// canUpdate picks the machines that can be updated now, and says what is known to be waiting there.
+func canUpdate(machines []homeMachine) (ids []int64, detail string) {
+	var names, others []string
+	var text string
+	total := 0
+	for _, m := range machines {
+		if !m.canUpdate() {
+			continue
+		}
+		ids = append(ids, m.Host.ID)
+		if n := updatesCount(m.v); n > 0 {
+			names, text = append(names, m.Host.Name), updatesText(m.v)
+			total += n
+		} else {
+			others = append(others, m.Host.Name)
+		}
+	}
+	switch {
+	case len(ids) == 0:
+		return nil, "None can be updated right now."
+	case len(names) == 0:
+		return ids, "Nothing new at the last check."
+	case len(names) > 1:
+		text = views.Plural(total, "update")
+	}
+	detail = views.Sentence(text) + " on " + views.List(names) + "."
+	if n := len(others); n > 2 {
+		others = []string{views.NumberWord(n) + " others"}
+	}
+	if len(others) > 0 {
+		detail += " Checks and updates " + views.List(others) + " too."
+	}
+	return ids, detail
+}
+
+// leftOut names the machines with updates that can't start now, and says why.
+func leftOut(machines []homeMachine) string {
+	var left []string
+	for _, m := range machines {
+		if updatesCount(m.v) > 0 && m.v.UpdateMode == "" && !byHand(m.v) && !m.ActiveJob.Changing() {
 			left = append(left, fmt.Sprintf("%s (%s)", m.Host.Name, m.v.UpdateBlocked))
-			continue
-		}
-		ask.HostIDs = append(ask.HostIDs, m.Host.ID)
-		names = append(names, m.Host.Name)
-		what = append(what, text)
-		reasons = append(reasons, "")
-		if m.v.UpdateMode == "os_only" {
-			reasons[len(reasons)-1] = m.v.UpdateBlocked
 		}
 	}
-	if len(names) == 0 {
-		return ask, false
+	if len(left) == 0 {
+		return ""
 	}
-	if len(names) == 1 {
-		ask.Title = fmt.Sprintf("%s has %s ready", names[0], what[0])
-		if reasons[0] != "" {
-			ask.Detail = "Packages only: " + reasons[0] + "."
+	return "Not now: " + strings.Join(left, ", ") + "."
+}
+
+// waiting counts what needs the user, as the headline and the navigation say it. Waiting updates have
+// their buttons above the list and only count when there is nothing else.
+func waiting(data views.HomeData) int {
+	return max(listed(data), min(len(data.Asks), 1))
+}
+
+func listed(data views.HomeData) int {
+	n := 0
+	for _, a := range data.Asks {
+		if a.Kind != "update" {
+			n++
 		}
-	} else {
-		ask.Title = fmt.Sprintf("%s machines have updates ready", numberWord(len(names)))
-		for i, n := range names {
-			what[i] = n + ": " + what[i]
-			if reasons[i] != "" {
-				what[i] += ", packages only"
-			}
-		}
-		ask.Detail = strings.Join(what, ". ") + "."
 	}
-	if len(left) > 0 {
-		ask.Detail = strings.TrimSpace(ask.Detail + " Left out: " + strings.Join(left, ", ") + ".")
-	}
-	return ask, true
+	return n
 }
 
 func headline(data *views.HomeData, now time.Time, machines []homeMachine, systems []integrations.System, underWay, handled []string) {
@@ -467,36 +531,36 @@ func headline(data *views.HomeData, now time.Time, machines []homeMachine, syste
 			oldest = s.Answered
 		}
 	}
-	n := len(data.Asks)
+	n := waiting(*data)
 	switch {
 	case len(data.Machines) == 0 && len(systems) == 0 && n == 0:
 		data.Headline = "Add your first machine."
+		data.Notes = append(data.Notes, "Run one line on it. From then on, Backplane shows what it needs and updates it.")
+	case n == 1 && listed(*data) == 0:
+		data.Headline = "Updates are ready."
 	case n == 1:
 		data.Headline = "One thing needs you."
 	case n > 1:
-		data.Headline = numberWord(n) + " things need you."
+		data.Headline = views.Sentence(views.NumberWord(n)) + " things need you."
 	case len(updating) > 0:
-		data.Headline = "Updating " + list(updating) + "."
+		data.Headline = "Updating " + views.List(updating) + "."
 	case calm:
 		data.Headline = "Everything is up to date."
 	default:
 		data.Headline = "Nothing needs you."
 	}
-	if n > 0 && len(updating) > 0 {
-		data.Notes = append(data.Notes, list(updating)+verb(len(updating), " is", " are")+" updating.")
-	}
 	data.Notes = append(data.Notes, underWay...)
 	if len(restart) > 0 {
-		data.Notes = append(data.Notes, list(restart)+verb(len(restart), " finishes updating when it restarts.", " finish updating when they restart."))
+		data.Notes = append(data.Notes, views.List(restart)+views.Verb(len(restart), " finishes updating when it restarts.", " finish updating when they restart."))
 	}
 	if len(off) > 0 {
-		data.Notes = append(data.Notes, list(off)+verb(len(off), " is off and gets checked when it's back.", " are off and get checked when they're back."))
+		data.Notes = append(data.Notes, views.List(off)+views.Verb(len(off), " is off and gets checked when it's back.", " are off and get checked when they're back."))
 	}
 	if len(handled) > 0 {
 		data.Notes = append(data.Notes, "You're on it: "+strings.Join(handled, "; ")+".")
 	}
 	if len(data.Notes) == 0 && calm && !oldest.IsZero() {
-		data.Notes = append(data.Notes, "Last checked "+clock(oldest, now)+".")
+		data.Notes = append(data.Notes, "Last checked "+views.Clock(oldest, now)+".")
 	}
 }
 
@@ -504,10 +568,10 @@ func headline(data *views.HomeData, now time.Time, machines []homeMachine, syste
 func machineLine(m homeMachine, now time.Time, next fleet.Window) views.HomeMachine {
 	h, v, snap := m.Host, m.v, m.Snapshot
 	line := views.HomeMachine{
-		ID: h.ID, Name: h.Name, Nightly: m.nightly(), CanUpdate: v.UpdateMode != "",
-		RemoteApply: h.AllowRemoteApply, Managed: h.Enabled && h.RackMode != "blueprint", ByHand: byHand(v), Log: machineLog(m, now),
+		ID: h.ID, Name: h.Name, Nightly: m.nightly(), CanUpdate: m.canUpdate(), Blocked: v.UpdateBlocked, Waiting: m.canUpdate() && updatesCount(v) > 0,
+		RemoteApply: h.AllowRemoteApply, Managed: h.Enabled && h.RackMode != "blueprint", ByHand: byHand(v), Log: machineLog(m, now), Form: machineForm(m),
 	}
-	set := func(icon, text string) { line.Icon, line.Status = icon, sentence(text) }
+	set := func(icon, text string) { line.Icon, line.Status = icon, views.Sentence(text) }
 	switch {
 	case !h.Enabled:
 		set("off", "turned off in Backplane")
@@ -515,6 +579,7 @@ func machineLine(m homeMachine, now time.Time, next fleet.Window) views.HomeMach
 		set("off", "part of a planned rack")
 	case m.ActiveJob.Changing():
 		set("busy", jobText(*m.ActiveJob, v))
+		line.Updating = m.ActiveJob.Kind == "tend_run"
 		if m.ActiveJob.Kind == "tend_run" && v.LiveStage != nil {
 			line.Step, line.Steps = stageProgress(v)
 		}
@@ -530,7 +595,7 @@ func machineLine(m homeMachine, now time.Time, next fleet.Window) views.HomeMach
 			icon, text = "bad", "no contact"
 		}
 		if snap.UnreachableSince != nil {
-			text += " since " + clock(*snap.UnreachableSince, now)
+			text += " since " + views.Clock(*snap.UnreachableSince, now)
 		}
 		set(icon, text)
 	case !snap.Reachable:
@@ -569,18 +634,18 @@ func settledLine(m homeMachine, now time.Time, next fleet.Window) (icon, text st
 		parts = append(parts, v.DotProblem)
 	}
 	if v.TendProxmox && v.PackagesCount > 0 {
-		parts = append(parts, plural(v.PackagesCount, "update")+" to install with pveupgrade")
+		parts = append(parts, views.Plural(v.PackagesCount, "update")+" to install with pveupgrade")
 	}
 	if v.DotBehind > 0 && v.DotProblem == "" && !(v.HasTend && v.Features.Dotfiles) {
-		parts = append(parts, plural(v.DotBehind, "dotfiles change")+" to get")
+		parts = append(parts, views.Plural(v.DotBehind, "dotfiles change")+" to get")
 	}
 	if v.AURNeedsReviewCount > 0 {
-		parts = append(parts, plural(v.AURNeedsReviewCount, "AUR change")+" to review")
+		parts = append(parts, views.Plural(v.AURNeedsReviewCount, "AUR change")+" to review")
 	}
 	if setupToReview(v) {
-		parts = append(parts, plural(v.ArcusSteps, "setup change")+" to review")
+		parts = append(parts, views.Plural(v.ArcusSteps, "setup change")+" to review")
 	} else if v.ArcusSteps > 0 && !(v.HasTend && v.Features.Arcus) {
-		parts = append(parts, plural(v.ArcusSteps, "setup change")+" to apply")
+		parts = append(parts, views.Plural(v.ArcusSteps, "setup change")+" to apply")
 	}
 	for _, svc := range v.ServicesPending {
 		parts = append(parts, svc.Name+" needs a restart")
@@ -608,13 +673,13 @@ func settledLine(m homeMachine, now time.Time, next fleet.Window) (icon, text st
 		parts = append([]string{work}, parts...)
 	}
 	if len(parts) > 0 {
-		return icon, sentence(strings.Join(parts, ", ")), true
+		return icon, views.Sentence(strings.Join(parts, ", ")), true
 	}
 	if j := m.runs.LastSucceeded; j != nil && j.FinishedAt != nil && now.Sub(*j.FinishedAt) < 20*time.Hour {
 		if j.Actor == store.ActorSchedule {
-			return "ok", "Updated itself " + clock(*j.FinishedAt, now), false
+			return "ok", "Updated itself " + views.Clock(*j.FinishedAt, now), false
 		}
-		return "ok", "Updated " + clock(*j.FinishedAt, now), false
+		return "ok", "Updated " + views.Clock(*j.FinishedAt, now), false
 	}
 	return "ok", "Up to date", false
 }
@@ -627,12 +692,15 @@ func due(m homeMachine, now time.Time, next fleet.Window) string {
 	return "due at " + next.Open.Format("15:04")
 }
 
-// nightlyText says when machines update themselves. The window that is open counts as the next.
-func nightlyText(now time.Time, next fleet.Window) string {
+// nightlyText says when machines update themselves, in a sentence and for the screen in a rack.
+// The window that is open counts as the next.
+func nightlyText(now time.Time, next fleet.Window) (string, views.HomeLogLine) {
 	if !now.Before(next.Open) {
-		return "Tonight's updates run until " + next.Close.Format("15:04 MST") + "."
+		return "Tonight's updates run until " + next.Close.Format("15:04 MST") + ".",
+			views.HomeLogLine{At: next.Close.Format("15:04"), Text: "tonight's updates end"}
 	}
-	return "Next nightly update " + clock(next.Open, now) + next.Open.Format(" MST") + "."
+	return "Next nightly update " + views.Clock(next.Open, now) + next.Open.Format(" MST") + ".",
+		views.HomeLogLine{At: next.Open.Format("15:04"), Text: "next nightly update"}
 }
 
 // byHand reports whether Backplane never updates a machine, because Proxmox VE has its own way.
@@ -654,7 +722,7 @@ func arcusSudoMissing(m homeMachine) bool {
 func machineLog(m homeMachine, now time.Time) []views.HomeLogLine {
 	var out []views.HomeLogLine
 	add := func(at time.Time, text string) {
-		out = append(out, views.HomeLogLine{At: sentence(clock(at, now)), Text: text})
+		out = append(out, views.HomeLogLine{At: views.Sentence(views.Clock(at, now)), Text: text})
 	}
 	if s := m.Snapshot; s != nil {
 		switch {
@@ -675,7 +743,7 @@ func machineLog(m homeMachine, now time.Time) []views.HomeLogLine {
 		add(*last.FinishedAt, text)
 	}
 	if good != nil && good.StartedAt != nil && good.FinishedAt != nil {
-		text := "Updated in " + minutes(good.FinishedAt.Sub(*good.StartedAt))
+		text := "Updated in " + views.Minutes(good.FinishedAt.Sub(*good.StartedAt))
 		if good.Action == "os_only" {
 			text += ", packages only"
 		}
@@ -725,28 +793,43 @@ func stageProgress(v fleet.HostVerdict) (step, steps int) {
 // updatesText counts what an update would bring: "91 updates and 2 dotfiles changes". It is empty
 // when there is nothing an update could install.
 func updatesText(v fleet.HostVerdict) string {
+	pkgs, dot, setup := updateParts(v)
+	var parts []string
+	if pkgs > 0 {
+		parts = append(parts, views.Plural(pkgs, "update"))
+	}
+	if dot > 0 {
+		parts = append(parts, views.Plural(dot, "dotfiles change"))
+	}
+	if setup > 0 {
+		parts = append(parts, views.Plural(setup, "setup change"))
+	}
+	return views.List(parts)
+}
+
+func updatesCount(v fleet.HostVerdict) int {
+	pkgs, dot, setup := updateParts(v)
+	return pkgs + dot + setup
+}
+
+func updateParts(v fleet.HostVerdict) (pkgs, dot, setup int) {
 	full := v.DotProblem == "" && v.UpdateMode != "os_only"
 	if !v.HasAutomatedWork {
-		return ""
+		return 0, 0, 0
 	}
-	pkgs := 0
 	if v.Features.Packages && !v.TendProxmox {
 		pkgs = v.PackagesCount
 	}
 	if full && v.Features.AUR == "aurlock" {
 		pkgs += v.AURCleanAutoCount + v.AURApprovedInDotCount
 	}
-	var parts []string
-	if pkgs > 0 {
-		parts = append(parts, plural(pkgs, "update"))
+	if full && v.Features.Dotfiles {
+		dot = v.DotBehind
 	}
-	if full && v.Features.Dotfiles && v.DotBehind > 0 {
-		parts = append(parts, plural(v.DotBehind, "dotfiles change"))
+	if full && v.Features.Arcus && !setupToReview(v) {
+		setup = v.ArcusSteps
 	}
-	if full && v.Features.Arcus && v.ArcusSteps > 0 && !setupToReview(v) {
-		parts = append(parts, plural(v.ArcusSteps, "setup change"))
-	}
-	return list(parts)
+	return max(pkgs, 0), max(dot, 0), max(setup, 0)
 }
 
 func failure(j store.FleetJob) string {
@@ -757,80 +840,4 @@ func failure(j store.FleetJob) string {
 		return "contact was lost, so the result is unknown"
 	}
 	return ""
-}
-
-// clock names a moment the way someone would say it, in the server's time zone.
-func clock(t, now time.Time) string {
-	t = t.In(now.Location())
-	day := func(t time.Time) time.Time {
-		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
-	}
-	switch days := int(day(t).Sub(day(now)).Hours() / 24); {
-	case days == 0:
-		return "today at " + t.Format("15:04")
-	case days == -1:
-		return "yesterday at " + t.Format("15:04")
-	case days == 1:
-		return "tomorrow at " + t.Format("15:04")
-	case days < 0 && days > -7:
-		return t.Format("Mon 15:04")
-	}
-	return t.Format("2 Jan 15:04")
-}
-
-func minutes(d time.Duration) string {
-	if d < time.Minute {
-		return "under a minute"
-	}
-	return plural(int(d.Round(time.Minute)/time.Minute), "minute")
-}
-
-func numberWord(n int) string {
-	words := []string{"No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"}
-	if n < len(words) {
-		return words[n]
-	}
-	return strconv.Itoa(n)
-}
-
-func plural(n int, noun string) string {
-	if n != 1 {
-		noun += "s"
-	}
-	return fmt.Sprintf("%d %s", n, noun)
-}
-
-func verb(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
-}
-
-// list joins words as in a sentence: "a, b and c".
-func list(items []string) string {
-	if len(items) < 2 {
-		return strings.Join(items, "")
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
-}
-
-// fullStop makes a sentence of text that comes from a machine.
-func fullStop(s string) string {
-	if s = strings.TrimRight(sentence(s), ". "); s == "" {
-		return ""
-	}
-	return s + "."
-}
-
-// sentence starts text with a capital, unless it starts with a name of its own spelling.
-func sentence(s string) string {
-	s = strings.TrimSpace(s)
-	word, _, _ := strings.Cut(s, " ")
-	switch strings.Trim(word, ":'") {
-	case "", "tend", "tend's", "arcus", "arcus's", "aurlock", "git", "ssh", "sudo", "pkgver":
-		return s
-	}
-	r := []rune(s)
-	return strings.ToUpper(string(r[0])) + string(r[1:])
 }

@@ -2,7 +2,7 @@ package views
 
 // joinForm gets the line that connects a machine, and shows it below its button. Refreshes of the
 // page leave the line alone.
-templ joinForm(id, url, label string, canChange, needCode bool) {
+templ joinForm(id, url, label, class string, canChange, needCode bool) {
 	<form
 		method="POST"
 		action={ templ.SafeURL(url) }
@@ -14,7 +14,7 @@ templ joinForm(id, url, label string, canChange, needCode bool) {
 			data-confirm-totp="true"
 		}
 	>
-		<button type="submit" class={ btn(false) } disabled?={ !canChange }>{ label }</button>
+		<button type="submit" class={ class } disabled?={ !canChange }>{ label }</button>
 	</form>
 	<div id={ id } hx-morph-skip-children></div>
 }
@@ -24,7 +24,7 @@ templ JoinLine(line string) {
 	<div class="mt-4 space-y-2.5 text-mute">
 		<p>Run this on the machine. It works once, for 15 minutes.</p>
 		<div class="flex flex-col sm:flex-row sm:items-start gap-2">
-			<code class="min-w-0 flex-1 rounded-md border border-line bg-well px-3 py-2 font-mono text-xs text-ink select-all break-all" data-join-line>{ line }</code>
+			<code class="code min-w-0 flex-1 select-all break-all" data-join-line>{ line }</code>
 			<button type="button" data-copy-text={ line } class={ btn(true) }>Copy</button>
 		</div>
 		<p>A fresh Debian may need <code class="font-mono text-ink">apt install curl sudo</code> first.</p>

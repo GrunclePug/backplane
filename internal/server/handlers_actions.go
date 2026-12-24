@@ -411,15 +411,15 @@ func (s *Server) handleClientControl(w http.ResponseWriter, r *http.Request, act
 	}
 	client, ok := s.ints.Live().FindClient(intID, clientID)
 	if !ok {
-		redirectWithMsg(w, r, "/clients", "err", "Client not found in live inventory")
+		redirectWithMsg(w, r, "/clients", "err", "This client is no longer on the network")
 		return
 	}
 	if action == "reconnect_client" && !client.CanReconnect {
-		redirectWithMsg(w, r, "/clients", "err", "Integration does not support client reconnect")
+		redirectWithMsg(w, r, "/clients", "err", "This integration can't reconnect clients")
 		return
 	}
 	if (action == "block_client" || action == "unblock_client") && !client.CanBlock {
-		redirectWithMsg(w, r, "/clients", "err", "Integration does not support blocking clients")
+		redirectWithMsg(w, r, "/clients", "err", "This integration can't block clients")
 		return
 	}
 

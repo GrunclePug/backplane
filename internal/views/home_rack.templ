@@ -1,0 +1,264 @@
+package views
+
+import (
+	"fmt"
+	"strconv"
+)
+
+// HomeRack is a rack as it stands there, from the top down.
+type HomeRack struct {
+	ID    int64
+	Name  string
+	Units []HomeUnit
+}
+
+// HomeUnit is a device in a rack or the space between two, or a machine beside the racks.
+type HomeUnit struct {
+	Kind    string // category of the device, or gap
+	RackID  int64
+	Height  int // in rack units
+	Name    string
+	Icon    string // state of its lamp; empty when nothing is known about it
+	Status  string
+	Machine *HomeMachine
+	System  *HomeSystem
+	Guests  []HomeUnit // machines that run on it
+	Hosted  []HomeUnit // devices that stand on it
+}
+
+// low is the unit on a line of its own, one rack unit high.
+func (u HomeUnit) low() HomeUnit {
+	u.Height = 1
+	return u
+}
+
+templ homeRack(r HomeRack, data HomeData) {
+	<section class="elev" id={ fmt.Sprintf("home-rack-%d", r.ID) } aria-label={ r.Name }>
+		if len(data.Racks) > 1 {
+			<h2>{ r.Name }</h2>
+		}
+		<div class="elev-frame">
+			for _, u := range r.Units {
+				@homeUnit(u, data)
+			}
+		</div>
+	</section>
+}
+
+templ homeUnit(u HomeUnit, data HomeData) {
+	switch  {
+		case u.Kind == "gap":
+			<div class="elev-gap" { unitHeight(u.Height)... }></div>
+		case u.Kind == "monitor":
+			<div class="elev-screen" { unitHeight(u.Height)... }>
+				@nightScene(data.Clock)
+				@unitItself(u, data)
+				@unitsOn(u, data)
+			</div>
+		case u.Kind == "shelf":
+			<div class="elev-shelf" { unitHeight(u.Height)... }>
+				if len(u.Hosted) == 0 && u.Machine == nil && u.System == nil {
+					<span class="unit-name">{ u.Name }</span>
+				}
+				@unitItself(u, data)
+				@unitsOn(u, data)
+			</div>
+		default:
+			@unitLine(u, data)
+			@unitsOn(u, data)
+	}
+}
+
+// unitsOn lists what runs on a device or stands on it.
+templ unitsOn(u HomeUnit, data HomeData) {
+	for _, g := range u.Guests {
+		<div class="elev-guest">
+			@unitLine(g, data)
+		</div>
+	}
+	for _, h := range u.Hosted {
+		<div class="elev-guest">
+			@unitLine(h, data)
+			@unitsOn(h, data)
+		</div>
+	}
+}
+
+// unitItself is the line of a screen or a shelf that is a machine too, like a kiosk.
+templ unitItself(u HomeUnit, data HomeData) {
+	if u.Machine != nil || u.System != nil {
+		<div class="elev-guest">
+			@unitLine(u.low(), data)
+		</div>
+	}
+}
+
+// unitLine is the front of one machine or device. One that Backplane knows more about opens in place.
+templ unitLine(u HomeUnit, data HomeData) {
+	switch  {
+		case u.Machine != nil:
+			<div class="unit unit-machine" data-kind={ u.Kind }>
+				<details id={ fmt.Sprintf("machine-%d", u.Machine.ID) } data-machine={ u.Machine.Name }>
+					@unitFace(u)
+					<div class="unit-body">
+						@machineBody(*u.Machine, data)
+						if u.System != nil {
+							<div class="unit-system" data-system={ u.System.Name }>
+								<p><strong>{ u.System.Product }</strong> <span data-system-status>{ u.System.Status }</span></p>
+								@systemBody(*u.System)
+							</div>
+						}
+					</div>
+				</details>
+				@machineUpdate(*u.Machine, data)
+			</div>
+		case u.System != nil:
+			<details id={ u.System.ID } class="unit" data-kind={ u.Kind } data-system={ u.System.Name }>
+				@unitFace(u)
+				<div class="unit-body">
+					@systemBody(*u.System)
+				</div>
+			</details>
+		default:
+			<a href={ templ.SafeURL(fmt.Sprintf("/racks/%d", u.RackID)) } class="unit" data-kind={ u.Kind }>
+				<div class={ "unit-face", templ.KV("unit-tall", u.Height > 1) } { unitHeight(u.Height)... }>
+					@unitText(u)
+				</div>
+			</a>
+	}
+}
+
+templ unitFace(u HomeUnit) {
+	<summary class={ "unit-face", templ.KV("unit-tall", u.Height > 1) } { unitHeight(u.Height)... }>
+		@unitText(u)
+	</summary>
+}
+
+templ unitText(u HomeUnit) {
+	if u.Icon != "" {
+		@lamp(u.Icon)
+	}
+	<span class="unit-text">
+		<span class="unit-name">{ u.Name }</span>
+		if u.Machine != nil {
+			<span class="unit-status" data-machine-status>{ u.Status }</span>
+		} else if u.System != nil {
+			<span class="unit-status" data-system-status>{ u.Status }</span>
+		} else if u.Status != "" {
+			<span class="unit-status">{ u.Status }</span>
+		}
+	</span>
+	@unitArt(u)
+	if u.Machine != nil && u.Machine.Step > 0 {
+		<span class="unit-progress" { progressWidth(u.Machine.Step, u.Machine.Steps)... }></span>
+	}
+}
+
+// unitArt draws what tells one kind of device from another at a glance.
+templ unitArt(u HomeUnit) {
+	switch u.Kind {
+		case "patch_panel", "switch", "gateway", "nas", "pdu", "ups":
+			<span class={ "art art-" + u.Kind } aria-hidden="true"></span>
+		case "server":
+			if u.Height > 2 {
+				<svg class="art art-fans" viewBox="0 0 160 90" aria-hidden="true">
+					<g fill="none" stroke="currentColor" stroke-width="5">
+						for _, x := range []string{"42", "118"} {
+							<circle cx={ x } cy="45" r="32"></circle>
+							<circle cx={ x } cy="45" r="18"></circle>
+							<circle cx={ x } cy="45" r="5"></circle>
+						}
+					</g>
+				</svg>
+			} else {
+				<span class="art art-server" aria-hidden="true"></span>
+			}
+	}
+}
+
+// nightScene is what the screen in a rack shows: the night, and when the machines update in it.
+templ nightScene(clock HomeLogLine) {
+	<svg class="scene" viewBox="0 0 468 208" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+		<path fill="#081420" d="M0 0h468v208H0z"></path>
+		<path fill="#0c1f31" d="M0 48h468v160H0z"></path>
+		<path fill="#112b42" d="M0 88h468v120H0z"></path>
+		<path fill="#173a57" d="M0 122h468v86H0z"></path>
+		<circle cx="356" cy="66" r="46" fill="#1a3f5e" opacity=".6"></circle>
+		<circle cx="356" cy="66" r="25" fill="#bfeaf6"></circle>
+		<path stroke="#cfe6f5" stroke-width="2.4" stroke-linecap="round" d="M296 26h.01M318 104h.01M432 28h.01M448 96h.01M252 112h.01M128 104h.01M44 116h.01"></path>
+		<path fill="#143049" d="M0 142q70-24 150-6t170-8 148 6v74H0z"></path>
+		<path fill="#0a1826" d="M0 176q90-22 200-8t268-10v50H0z"></path>
+		<path fill="#1c6096" d="M262 160q34 10 6 22t-60 26h120q-50-14-30-26t-18-22z"></path>
+	</svg>
+	if clock.At != "" {
+		<p class="scene-clock"><strong>{ clock.At }</strong> { clock.Text }</p>
+	}
+}
+
+// homeBeside shows the machines without a place in a rack: laptops and desktops as what they are,
+// the others as a stack.
+templ homeBeside(data HomeData) {
+	<div class="desk">
+		for _, u := range data.Beside {
+			if u.Machine != nil && u.Machine.Form != "" {
+				<div class="desk-item">
+					<details id={ fmt.Sprintf("machine-%d", u.Machine.ID) } data-machine={ u.Name }>
+						<summary>
+							@deskArt(u.Machine.Form, u.Icon == "off")
+							<span class="desk-label">
+								@lamp(u.Icon)
+								<span class="unit-name">{ u.Name }</span>
+								<span class="unit-status" data-machine-status>{ u.Status }</span>
+							</span>
+						</summary>
+						<div class="unit-body">
+							@machineBody(*u.Machine, data)
+						</div>
+					</details>
+					@machineUpdate(*u.Machine, data)
+				</div>
+			}
+		}
+	</div>
+	<div class="stack">
+		for _, u := range data.Beside {
+			if u.Machine == nil || u.Machine.Form == "" {
+				@unitLine(u, data)
+			}
+		}
+	</div>
+}
+
+templ deskArt(form string, off bool) {
+	<svg class="desk-art" viewBox="14 0 222 112" preserveAspectRatio="xMinYMax meet" aria-hidden="true">
+		if form == "laptop" {
+			<path fill="#1b344b" d="M34 26h134v78H34zM14 104h174l-6 7H20z"></path>
+			if off {
+				<path fill="#07111c" d="M40 32h122v66H40z"></path>
+			} else {
+				<path fill="#0f2235" d="M40 32h122v66H40z"></path>
+				<path fill="#1a3f5e" d="M40 74q44-16 122 2v22H40z"></path>
+				<circle cx="136" cy="50" r="7" fill="#bfeaf6"></circle>
+			}
+		} else {
+			<path fill="#1b344b" d="M14 8h150v84H14zM80 92h18v14H80zM62 106h54v5H62zM184 22h52v89h-52z"></path>
+			<path fill="#0f2235" d="M192 32h36v4h-36zM192 41h36v4h-36z"></path>
+			<circle cx="210" cy="84" r="14" fill="none" stroke="#0f2235" stroke-width="4"></circle>
+			if off {
+				<path fill="#07111c" d="M19 13h140v74H19z"></path>
+			} else {
+				<path fill="#0f2235" d="M19 13h140v74H19z"></path>
+				<path fill="#1a3f5e" d="M19 58q50-18 140 0v29H19z"></path>
+				<circle cx="126" cy="34" r="9" fill="#bfeaf6"></circle>
+			}
+		}
+	</svg>
+}
+
+func unitHeight(units int) templ.Attributes {
+	return templ.Attributes{"style": "--h:" + strconv.Itoa(max(units, 1))}
+}
+
+func progressWidth(step, steps int) templ.Attributes {
+	return templ.Attributes{"style": fmt.Sprintf("--done:%d%%", 100*step/max(steps, 1))}
+}

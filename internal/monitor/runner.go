@@ -223,25 +223,27 @@ func (r *Runner) CheckOne(ctx context.Context, p store.Probe) Result {
 
 	if res.Status == "up" {
 		resolved, err := r.store.ResolveIncident(ctx, sourceKey,
-			fmt.Sprintf("Probe %s recovered", p.Name),
-			fmt.Sprintf("%s (%s) is back up (%.1f ms)", p.Target, p.Kind, res.RTTMS))
+			p.Name+" is back",
+			fmt.Sprintf("%s answered in %.1f ms.", p.Target, res.RTTMS))
 		if err != nil {
 			r.logger.Warn("resolve probe incident", "probe", p.Name, "err", err)
 		} else if resolved {
 			r.incidentsChanged(sourceKey)
 		}
 	} else if consec >= threshold {
-		sev := "warning"
+		sev, title := "warning", p.Name+" doesn't always answer"
 		if res.Status == "down" {
-			sev = "critical"
+			sev, title = "critical", p.Name+" is down"
 		}
-		msg := fmt.Sprintf("%s (%s) -> %s (%d/%d failures)", p.Target, p.Kind, res.Status, consec, threshold)
+		msg := p.Target
 		if res.Err != "" {
 			msg += ": " + res.Err
+		} else if res.LossPct > 0 {
+			msg += fmt.Sprintf(": %.0f%% of the tries get no answer", res.LossPct)
 		}
 		notified, err := r.store.OpenIncident(ctx, store.Incident{
 			Key: sourceKey, Severity: sev, Source: "probe:" + p.Name,
-			Title: fmt.Sprintf("Probe %s is %s", p.Name, res.Status), Message: msg,
+			Title: title, Message: msg,
 		})
 		if err != nil {
 			r.logger.Warn("open probe incident", "probe", p.Name, "err", err)

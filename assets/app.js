@@ -11,8 +11,8 @@
     }
     box.textContent = msg;
     box.className = isError
-      ? "fixed bottom-18 left-4 right-4 md:bottom-4 md:left-auto z-50 md:max-w-md rounded border border-bad/60 bg-[#241315] px-3.5 py-2.5 text-[13px] text-red-100 shadow-2xl"
-      : "fixed bottom-18 left-4 right-4 md:bottom-4 md:left-auto z-50 md:max-w-md rounded border border-accent/50 bg-[#141c29] px-3.5 py-2.5 text-[13px] text-ink shadow-2xl";
+      ? "fixed bottom-18 left-4 right-4 md:bottom-4 md:left-auto z-50 md:max-w-md rounded-lg bg-[#4a2130] px-4 py-3 text-sm text-ink shadow-2xl"
+      : "fixed bottom-18 left-4 right-4 md:bottom-4 md:left-auto z-50 md:max-w-md rounded-lg bg-[#1d4a72] px-4 py-3 text-sm text-ink shadow-2xl";
     box.hidden = false;
     clearTimeout(box._timer);
     box._timer = setTimeout(() => {
@@ -368,128 +368,79 @@
   function renderPortCardHTML(info, trace) {
     const hasLive = Boolean(info.live || info.up || info.admin_disabled || info.speed > 0);
     let stateColor = "text-mute";
-    let stateText = "Static";
+    let stateText = "";
     if (hasLive) {
       stateColor = info.admin_disabled
         ? "text-bad"
         : info.up
           ? speedColorClass(info.speed)
           : "text-mute";
-      stateText = info.admin_disabled ? "Disabled" : info.up ? `${info.speed} Mbps` : "Down";
+      stateText = info.admin_disabled ? "Disabled" : info.up ? formatSpeedMbps(info.speed) : "Down";
     } else if (info.rated_speed > 0) {
       stateColor = speedColorClass(info.rated_speed);
       stateText = formatSpeedMbps(info.rated_speed);
     }
 
-    const lines = [
-      `<div class="flex items-center justify-between gap-4 border-b border-line pb-1.5 mb-1.5">
-         <span class="font-medium text-ink">${escapeHTML(info.device)} · ${escapeHTML(info.port)}</span>
-         <span class="font-mono text-[11px] ${stateColor}">${stateText}</span>
-       </div>`,
-      `<div class="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] font-mono">
-         <span class="text-mute">Connector</span><span class="text-right text-ink">${escapeHTML(info.kind || "RJ45")}</span>`,
+    const facts = [];
+    const fact = (name, value, cls = "") => facts.push(`<dt>${name}</dt><dd class="${cls}">${escapeHTML(value)}</dd>`);
+
+    fact("Connector", info.kind || "RJ45");
+    if (info.rated_speed > 0) {
+      fact("Port speed", formatSpeedMbps(info.rated_speed), speedColorClass(info.rated_speed));
+    }
+    if (info.native_net || info.vlan) {
+      fact("Network", info.native_net ? (info.vlan ? `${info.native_net} (${info.vlan})` : info.native_net) : `VLAN ${info.vlan}`);
+    }
+    if (info.poe_active) {
+      fact("PoE", info.poe_w_known ? `${Number(info.poe_w).toFixed(1)} W ${info.poe_std || ""}` : "Delivering", "text-warn");
+    } else if (info.poe_enabled) {
+      fact("PoE", "Ready");
+    }
+    if (info.sfp_present) {
+      fact("Light", `${Number(info.sfp_rx_dbm || 0).toFixed(1)} dBm in, ${Number(info.sfp_tx_dbm || 0).toFixed(1)} dBm out`);
+      if (info.sfp_temp_c) fact("Transceiver", `${Number(info.sfp_temp_c).toFixed(1)}°C`);
+    }
+    if (info.lldp_neighbor) fact("Neighbour", info.lldp_neighbor);
+    if (info.rx || info.tx) fact("Traffic", `${info.rx} in, ${info.tx} out`);
+
+    const parts = [
+      `<header>
+         <strong>${escapeHTML(info.device)} <span class="font-normal text-mute">${escapeHTML(info.port)}</span></strong>
+         <span class="${stateColor}">${stateText}</span>
+       </header>`,
+      `<dl>${facts.join("")}</dl>`,
     ];
 
-    if (info.rated_speed > 0) {
-      lines.push(
-        `<span class="text-mute">Port speed</span><span class="text-right ${speedColorClass(info.rated_speed)}">${escapeHTML(formatSpeedMbps(info.rated_speed))}</span>`
-      );
-    }
-
-    if (info.native_net || info.vlan) {
-      const netLabel = info.native_net
-        ? info.vlan
-          ? `${info.native_net} (${info.vlan})`
-          : info.native_net
-        : `VLAN ${info.vlan}`;
-      lines.push(`<span class="text-mute">Network</span><span class="text-right text-ink truncate">${escapeHTML(netLabel)}</span>`);
-    }
-
-    if (info.poe_active) {
-      if (info.poe_w_known) {
-        lines.push(
-          `<span class="text-mute">PoE draw</span><span class="text-right text-warn">${Number(info.poe_w).toFixed(1)} W ${escapeHTML(info.poe_std || "")}</span>`
-        );
-      } else {
-        lines.push(`<span class="text-mute">PoE</span><span class="text-right text-warn">Active (watts n/a)</span>`);
-      }
-    } else if (info.poe_enabled) {
-      lines.push(`<span class="text-mute">PoE</span><span class="text-right text-mute">Ready</span>`);
-    }
-
-    if (info.sfp_present) {
-      const opt = `${Number(info.sfp_rx_dbm || 0).toFixed(1)} / ${Number(info.sfp_tx_dbm || 0).toFixed(1)} dBm`;
-      lines.push(`<span class="text-mute">SFP DOM</span><span class="text-right text-fast">${escapeHTML(opt)}</span>`);
-      if (info.sfp_temp_c) {
-        lines.push(`<span class="text-mute">SFP Temp</span><span class="text-right text-ink">${Number(info.sfp_temp_c).toFixed(1)}°C</span>`);
-      }
-    }
-
-    if (info.lldp_neighbor) {
-      lines.push(`<span class="text-mute">LLDP</span><span class="text-right text-accent truncate">${escapeHTML(info.lldp_neighbor)}</span>`);
-    }
-
-    if (info.rx || info.tx) {
-      lines.push(
-        `<span class="text-mute">Traffic</span><span class="text-right text-ink">${escapeHTML(info.rx)} / ${escapeHTML(info.tx)}</span>`
-      );
-    }
-    lines.push(`</div>`);
-
     if (trace && Array.isArray(trace.branches) && trace.branches.length > 0) {
-      const heading = trace.branches.length > 1 || trace.cables.length > 1 ? "Connections" : "Connection";
-      const rows = [];
-      for (const br of trace.branches) {
-        br.hops.forEach((hop, idx) => {
-          const sideLabel = hop.side === "rear" ? "REAR" : "FRONT";
-          const sideBadgeCls =
-            hop.side === "rear"
-              ? "border-amber-400/40 bg-amber-400/10 text-amber-200"
-              : "border-sky-400/35 bg-sky-400/10 text-sky-200";
-          const dotColor = safeCableColor(hop.color);
-          const typeText = formatCableType(hop.cableType);
-          const prefix =
-            idx === 0
-              ? `<span class="rounded border px-1 py-px text-[9px] font-mono leading-none shrink-0 ${sideBadgeCls}">${sideLabel}</span>`
-              : `<span class="text-mute font-mono text-[10px] pl-1 shrink-0">↳</span><span class="rounded border px-1 py-px text-[9px] font-mono leading-none shrink-0 ${sideBadgeCls}">${sideLabel}</span>`;
-          rows.push(
-            `<div class="flex items-center justify-between gap-2 text-[11px]">
-               <div class="flex items-center gap-1.5 min-w-0">
-                 ${prefix}
-                 <span class="inline-block h-2 w-2 rounded-full shrink-0 border border-white/25" style="background:${dotColor}"></span>
-                 <span class="text-ink truncate">${escapeHTML(hop.device)} · ${escapeHTML(hop.port)}</span>
-               </div>
-               <span class="font-mono text-[10px] text-mute shrink-0">${escapeHTML(typeText)}</span>
-             </div>`
-          );
-        });
-      }
-      lines.push(
-        `<div class="mt-2 border-t border-line pt-1.5 space-y-1">
-           <div class="text-[10px] uppercase tracking-wider text-mute font-mono">${heading}</div>
-           ${rows.join("")}
-         </div>`
+      const hops = trace.branches.flatMap((br) => br.hops);
+      const showSide = hops.some((hop) => hop.side === "rear");
+      const rows = hops.map(
+        (hop) =>
+          `<li>
+             <span class="cable-color" style="--cable-color:${safeCableColor(hop.color)}"></span>
+             <span class="truncate">${escapeHTML(hop.device)} <span class="text-mute">${escapeHTML(hop.port)}${
+               showSide ? (hop.side === "rear" ? ", rear" : ", front") : ""
+             }</span></span>
+             <span class="shrink-0">${escapeHTML(formatCableType(hop.cableType))}</span>
+           </li>`
       );
+      parts.push(`<ul>${rows.join("")}</ul>`);
     }
 
     if (Array.isArray(info.clients) && info.clients.length > 1) {
-      const items = info.clients.slice(0, 4).map((c) => `<div class="truncate text-ink">${escapeHTML(c)}</div>`).join("");
-      const extra = info.clients.length > 4 ? `<div class="text-mute">+${info.clients.length - 4} more</div>` : "";
-      lines.push(
-        `<div class="mt-2 border-t border-line pt-1.5 text-[11px] font-mono">
-           <div class="font-sans text-mute mb-0.5">${info.clients.length} clients</div>${items}${extra}
-         </div>`
-      );
+      const items = info.clients.slice(0, 4).map((c) => `<div class="truncate">${escapeHTML(c)}</div>`).join("");
+      const extra = info.clients.length > 4 ? `<div class="text-mute">and ${info.clients.length - 4} more</div>` : "";
+      parts.push(`<div><div class="text-mute">${info.clients.length} clients</div>${items}${extra}</div>`);
     } else if (info.client) {
-      lines.push(
-        `<div class="mt-2 border-t border-line pt-1.5 text-[11px]">
-           <div class="text-ink font-medium">${escapeHTML(info.client)}</div>
-           <div class="font-mono text-mute">${escapeHTML(info.client_ip || "")}${info.client_mac ? "  " + escapeHTML(info.client_mac) : ""}</div>
+      parts.push(
+        `<div>
+           <div>${escapeHTML(info.client)}</div>
+           <div class="text-mute">${escapeHTML([info.client_ip, info.client_mac].filter(Boolean).join(" "))}</div>
          </div>`
       );
     }
 
-    return lines.join("");
+    return `<div class="port-card">${parts.join("")}</div>`;
   }
 
   function showPortCard(portEl, evt, traceOverride) {
@@ -901,32 +852,32 @@
       if (pt.isPort) {
         dot.setAttribute("r", "3.2");
         dot.setAttribute("fill", color);
-        dot.setAttribute("stroke", dark ? "#cbd5e1" : "#0b0d10");
+        dot.setAttribute("stroke", dark ? "#9db8ce" : "#07111c");
         dot.setAttribute("stroke-width", "1.2");
       } else {
         dot.setAttribute("r", "4.2");
-        dot.setAttribute("fill", "#0b0e14");
+        dot.setAttribute("fill", "#07111c");
         dot.setAttribute("stroke", accent);
         dot.setAttribute("stroke-width", "2");
       }
       g.appendChild(dot);
     }
 
-    const mx = Math.max(22, Math.min(localW - 22, 0.125 * pA.x + 0.375 * cx1 + 0.375 * cx2 + 0.125 * pB.x));
+    const mx = Math.max(30, Math.min(localW - 30, 0.125 * pA.x + 0.375 * cx1 + 0.375 * cx2 + 0.125 * pB.x));
     const my = Math.max(10, Math.min(localH - 10, 0.125 * pA.y + 0.375 * cy1 + 0.375 * cy2 + 0.125 * pB.y));
     const faceLabel = (cable.port_a_side || "front") === "rear" && (cable.port_b_side || "front") === "rear"
-      ? "REAR"
+      ? "Rear"
       : (cable.port_a_side || "front") === "front" && (cable.port_b_side || "front") === "front"
-        ? "FRONT"
-        : "PASS";
+        ? "Front"
+        : "Through";
 
     const pill = document.createElementNS(ns, "rect");
-    pill.setAttribute("x", String(mx - 19));
-    pill.setAttribute("y", String(my - 7.5));
-    pill.setAttribute("width", "38");
-    pill.setAttribute("height", "15");
+    pill.setAttribute("x", String(mx - 27));
+    pill.setAttribute("y", String(my - 9));
+    pill.setAttribute("width", "54");
+    pill.setAttribute("height", "18");
     pill.setAttribute("rx", "3");
-    pill.setAttribute("fill", "#0b0e14");
+    pill.setAttribute("fill", "#07111c");
     pill.setAttribute("stroke", accent);
     pill.setAttribute("stroke-width", "1.2");
     g.appendChild(pill);
@@ -936,10 +887,10 @@
     lbl.setAttribute("y", String(my));
     lbl.setAttribute("text-anchor", "middle");
     lbl.setAttribute("dominant-baseline", "central");
-    lbl.setAttribute("fill", "#eef1f5");
-    lbl.setAttribute("font-size", "8");
+    lbl.setAttribute("fill", "#e6f1fa");
+    lbl.setAttribute("font-size", "12");
     lbl.setAttribute("font-weight", "600");
-    lbl.setAttribute("font-family", "var(--font-mono)");
+    lbl.setAttribute("font-family", "var(--font-sans)");
     lbl.textContent = faceLabel;
     g.appendChild(lbl);
 
@@ -1155,7 +1106,7 @@
           dot.setAttribute("cy", String(cy));
           dot.setAttribute("r", "2.6");
           dot.setAttribute("fill", color);
-          dot.setAttribute("stroke", dark ? "#cbd5e1" : "#0b0d10");
+          dot.setAttribute("stroke", dark ? "#9db8ce" : "#07111c");
           dot.setAttribute("stroke-width", "1");
           dot.setAttribute("class", "cable-dot");
           dot.dataset.cableId = String(c.id);
@@ -1175,7 +1126,7 @@
           hit.dataset.cableHitId = String(c.id);
 
           const title = document.createElementNS(ns, "title");
-          title.textContent = `${c.label || formatCableType(c.cable_type)}: ${c.device_a}:${c.port_a} — ${c.device_b}:${c.port_b} (click to edit or remove)`;
+          title.textContent = `${c.label || formatCableType(c.cable_type)}: ${c.device_a} ${c.port_a} to ${c.device_b} ${c.port_b}. Click to change it.`;
           hit.appendChild(title);
 
           hit.addEventListener("mouseenter", () => highlightCable(canvas, String(c.id), true));
@@ -1345,8 +1296,7 @@
     const btn = document.querySelector("[data-toggle-patch-mode]");
     if (btn) {
       btn.classList.toggle("bg-accent", on);
-      btn.classList.toggle("text-white", on);
-      btn.classList.toggle("border-accent", on);
+      btn.classList.toggle("text-on-accent", on);
     }
     const bar = document.getElementById("patch-toolbar");
     if (bar) bar.hidden = !on;
@@ -1367,7 +1317,6 @@
       btn.classList.toggle("bg-raised", active);
       btn.classList.toggle("text-ink", active);
       btn.classList.toggle("font-medium", active);
-      btn.classList.toggle("shadow-xs", active);
       btn.classList.toggle("text-mute", !active);
     });
     document.querySelectorAll('input[name="view_face"]').forEach((inp) => {
@@ -1518,7 +1467,7 @@
             patchState.canvas = anchorEl?.closest("[data-rack-canvas]") || canvas;
             if (anchorEl) anchorEl.setAttribute("data-ui-selected", "");
             if (status) {
-              status.textContent = `Moving cable end from ${label} (anchored at ${existingOnPort.otherLabel}) — click a free port, or click ${label} to cancel`;
+              status.textContent = `Moving the end at ${label}. The other end stays at ${existingOnPort.otherLabel}. Click a free port, or ${label} again to cancel.`;
             }
             clearTraceHighlights();
             syncPatchPortStates();
@@ -1535,7 +1484,7 @@
           patchState.portALabel = label;
           patchState.canvas = canvas;
           portBtn.setAttribute("data-ui-selected", "");
-          if (status) status.textContent = `${label} selected — click destination port`;
+          if (status) status.textContent = `From ${label}. Now click the other port.`;
           clearTraceHighlights();
           syncPatchPortStates();
           return;
@@ -1551,12 +1500,12 @@
           }
           // Cannot connect a cable to its own other end.
           if (pid === patchState.anchorPortId) {
-            showToast("Cannot connect a port to itself — click a different free port", true);
+            showToast("A cable needs two different ports. Click another one.", true);
             return;
           }
           // Block plugging into any port side that already has a cable!
           if (existingOnPort) {
-            showToast(`${label} already has a cable — click a free port`, true);
+            showToast(`${label} already has a cable. Click a free port.`, true);
             return;
           }
 
@@ -1600,12 +1549,12 @@
           return;
         }
         if (patchState.portA === pid) {
-          showToast("Cannot connect a port to itself — click a different port", true);
+          showToast("A cable needs two different ports. Click another one.", true);
           return;
         }
         // Block connecting a second cable onto an already-occupied port side!
         if (existingOnPort) {
-          showToast(`${label} already has a cable — click a free port`, true);
+          showToast(`${label} already has a cable. Click a free port.`, true);
           return;
         }
 
@@ -2385,7 +2334,7 @@
     const sub = card?.querySelector("[data-lock-subtitle]");
     const idleMins = parseInt(document.body?.dataset?.idleLockMins || "0", 10);
     if (sub) {
-      sub.textContent = reason === "idle" && idleMins > 0 ? `Locked after ${idleMins}m idle` : "Locked";
+      sub.textContent = reason === "idle" && idleMins > 0 ? `Locked after ${idleMins} minutes` : "Locked";
     }
     setLockCardError(card, "");
     closeConfirmModal("lock");
@@ -2581,7 +2530,7 @@
           focusActiveLockInput(card);
         }
       } catch {
-        setLockCardError(card, "Network error — please try again.");
+        setLockCardError(card, "Backplane doesn't answer. Try again.");
         shakeLockCard(card);
       }
     });
@@ -2719,7 +2668,7 @@
       const handleUpdate = (topic) => {
         if (isLockOverlayOpen()) return;
         if (topic === "alerts" || topic === "fleet") document.body.dispatchEvent(new CustomEvent("backplane:home"));
-        if (topic === "fleet" || (topic === "alerts" && document.getElementById("home-live"))) {
+        if (topic === "fleet" || ((topic === "alerts" || topic === "live") && document.getElementById("home-live"))) {
           scheduleFleetLiveRefresh();
           return;
         }
@@ -2929,7 +2878,7 @@
     if (headers?.get?.("HX-Redirect")) return;
     if (e.target?.matches?.("[data-fleet-live], #rack-elevations-live")) return;
     const msg = (ctx?.text || "").trim();
-    showToast(msg || "Request failed — please try again", true);
+    showToast(msg || "That didn't work. Try again.", true);
   });
 
   window.addEventListener("resize", () => {

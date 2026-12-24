@@ -213,7 +213,7 @@ func TestIncidentEscalatesAndEndsWithItsMonitor(t *testing.T) {
 	if res := r.CheckOne(t.Context(), p); res.Status != "down" {
 		t.Fatalf("probe status = %q", res.Status)
 	}
-	if got := openTitles(t, st); got != "Probe web is down; Can't reach nas" {
+	if got := openTitles(t, st); got != "web is down; Can't reach nas" {
 		t.Fatalf("open incidents = %q", got)
 	}
 

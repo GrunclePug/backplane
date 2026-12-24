@@ -24,27 +24,27 @@ func (s *Server) handleSetupForm(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.AuthPage("setup", "", s.version))
+	s.render(w, r, http.StatusOK, views.AuthPage("setup", ""))
 }
 
 func (s *Server) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", "Invalid form submission", s.version))
+		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", "The form didn't arrive complete. Try again."))
 		return
 	}
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
 	confirm := r.FormValue("confirm_password")
 	if username == "" {
-		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", "Username is required", s.version))
+		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", "Choose a username"))
 		return
 	}
 	if len(password) < 8 {
-		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", "Password must be at least 8 characters", s.version))
+		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", "The password needs at least 8 characters"))
 		return
 	}
 	if password != confirm {
-		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", "Passwords do not match", s.version))
+		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", "The passwords are not the same"))
 		return
 	}
 
@@ -54,13 +54,13 @@ func (s *Server) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", err.Error(), s.version))
+		s.render(w, r, http.StatusBadRequest, views.AuthPage("setup", err.Error()))
 		return
 	}
 	s.recordAuditBestEffort(r.Context(), user.Username, "setup_admin", "user", user.Username, "initial administrator created", "ok")
 
 	if err := s.startSessionCookie(w, r, user.ID); err != nil {
-		s.render(w, r, http.StatusInternalServerError, views.AuthPage("setup", "Could not start session", s.version))
+		s.render(w, r, http.StatusInternalServerError, views.AuthPage("setup", "Could not start session"))
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -82,7 +82,7 @@ func (s *Server) handleLoginForm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.render(w, r, http.StatusOK, views.AuthPage("login", "", s.version))
+	s.render(w, r, http.StatusOK, views.AuthPage("login", ""))
 }
 
 func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
@@ -90,12 +90,12 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	allowed, shouldAudit := s.loginLimiter.Allow(ip)
 	if !allowed {
 		w.Header().Set("Retry-After", "300")
-		s.render(w, r, http.StatusTooManyRequests, views.AuthPage("login", "Too many failed login attempts. Please wait a few minutes and try again.", s.version))
+		s.render(w, r, http.StatusTooManyRequests, views.AuthPage("login", "Too many wrong tries. Wait a few minutes and try again."))
 		return
 	}
 
 	if err := r.ParseForm(); err != nil {
-		s.render(w, r, http.StatusBadRequest, views.AuthPage("login", "Invalid form submission", s.version))
+		s.render(w, r, http.StatusBadRequest, views.AuthPage("login", "The form didn't arrive complete. Try again."))
 		return
 	}
 	username := strings.TrimSpace(r.FormValue("username"))
@@ -106,7 +106,7 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		if shouldAudit {
 			s.recordAuditBestEffort(r.Context(), username, "login", "auth", username, "invalid credentials from "+ip, "denied")
 		}
-		s.render(w, r, http.StatusUnauthorized, views.AuthPage("login", "Invalid username or password", s.version))
+		s.render(w, r, http.StatusUnauthorized, views.AuthPage("login", "Wrong username or password"))
 		return
 	}
 
@@ -136,7 +136,7 @@ func (s *Server) handleLogin2FAForm(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.Auth2FAPage(username, "", s.version))
+	s.render(w, r, http.StatusOK, views.Auth2FAPage(username, ""))
 }
 
 func (s *Server) handleLogin2FASubmit(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +144,7 @@ func (s *Server) handleLogin2FASubmit(w http.ResponseWriter, r *http.Request) {
 	ip := s.clientIP(r)
 	if allowed, _ := s.loginLimiter.Allow(ip); !allowed {
 		w.Header().Set("Retry-After", "300")
-		s.render(w, r, http.StatusTooManyRequests, views.AuthPage("login", "Too many failed login attempts. Please wait a few minutes and try again.", s.version))
+		s.render(w, r, http.StatusTooManyRequests, views.AuthPage("login", "Too many wrong tries. Wait a few minutes and try again."))
 		return
 	}
 	cookie, err := r.Cookie(challenge2FACookieName)
@@ -155,7 +155,7 @@ func (s *Server) handleLogin2FASubmit(w http.ResponseWriter, r *http.Request) {
 	ch, username, err := s.store.PeekLoginChallenge(r.Context(), cookie.Value)
 	if err != nil {
 		s.clear2FAChallengeCookie(w)
-		s.render(w, r, http.StatusUnauthorized, views.AuthPage("login", "Verification challenge expired. Please sign in again.", s.version))
+		s.render(w, r, http.StatusUnauthorized, views.AuthPage("login", "That took too long. Sign in again."))
 		return
 	}
 	userKey := fmt.Sprintf("user:%d", ch.UserID)
@@ -164,12 +164,12 @@ func (s *Server) handleLogin2FASubmit(w http.ResponseWriter, r *http.Request) {
 			s.recordAuditBestEffort(r.Context(), username, "login_2fa", "auth", username, "rate limited from "+ip, "denied")
 		}
 		w.Header().Set("Retry-After", "300")
-		s.render(w, r, http.StatusTooManyRequests, views.Auth2FAPage(username, "Too many failed verification attempts. Please wait a few minutes and try again.", s.version))
+		s.render(w, r, http.StatusTooManyRequests, views.Auth2FAPage(username, "Too many wrong tries. Wait a few minutes and try again."))
 		return
 	}
 
 	if err := r.ParseForm(); err != nil {
-		s.render(w, r, http.StatusBadRequest, views.Auth2FAPage(username, "Invalid form submission", s.version))
+		s.render(w, r, http.StatusBadRequest, views.Auth2FAPage(username, "The form didn't arrive complete. Try again."))
 		return
 	}
 	code := strings.TrimSpace(r.FormValue("code"))
@@ -179,10 +179,10 @@ func (s *Server) handleLogin2FASubmit(w http.ResponseWriter, r *http.Request) {
 		s.recordAuditBestEffort(r.Context(), username, "login_2fa", "auth", username, err.Error()+" from "+ip, "denied")
 		if errors.Is(err, store.ErrChallengeExpired) || errors.Is(err, store.ErrChallengeExhausted) {
 			s.clear2FAChallengeCookie(w)
-			s.render(w, r, http.StatusUnauthorized, views.AuthPage("login", "Verification challenge expired or exceeded attempts. Please sign in again.", s.version))
+			s.render(w, r, http.StatusUnauthorized, views.AuthPage("login", "That took too long, or too many tries. Sign in again."))
 			return
 		}
-		s.render(w, r, http.StatusUnauthorized, views.Auth2FAPage(username, "Invalid verification or recovery code.", s.version))
+		s.render(w, r, http.StatusUnauthorized, views.Auth2FAPage(username, "Wrong code"))
 		return
 	}
 
@@ -225,17 +225,15 @@ func (s *Server) handleLockPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, http.StatusOK, views.LockPage(views.LockViewData{
-		Username:        sess.Username,
-		Version:         s.version,
-		NextURL:         nextURL,
-		HasPIN:          sess.HasPIN,
-		PINLen:          sess.PINLen,
-		PINLockedOut:    sess.PINLockedOut(),
-		TOTPConfigured:  sess.TOTPConfigured,
-		Require2FAOnly:  sess.Effective2FAOnUnlock(),
-		DefaultMethod:   sess.DefaultUnlockMethod(),
-		IdleLockMinutes: sess.IdleLockMinutes,
-		ErrMsg:          r.URL.Query().Get("err"),
+		Username:       sess.Username,
+		NextURL:        nextURL,
+		HasPIN:         sess.HasPIN,
+		PINLen:         sess.PINLen,
+		PINLockedOut:   sess.PINLockedOut(),
+		TOTPConfigured: sess.TOTPConfigured,
+		Require2FAOnly: sess.Effective2FAOnUnlock(),
+		DefaultMethod:  sess.DefaultUnlockMethod(),
+		ErrMsg:         r.URL.Query().Get("err"),
 	}))
 }
 
@@ -250,7 +248,7 @@ func (s *Server) handleLockSession(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"locked": false, "error": err.Error()})
 			return
 		}
-		redirectWithMsg(w, r, "/", "err", "Could not lock session: "+err.Error())
+		redirectWithMsg(w, r, "/", "err", "Could not lock Backplane: "+err.Error())
 		return
 	}
 	if locked {
@@ -427,11 +425,11 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if allowed, _ := s.passwordLimiter.Allow(userKey); !allowed {
 		w.Header().Set("Retry-After", "300")
 		s.recordAuditBestEffort(r.Context(), sess.Username, "change_password", "user", sess.Username, "rate limited", "denied")
-		redirectWithMsg(w, r, "/account", "err", "Too many failed verification attempts. Wait a few minutes and try again.")
+		redirectWithMsg(w, r, "/account", "err", "Too many wrong tries. Wait a few minutes and try again.")
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/account", "err", "Invalid form submission")
+		redirectWithMsg(w, r, "/account", "err", "The form didn't arrive complete. Try again.")
 		return
 	}
 	current := r.FormValue("current_password")
@@ -439,11 +437,11 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	confirm := r.FormValue("confirm_password")
 
 	if len(nextPass) < 8 {
-		redirectWithMsg(w, r, "/account", "err", "New password must be at least 8 characters")
+		redirectWithMsg(w, r, "/account", "err", "The new password needs at least 8 characters")
 		return
 	}
 	if nextPass != confirm {
-		redirectWithMsg(w, r, "/account", "err", "New passwords do not match")
+		redirectWithMsg(w, r, "/account", "err", "The new passwords are not the same")
 		return
 	}
 	newRaw, err := s.store.ChangePasswordAndRotate(r.Context(), sess.UserID, rawTok, current, nextPass, s.cfg.SessionTTL, r.UserAgent(), r.RemoteAddr)
@@ -456,20 +454,20 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	s.setSessionCookie(w, newRaw)
 	s.publishSessionRevoked(sess.UserID)
 	s.recordAuditBestEffort(r.Context(), sess.Username, "change_password", "user", sess.Username, "password updated and other sessions revoked", "ok")
-	redirectWithMsg(w, r, "/account", "ok", "Password updated and other sessions signed out")
+	redirectWithMsg(w, r, "/account", "ok", "Password changed. Every other device is signed out.")
 }
 
 func (s *Server) handleSetPIN(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	sess := currentSession(r)
 	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/account#lock-settings", "err", "Invalid form submission")
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "The form didn't arrive complete. Try again.")
 		return
 	}
 	pin := strings.TrimSpace(r.FormValue("pin"))
 	confirm := strings.TrimSpace(r.FormValue("confirm_pin"))
 	if pin != confirm {
-		redirectWithMsg(w, r, "/account#lock-settings", "err", "PIN entries do not match")
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "The two PINs are not the same")
 		return
 	}
 	userKey := fmt.Sprintf("user:%d", sess.UserID)
@@ -479,24 +477,24 @@ func (s *Server) handleSetPIN(w http.ResponseWriter, r *http.Request) {
 	}
 	if allowed, _ := limiter.Allow(userKey); !allowed {
 		w.Header().Set("Retry-After", "300")
-		redirectWithMsg(w, r, "/account#lock-settings", "err", "Too many failed verification attempts. Wait a few minutes and try again.")
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "Too many wrong tries. Wait a few minutes and try again.")
 		return
 	}
 	if err := s.store.SetUserPIN(r.Context(), sess.UserID, pin, r.FormValue("credential")); err != nil {
 		s.recordAuditBestEffort(r.Context(), sess.Username, "set_pin", "user", sess.Username, err.Error(), "denied")
-		redirectWithMsg(w, r, "/account#lock-settings", "err", "Could not save PIN: "+err.Error())
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "Could not save the PIN: "+err.Error())
 		return
 	}
 	limiter.Reset(userKey)
 	s.recordAuditBestEffort(r.Context(), sess.Username, "set_pin", "user", sess.Username, fmt.Sprintf("%d-digit quick-unlock PIN updated", len(pin)), "ok")
-	redirectWithMsg(w, r, "/account#lock-settings", "ok", "Quick-unlock PIN saved")
+	redirectWithMsg(w, r, "/account#lock-settings", "ok", "PIN saved")
 }
 
 func (s *Server) handleRemovePIN(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	sess := currentSession(r)
 	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/account#lock-settings", "err", "Invalid form submission")
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "The form didn't arrive complete. Try again.")
 		return
 	}
 	userKey := fmt.Sprintf("user:%d", sess.UserID)
@@ -506,31 +504,31 @@ func (s *Server) handleRemovePIN(w http.ResponseWriter, r *http.Request) {
 	}
 	if allowed, _ := limiter.Allow(userKey); !allowed {
 		w.Header().Set("Retry-After", "300")
-		redirectWithMsg(w, r, "/account#lock-settings", "err", "Too many failed verification attempts. Wait a few minutes and try again.")
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "Too many wrong tries. Wait a few minutes and try again.")
 		return
 	}
 	if err := s.store.RemoveUserPIN(r.Context(), sess.UserID, r.FormValue("credential")); err != nil {
 		s.recordAuditBestEffort(r.Context(), sess.Username, "remove_pin", "user", sess.Username, err.Error(), "denied")
-		redirectWithMsg(w, r, "/account#lock-settings", "err", "Could not remove PIN: "+err.Error())
+		redirectWithMsg(w, r, "/account#lock-settings", "err", "Could not remove the PIN: "+err.Error())
 		return
 	}
 	limiter.Reset(userKey)
 	s.recordAuditBestEffort(r.Context(), sess.Username, "remove_pin", "user", sess.Username, "quick-unlock PIN removed", "ok")
-	redirectWithMsg(w, r, "/account#lock-settings", "ok", "Quick-unlock PIN removed")
+	redirectWithMsg(w, r, "/account#lock-settings", "ok", "PIN removed")
 }
 
 func (s *Server) handleUpdateAuthPolicies(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	sess := currentSession(r)
 	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/account", "err", "Invalid form submission")
+		redirectWithMsg(w, r, "/account", "err", "The form didn't arrive complete. Try again.")
 		return
 	}
 	idleMins := sess.IdleLockMinutes
 	if rawIdle := strings.TrimSpace(r.FormValue("idle_lock_minutes")); rawIdle != "" {
 		v, err := strconv.Atoi(rawIdle)
 		if err != nil {
-			redirectWithMsg(w, r, "/account", "err", "Invalid idle lock duration")
+			redirectWithMsg(w, r, "/account", "err", "Choose one of the times in the list")
 			return
 		}
 		idleMins = v
@@ -556,7 +554,7 @@ func (s *Server) handleUpdateAuthPolicies(w http.ResponseWriter, r *http.Request
 	if code != "" {
 		if allowed, _ := s.totpLimiter.Allow(userKey); !allowed {
 			w.Header().Set("Retry-After", "300")
-			redirectWithMsg(w, r, "/account", "err", "Too many failed 2FA attempts. Wait a few minutes and try again.")
+			redirectWithMsg(w, r, "/account", "err", "Too many wrong tries. Wait a few minutes and try again.")
 			return
 		}
 	}
@@ -564,10 +562,10 @@ func (s *Server) handleUpdateAuthPolicies(w http.ResponseWriter, r *http.Request
 	if err := s.store.UpdateAuthPolicies(r.Context(), sess.UserID, update, code); err != nil {
 		s.recordAuditBestEffort(r.Context(), sess.Username, "update_auth_policy", "user", sess.Username, err.Error(), "denied")
 		if errors.Is(err, store.ErrTOTPRequired) {
-			redirectWithMsg(w, r, "/account", "err", "Enter your 6-digit 2FA code to relax an active security setting.")
+			redirectWithMsg(w, r, "/account", "err", "Enter a two-factor code to loosen a security setting.")
 			return
 		}
-		redirectWithMsg(w, r, "/account", "err", "Could not update security preferences: "+err.Error())
+		redirectWithMsg(w, r, "/account", "err", "Could not save: "+err.Error())
 		return
 	}
 	if code != "" {
@@ -575,7 +573,7 @@ func (s *Server) handleUpdateAuthPolicies(w http.ResponseWriter, r *http.Request
 	}
 	s.recordAuditBestEffort(r.Context(), sess.Username, "update_auth_policy", "user", sess.Username,
 		fmt.Sprintf("idle=%dm login=%v unlock=%v fleet=%v sensitive=%v", update.IdleLockMinutes, update.TOTPOnLogin, update.TOTPOnUnlock, update.TOTPOnFleet, update.TOTPOnSensitive), "ok")
-	redirectWithMsg(w, r, "/account", "ok", "Security preferences saved")
+	redirectWithMsg(w, r, "/account", "ok", "Saved")
 }
 
 func (s *Server) handleTOTPStart(w http.ResponseWriter, r *http.Request) {
@@ -586,26 +584,26 @@ func (s *Server) handleTOTPStart(w http.ResponseWriter, r *http.Request) {
 	if allowed, _ := s.passwordLimiter.Allow(userKey); !allowed {
 		w.Header().Set("Retry-After", "300")
 		s.recordAuditBestEffort(r.Context(), sess.Username, "totp_enroll_start", "user", sess.Username, "rate limited", "denied")
-		redirectWithMsg(w, r, "/account#totp", "err", "Too many failed verification attempts. Wait a few minutes and try again.")
+		redirectWithMsg(w, r, "/account#totp", "err", "Too many wrong tries. Wait a few minutes and try again.")
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/account#totp", "err", "Invalid form submission")
+		redirectWithMsg(w, r, "/account#totp", "err", "The form didn't arrive complete. Try again.")
 		return
 	}
 	if _, err := s.store.StartTOTPEnrollment(r.Context(), sess.UserID, r.FormValue("current_password"), rawTok, r.RemoteAddr, r.UserAgent()); err != nil {
 		s.recordAuditBestEffort(r.Context(), sess.Username, "totp_enroll_start", "user", sess.Username, err.Error(), "denied")
-		redirectWithMsg(w, r, "/account#totp", "err", "Could not start 2FA setup: "+err.Error())
+		redirectWithMsg(w, r, "/account#totp", "err", "Could not start: "+err.Error())
 		return
 	}
 	s.passwordLimiter.Reset(userKey)
-	redirectWithMsg(w, r, "/account#totp", "ok", "Scan the QR code in your authenticator app and enter a 6-digit code to finish")
+	redirectWithMsg(w, r, "/account#totp", "ok", "Scan the code with your authenticator app")
 }
 
 func (s *Server) handleTOTPCancel(w http.ResponseWriter, r *http.Request) {
 	sess := currentSession(r)
 	_ = s.store.CancelTOTPEnrollment(r.Context(), sess.UserID, sessionCookieValue(r))
-	redirectWithMsg(w, r, "/account#totp", "ok", "Cancelled 2FA setup")
+	redirectWithMsg(w, r, "/account#totp", "ok", "Two-factor codes stay off")
 }
 
 func (s *Server) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
@@ -615,18 +613,18 @@ func (s *Server) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
 	userKey := fmt.Sprintf("user:%d", sess.UserID)
 	if allowed, _ := s.totpLimiter.Allow(userKey); !allowed {
 		w.Header().Set("Retry-After", "300")
-		redirectWithMsg(w, r, "/account#totp", "err", "Too many failed attempts. Wait a few minutes and try again.")
+		redirectWithMsg(w, r, "/account#totp", "err", "Too many wrong tries. Wait a few minutes and try again.")
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/account#totp", "err", "Invalid form submission")
+		redirectWithMsg(w, r, "/account#totp", "err", "The form didn't arrive complete. Try again.")
 		return
 	}
 
 	newRaw, recoveryCodes, err := s.store.ConfirmTOTPEnrollment(r.Context(), sess.UserID, rawTok, r.FormValue("code"), s.cfg.SessionTTL, r.UserAgent(), r.RemoteAddr)
 	if err != nil {
 		s.recordAuditBestEffort(r.Context(), sess.Username, "totp_enroll_confirm", "user", sess.Username, err.Error(), "denied")
-		redirectWithMsg(w, r, "/account#totp", "err", "Could not confirm 2FA: "+err.Error())
+		redirectWithMsg(w, r, "/account#totp", "err", "Could not turn on two-factor codes: "+err.Error())
 		return
 	}
 
@@ -640,7 +638,7 @@ func (s *Server) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
 	meta := s.pageMeta(r, "Account", "account")
 	meta.TOTPConfigured = true
 	meta.TOTPEnabled = true
-	meta.Flash = "Two-factor authentication enabled. Save your recovery codes below."
+	meta.Flash = "Two-factor codes are on. Save your recovery codes now."
 	s.render(w, r, http.StatusOK, views.AccountPage(meta, views.AccountViewData{
 		TOTPConfigured:      true,
 		TOTPEnabled:         true,
@@ -663,28 +661,28 @@ func (s *Server) handleTOTPToggle(w http.ResponseWriter, r *http.Request) {
 	userKey := fmt.Sprintf("user:%d", sess.UserID)
 	if allowed, _ := s.totpLimiter.Allow(userKey); !allowed {
 		w.Header().Set("Retry-After", "300")
-		redirectWithMsg(w, r, "/account#totp", "err", "Too many failed attempts. Wait a few minutes and try again.")
+		redirectWithMsg(w, r, "/account#totp", "err", "Too many wrong tries. Wait a few minutes and try again.")
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/account#totp", "err", "Invalid form submission")
+		redirectWithMsg(w, r, "/account#totp", "err", "The form didn't arrive complete. Try again.")
 		return
 	}
 	enable := r.FormValue("enable") == "1"
 	code := strings.TrimSpace(r.FormValue("code"))
 	if err := s.store.SetTOTPEnabled(r.Context(), sess.UserID, enable, code); err != nil {
 		s.recordAuditBestEffort(r.Context(), sess.Username, "totp_toggle", "user", sess.Username, err.Error(), "denied")
-		redirectWithMsg(w, r, "/account#totp", "err", "Could not update 2FA: "+err.Error())
+		redirectWithMsg(w, r, "/account#totp", "err", "Could not change two-factor codes: "+err.Error())
 		return
 	}
 	s.totpLimiter.Reset(userKey)
 	if enable {
 		s.recordAuditBestEffort(r.Context(), sess.Username, "totp_resumed", "user", sess.Username, "2FA toggled back on", "ok")
-		redirectWithMsg(w, r, "/account#totp", "ok", "Two-factor authentication turned back on")
+		redirectWithMsg(w, r, "/account#totp", "ok", "Two-factor codes are on again")
 		return
 	}
 	s.recordAuditBestEffort(r.Context(), sess.Username, "totp_paused", "user", sess.Username, "2FA toggled off (setup preserved)", "ok")
-	redirectWithMsg(w, r, "/account#totp", "ok", "Two-factor authentication toggled off (your setup is kept so you can re-enable it anytime)")
+	redirectWithMsg(w, r, "/account#totp", "ok", "Two-factor codes are paused")
 }
 
 func (s *Server) handleTOTPRemove(w http.ResponseWriter, r *http.Request) {
@@ -698,11 +696,11 @@ func (s *Server) handleTOTPRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	if allowed, _ := limiter.Allow(userKey); !allowed {
 		w.Header().Set("Retry-After", "300")
-		redirectWithMsg(w, r, "/account#totp", "err", "Too many failed attempts. Wait a few minutes and try again.")
+		redirectWithMsg(w, r, "/account#totp", "err", "Too many wrong tries. Wait a few minutes and try again.")
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/account#totp", "err", "Invalid form submission")
+		redirectWithMsg(w, r, "/account#totp", "err", "The form didn't arrive complete. Try again.")
 		return
 	}
 	cred := r.FormValue("credential")
@@ -717,14 +715,14 @@ func (s *Server) handleTOTPRemove(w http.ResponseWriter, r *http.Request) {
 	newRaw, err := s.store.RemoveTOTP(r.Context(), sess.UserID, rawTok, cred, s.cfg.SessionTTL, r.UserAgent(), r.RemoteAddr)
 	if err != nil {
 		s.recordAuditBestEffort(r.Context(), sess.Username, "totp_remove", "user", sess.Username, err.Error(), "denied")
-		redirectWithMsg(w, r, "/account#totp", "err", "Could not remove 2FA: "+err.Error())
+		redirectWithMsg(w, r, "/account#totp", "err", "Could not remove two-factor codes: "+err.Error())
 		return
 	}
 	limiter.Reset(userKey)
 	s.setSessionCookie(w, newRaw)
 	s.publishSessionRevoked(sess.UserID)
 	s.recordAuditBestEffort(r.Context(), sess.Username, "totp_removed", "user", sess.Username, "2FA permanently removed and other sessions revoked", "ok")
-	redirectWithMsg(w, r, "/account#totp", "ok", "Two-factor authentication removed")
+	redirectWithMsg(w, r, "/account#totp", "ok", "Two-factor codes removed")
 }
 
 func (s *Server) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Request) {
@@ -734,17 +732,17 @@ func (s *Server) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Request
 	userKey := fmt.Sprintf("user:%d", sess.UserID)
 	if allowed, _ := s.totpLimiter.Allow(userKey); !allowed {
 		w.Header().Set("Retry-After", "300")
-		redirectWithMsg(w, r, "/account#totp", "err", "Too many failed attempts. Wait a few minutes and try again.")
+		redirectWithMsg(w, r, "/account#totp", "err", "Too many wrong tries. Wait a few minutes and try again.")
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/account#totp", "err", "Invalid form submission")
+		redirectWithMsg(w, r, "/account#totp", "err", "The form didn't arrive complete. Try again.")
 		return
 	}
 	newRaw, codes, err := s.store.RegenerateRecoveryCodes(r.Context(), sess.UserID, rawTok, r.FormValue("code"), s.cfg.SessionTTL, r.UserAgent(), r.RemoteAddr)
 	if err != nil {
 		s.recordAuditBestEffort(r.Context(), sess.Username, "recovery_regen", "user", sess.Username, err.Error(), "denied")
-		redirectWithMsg(w, r, "/account#totp", "err", "Could not regenerate recovery codes: "+err.Error())
+		redirectWithMsg(w, r, "/account#totp", "err", "Could not make new recovery codes: "+err.Error())
 		return
 	}
 	s.totpLimiter.Reset(userKey)
@@ -755,7 +753,7 @@ func (s *Server) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Request
 	sessions, _ := s.store.ListUserSessions(r.Context(), sess.UserID, newRaw)
 	u, _ := s.store.GetUserByID(r.Context(), sess.UserID)
 	meta := s.pageMeta(r, "Account", "account")
-	meta.Flash = "Generated 8 new single-use recovery codes. Save them below."
+	meta.Flash = "Here are 8 new recovery codes. The old ones no longer work."
 	s.render(w, r, http.StatusOK, views.AccountPage(meta, views.AccountViewData{
 		TOTPConfigured:      u.TOTPConfigured,
 		TOTPEnabled:         u.TOTPEnabled,
@@ -775,12 +773,12 @@ func (s *Server) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Request
 func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	sess := currentSession(r)
 	if err := r.ParseForm(); err != nil {
-		redirectWithMsg(w, r, "/account", "err", "Invalid form submission")
+		redirectWithMsg(w, r, "/account", "err", "The form didn't arrive complete. Try again.")
 		return
 	}
 	targetHash := strings.TrimSpace(r.FormValue("token_hash"))
 	if targetHash == "" || targetHash == sess.TokenHash {
-		redirectWithMsg(w, r, "/account", "err", "Use Sign out to end your current session")
+		redirectWithMsg(w, r, "/account", "err", "To sign out this device, use Sign out")
 		return
 	}
 	deleted, err := s.store.RevokeUserSession(r.Context(), sess.UserID, targetHash)
@@ -792,7 +790,7 @@ func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 		s.publishSessionRevoked(sess.UserID)
 		s.recordAuditBestEffort(r.Context(), sess.Username, "revoke_session", "auth", sess.Username, "revoked session", "ok")
 	}
-	redirectWithMsg(w, r, "/account", "ok", "Session revoked")
+	redirectWithMsg(w, r, "/account", "ok", "Device signed out")
 }
 
 func (s *Server) handleRevokeOtherSessions(w http.ResponseWriter, r *http.Request) {
@@ -804,7 +802,7 @@ func (s *Server) handleRevokeOtherSessions(w http.ResponseWriter, r *http.Reques
 	}
 	s.publishSessionRevoked(sess.UserID)
 	s.recordAuditBestEffort(r.Context(), sess.Username, "revoke_other_sessions", "auth", sess.Username, fmt.Sprintf("revoked %d session(s)", n), "ok")
-	redirectWithMsg(w, r, "/account", "ok", fmt.Sprintf("Signed out %d other session(s)", n))
+	redirectWithMsg(w, r, "/account", "ok", "Signed out "+fmt.Sprint(n)+" other "+views.Verb(int(n), "device", "devices"))
 }
 
 func (s *Server) publishSessionRevoked(userID int64) {

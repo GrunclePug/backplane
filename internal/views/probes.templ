@@ -1,9 +1,14 @@
 package views
 
 import (
+	"cmp"
 	"fmt"
-	"github.com/grunclepug/backplane/internal/store"
+	"slices"
 	"strconv"
+	"strings"
+	"time"
+
+	"github.com/grunclepug/backplane/internal/store"
 )
 
 type ProbeCardData struct {
@@ -13,262 +18,498 @@ type ProbeCardData struct {
 
 templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, webhooks []store.AlertWebhook, alerts []store.AlertEvent) {
 	@AppShell(meta) {
-		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
-			<div>
-				<h1 class="text-xl font-semibold tracking-tight text-ink">Monitors</h1>
-				<p class="text-sm text-mute mt-1">Hybrid ICMP, TCP, and HTTP uptime checks with flap damping, incident tracking, and verified webhooks.</p>
-			</div>
-			<form method="POST" action="/probes/run-all">
-				<button type="submit" class="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
-					Run checks now
-				</button>
-			</form>
-		</div>
-		<div
-			id="probes-grid"
-			hx-get="/probes/fragment"
-			hx-trigger="backplane:refresh from:body"
-			hx-swap="innerMorph"
-			class="mb-6"
-		>
-			@ProbesListFragment(probes)
-		</div>
-		<div class="grid grid-cols-1 lg:grid-cols-12 border border-line rounded-md bg-panel overflow-hidden">
-			<!-- New Monitor -->
-			<div class="lg:col-span-4 p-4 border-b lg:border-b-0 lg:border-r border-line">
-				<h2 class="text-xs font-semibold text-ink mb-3">Add monitor</h2>
-				<form method="POST" action="/probes" class="space-y-2.5 text-xs">
-					<input type="text" name="name" required placeholder="Monitor name" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
-					<div class="grid grid-cols-2 gap-2">
-						<input type="text" name="group_name" value="infrastructure" placeholder="Group" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-						<select name="kind" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
-							<option value="tcp">TCP port</option>
-							<option value="http">HTTP / HTTPS</option>
-							<option value="icmp">ICMP ping</option>
-						</select>
-					</div>
-					<input type="text" name="target" required placeholder="host:port or https://..." class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-					<div class="grid grid-cols-3 gap-2">
-						<div>
-							<label class="block text-[11px] text-mute mb-0.5">Interval (s)</label>
-							<input type="number" name="interval_sec" value="30" min="5" class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono tabular text-ink"/>
+		<div class="lists">
+			@listHead("Monitors", "Backplane checks these addresses and tells you when one stops answering.") {
+				if len(probes) > 0 {
+					<form method="POST" action="/probes/run-all">
+						<button type="submit" class="btn">Check all now</button>
+					</form>
+				}
+			}
+			<div class="watch">
+				<div class="watch-main">
+					// Signals about alerts make this fetch itself again, like the count on the Home entry.
+					<section
+						id="probe-problems"
+						aria-label="Open problems"
+						hx-get="/probes"
+						hx-select="#probe-problems"
+						hx-trigger="backplane:home from:body delay:300ms"
+						hx-swap="outerMorph"
+					>
+						@probeProblems(probes, alerts)
+					</section>
+					<section>
+						<div
+							id="probes-grid"
+							hx-get="/probes/fragment"
+							hx-trigger="backplane:refresh from:body"
+							hx-swap="innerMorph"
+						>
+							@ProbesListFragment(probes)
 						</div>
-						<div>
-							<label class="block text-[11px] text-mute mb-0.5">HTTP status</label>
-							<input type="number" name="expected_status" value="200" min="100" max="599" class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono tabular text-ink"/>
-						</div>
-						<div>
-							<label class="block text-[11px] text-mute mb-0.5">Alert after</label>
-							<input type="number" name="fail_threshold" value="2" min="1" max="20" title="Consecutive failures before opening incident" class="w-full rounded border border-line bg-well px-2 py-1.5 font-mono tabular text-ink"/>
-						</div>
-					</div>
-					<label class="flex items-center gap-2 text-mute cursor-pointer">
-						<input type="checkbox" name="insecure_tls" value="1"/>
-						<span>Skip TLS verification (self-signed LAN certs)</span>
-					</label>
-					<select name="device_id" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
-						<option value="">Attach to rack device (optional)</option>
-						for _, d := range devices {
-							<option value={ strconv.FormatInt(d.ID, 10) }>{ d.Name }</option>
-						}
-					</select>
-					<button type="submit" class="w-full rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-accent-hover cursor-pointer">Add monitor</button>
-				</form>
-			</div>
-			<!-- Notifications -->
-			<div class="lg:col-span-4 p-4 border-b lg:border-b-0 lg:border-r border-line">
-				<h2 class="text-xs font-semibold text-ink mb-3">Notifications</h2>
-				if len(webhooks) > 0 {
-					<div class="divide-y divide-line rounded border border-line bg-well/60 mb-3 text-xs">
-						for _, w := range webhooks {
-							<div class="flex items-center justify-between gap-2 px-2.5 py-2">
-								<div class="min-w-0 truncate">
-									<span class="font-medium text-ink">{ w.Name }</span>
-									<span class="font-mono text-[10px] text-mute ml-2">{ w.Kind }</span>
-									if w.LastError != "" {
-										<div class="text-[11px] text-bad truncate" title={ w.LastError }>
-											if w.Pending > 0 {
-												Not delivered, retrying ({ strconv.Itoa(w.Pending) } waiting): { w.LastError }
-											} else {
-												Last notification failed: { w.LastError }
+						<details id="add-probe" class="adder mt-3">
+							<summary class={ "btn", templ.KV("btn-add", len(probes) > 0), templ.KV("btn-primary", len(probes) == 0) }>
+								if len(probes) == 0 {
+									Add the first monitor
+								} else {
+									Add a monitor
+								}
+							</summary>
+							<form method="POST" action="/probes" class="slab-body">
+								@probeFields(store.Probe{GroupName: "infrastructure", Kind: "tcp", IntervalSec: 30, ExpectedStatus: 200, FailThreshold: 2})
+								<div class="slab-fields">
+									@listField("Belongs to this device in a rack") {
+										<select name="device_id" class="field">
+											<option value="">None</option>
+											for _, d := range devices {
+												<option value={ strconv.FormatInt(d.ID, 10) }>{ d.Name }</option>
+											}
+										</select>
+									}
+								</div>
+								<div>
+									<button type="submit" class="btn btn-primary">Add monitor</button>
+								</div>
+							</form>
+						</details>
+					</section>
+				</div>
+				<div class="watch-side">
+					<section>
+						<h2 class="list-title">Where alerts go</h2>
+						if len(webhooks) == 0 {
+							<p class="mb-3 text-mute">Alerts only show up in Backplane. Add a place to get them on your phone too.</p>
+						} else {
+							<ul class="asks slabs">
+								for _, w := range webhooks {
+									<li class="slab slab-target">
+										if w.LastError != "" {
+											@lamp("bad")
+										} else {
+											@lamp("ok")
+										}
+										<div class="min-w-0">
+											<strong class="slab-name">{ w.Name }</strong>
+											<p class="slab-more">{ webhookKind(w.Kind) }</p>
+											if w.LastError != "" {
+												<p class="slab-more text-bad">
+													if w.Pending > 0 {
+														Not delivered, retrying ({ strconv.Itoa(w.Pending) } waiting): { w.LastError }
+													} else {
+														Last notification failed: { w.LastError }
+													}
+												</p>
 											}
 										</div>
-									}
-								</div>
-								<div class="flex items-center gap-1.5 shrink-0">
-									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/webhooks/%d/test", w.ID)) }>
-										<button type="submit" class="rounded border border-line bg-panel px-2 py-0.5 text-[10px] text-mute hover:text-ink cursor-pointer">Test</button>
-									</form>
-									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/webhooks/%d/delete", w.ID)) }>
-										<button type="submit" class="text-faint hover:text-bad cursor-pointer px-0.5">×</button>
-									</form>
-								</div>
-							</div>
+										<div class="slab-end">
+											<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/webhooks/%d/test", w.ID)) }>
+												<button type="submit" class="btn btn-small text-mute hover:text-ink" aria-label={ "Send a test to " + w.Name }>Send a test</button>
+											</form>
+											<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/webhooks/%d/delete", w.ID)) } data-confirm={ fmt.Sprintf("Stop sending alerts to %s?", w.Name) }>
+												<button type="submit" class="btn btn-small text-mute hover:text-ink" aria-label={ "Remove " + w.Name }>Remove</button>
+											</form>
+										</div>
+									</li>
+								}
+							</ul>
 						}
-					</div>
-				}
-				<form method="POST" action="/alerts/webhooks" class="space-y-2 text-xs">
-					<div class="grid grid-cols-2 gap-2">
-						<input type="text" name="name" required placeholder="Channel name" class="rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
-						<select name="kind" class="rounded border border-line bg-well px-2.5 py-1.5 text-ink">
-							<option value="discord">Discord</option>
-							<option value="generic">JSON webhook</option>
-						</select>
-					</div>
-					<input type="url" name="url" required placeholder="https://discord.com/api/webhooks/..." class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-					<button type="submit" class="w-full rounded border border-line-strong bg-raised px-3 py-1.5 font-medium text-ink hover:border-accent cursor-pointer">Add notification target</button>
-				</form>
-			</div>
-			<!-- Recent Incidents -->
-			<div class="lg:col-span-4 p-4">
-				<h2 class="text-xs font-semibold text-ink mb-3">Incidents &amp; alerts</h2>
-				if len(alerts) == 0 {
-					<p class="text-xs text-mute">No state changes or outages recorded.</p>
-				} else {
-					<div class="max-h-72 overflow-y-auto divide-y divide-line text-xs">
-						for _, a := range alerts {
-							<div class="py-2">
-								<div class="flex items-center justify-between gap-2">
-									<div class="flex items-center gap-1.5 min-w-0">
-										if a.ResolvedAt != nil {
-											<span class="rounded border border-good/35 bg-good/10 px-1.5 py-0.5 font-mono text-[9px] text-good shrink-0">RESOLVED</span>
-										} else {
-											<span class="rounded border border-bad/45 bg-bad/15 px-1.5 py-0.5 font-mono text-[9px] text-bad shrink-0">OPEN</span>
-										}
-										<span class={ alertSeverityClass(a.Severity) + " truncate" }>{ a.Title }</span>
-									</div>
-									if !a.Acknowledged {
-										<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/%d/ack", a.ID)) }>
-											<button type="submit" class="text-[11px] text-accent hover:underline cursor-pointer shrink-0">Ack</button>
-										</form>
-									}
+						<details id="add-webhook" class="adder mt-3">
+							<summary class="btn btn-add">Add a place for alerts</summary>
+							<form method="POST" action="/alerts/webhooks" class="slab-body">
+								@listField("Name") {
+									<input type="text" name="name" required placeholder="Phone" class="field"/>
+								}
+								@listField("Kind") {
+									<select name="kind" class="field">
+										<option value="discord">Discord</option>
+										<option value="generic">JSON webhook</option>
+									</select>
+								}
+								@listField("Webhook address") {
+									<input type="url" name="url" required placeholder="https://discord.com/api/webhooks/..." class="field"/>
+								}
+								<div>
+									<button type="submit" class="btn btn-primary">Add</button>
 								</div>
-								<div class="font-mono text-[11px] text-mute mt-0.5">{ a.Message }</div>
-							</div>
-						}
-					</div>
-				}
+							</form>
+						</details>
+					</section>
+					if past := pastAlerts(alerts); len(past) > 0 {
+						<section>
+							<h2 class="list-title">Earlier</h2>
+							<ul class="grid max-h-96 gap-3 overflow-y-auto">
+								for _, a := range past {
+									<li title={ a.Message }>
+										{ a.Title }
+										<p class="slab-more tabular">
+											<span>{ sentence(listWhen(a.CreatedAt)) }</span>
+											if a.ResolvedAt != nil {
+												<span>Over after { spell(a.ResolvedAt.Sub(a.CreatedAt)) }</span>
+											}
+										</p>
+									</li>
+								}
+							</ul>
+						</section>
+					}
+				</div>
 			</div>
 		</div>
 	}
 }
 
+templ probeProblems(probes []ProbeCardData, alerts []store.AlertEvent) {
+	if open := openAlerts(alerts); len(open) > 0 {
+		<h2 class="list-title">Open problems</h2>
+		<ul class="asks slabs">
+			for _, a := range open {
+				{{ title, detail := problemText(a, probes) }}
+				<li id={ fmt.Sprintf("alert-%d", a.ID) }>
+					<div class="ask">
+						if a.Severity == "critical" {
+							@lamp("bad")
+						} else {
+							@lamp("wait")
+						}
+						<div class="ask-text">
+							<strong>{ title }</strong>
+							<p>{ detail }</p>
+							<p>Since { listWhen(a.CreatedAt) }</p>
+						</div>
+						<div class="ask-actions">
+							if a.Acknowledged {
+								<span class="text-mute">You're on it</span>
+							} else {
+								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/alerts/%d/ack", a.ID)) }>
+									<button type="submit" class="btn">I'm on it</button>
+								</form>
+							}
+						</div>
+					</div>
+				</li>
+			}
+		</ul>
+	} else if len(probes) > 0 {
+		<p class="text-mute">No open problems.</p>
+	}
+}
+
 templ ProbesListFragment(probes []ProbeCardData) {
 	if len(probes) == 0 {
-		<div class="rounded-md border border-dashed border-line-strong bg-panel/60 p-8 text-center text-sm text-mute">
-			No monitors configured yet.
-		</div>
+		<h2 class="list-title">Nothing is watched yet</h2>
+		<p class="max-w-[60ch] text-mute">A monitor checks a web page, a port or a ping every few seconds. When it fails a few times in a row, you get an alert.</p>
 	} else {
-		<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-			for _, pc := range probes {
-				<div class="rounded-md border border-line bg-panel p-4 flex flex-col justify-between gap-3">
-					<div class="flex items-start justify-between gap-2">
-						<div class="min-w-0">
-							<div class="flex items-center gap-2">
-								<span class={ probeDotClass(pc.Probe.LastStatus, pc.Probe.Enabled) }></span>
-								<span class="font-semibold text-sm text-ink truncate">{ pc.Probe.Name }</span>
-							</div>
-							<div class="font-mono text-[11px] text-mute truncate mt-1">
-								{ pc.Probe.Target }
-								<span class="ml-2 text-faint">{ pc.Probe.Kind }</span>
-								<span class="ml-2 text-faint">{ pc.Probe.GroupName }</span>
-								if pc.Probe.DeviceName != "" {
-									<span class="ml-2 text-accent">{ pc.Probe.DeviceName }</span>
-								}
-							</div>
-						</div>
-						<div class="flex items-center gap-1 shrink-0 text-[11px]">
-							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/probes/%d/toggle", pc.Probe.ID)) }>
-								<button type="submit" class="rounded border border-line bg-well px-2 py-0.5 text-mute hover:text-ink cursor-pointer">
-									if pc.Probe.Enabled {
-										Pause
-									} else {
-										Resume
-									}
-								</button>
-							</form>
-							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/probes/%d/delete", pc.Probe.ID)) }>
-								<button type="submit" class="rounded px-1.5 py-0.5 text-faint hover:text-bad cursor-pointer" title="Delete monitor">×</button>
-							</form>
-						</div>
-					</div>
-					if pc.Probe.LastError != "" && pc.Probe.LastStatus != "up" {
-						<div class="rounded border border-bad/40 bg-bad/10 px-2.5 py-1.5 font-mono text-[10.5px] text-red-200 truncate" title={ pc.Probe.LastError }>
-							{ pc.Probe.LastError }
-						</div>
-					}
-					if len(pc.Samples) > 1 {
-						<svg viewBox="0 0 240 34" class="w-full h-8 overflow-visible">
-							<polyline
-								fill="none"
-								stroke="#2f7cf6"
-								stroke-width="1.5"
-								points={ SparklinePoints(pc.Samples, 240, 34) }
-							></polyline>
-						</svg>
-					}
-					<div class="flex items-center justify-between border-t border-line pt-2.5 font-mono text-[11px] tabular">
-						<span>
-							if pc.Probe.LastStatus == "up" {
-								<span class="text-good font-medium">Up</span>
-								<span class="text-mute ml-2">{ fmt.Sprintf("%.1f ms", pc.Probe.LastRTTMS) }</span>
-							} else if pc.Probe.LastStatus == "degraded" {
-								<span class="text-warn font-medium">Degraded</span>
-								<span class="text-mute ml-2">{ fmt.Sprintf("%.0f%% loss", pc.Probe.LastLossPct) }</span>
-							} else if pc.Probe.LastStatus == "down" {
-								<span class="text-bad font-medium">Down</span>
-								if pc.Probe.ConsecutiveFailures > 0 {
-									<span class="text-mute ml-1.5">({ fmt.Sprintf("%d/%d", pc.Probe.ConsecutiveFailures, max(1, pc.Probe.FailThreshold)) })</span>
-								}
-							} else {
-								<span class="text-mute">Pending</span>
-							}
-						</span>
-						<span class="text-mute">
-							if pc.Probe.Uptime24hPct >= 0 {
-								{ fmt.Sprintf("24h %.1f%%", pc.Probe.Uptime24hPct) }
-							} else {
-								—
-							}
-						</span>
-					</div>
-					<details class="border-t border-line/60 pt-2">
-						<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Edit monitor</summary>
-						<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/probes/%d/update", pc.Probe.ID)) } class="mt-2 space-y-2 text-xs">
-							<input type="text" name="name" value={ pc.Probe.Name } required class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
-							<div class="grid grid-cols-2 gap-1.5">
-								<input type="text" name="group_name" value={ pc.Probe.GroupName } class="rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-								<select name="kind" class="rounded border border-line bg-well px-2 py-1 text-ink">
-									<option value="tcp" selected?={ pc.Probe.Kind == "tcp" }>TCP</option>
-									<option value="http" selected?={ pc.Probe.Kind == "http" }>HTTP</option>
-									<option value="icmp" selected?={ pc.Probe.Kind == "icmp" }>ICMP</option>
-								</select>
-							</div>
-							<input type="text" name="target" value={ pc.Probe.Target } required class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-							<div class="grid grid-cols-3 gap-1.5 font-mono">
-								<input type="number" name="interval_sec" value={ strconv.Itoa(pc.Probe.IntervalSec) } min="5" title="Interval (sec)" class="rounded border border-line bg-well px-2 py-1 text-ink"/>
-								<input type="number" name="expected_status" value={ strconv.Itoa(pc.Probe.ExpectedStatus) } min="100" max="599" title="Expected HTTP status" class="rounded border border-line bg-well px-2 py-1 text-ink"/>
-								<input type="number" name="fail_threshold" value={ strconv.Itoa(max(1, pc.Probe.FailThreshold)) } min="1" max="20" title="Fail threshold" class="rounded border border-line bg-well px-2 py-1 text-ink"/>
-							</div>
-							<div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-								<div class="flex items-center gap-3 text-[11px]">
-									<label class="flex items-center gap-1 text-mute cursor-pointer">
-										<input type="checkbox" name="enabled" value="1" checked?={ pc.Probe.Enabled }/>
-										<span>Enabled</span>
-									</label>
-									<label class="flex items-center gap-1 text-mute cursor-pointer">
-										<input type="checkbox" name="insecure_tls" value="1" checked?={ pc.Probe.InsecureTLS }/>
-										<span>Skip TLS</span>
-									</label>
-								</div>
-								<button type="submit" class="rounded bg-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-accent-hover cursor-pointer">Save</button>
-							</div>
-						</form>
-					</details>
-				</div>
-			}
+		<div class="flex items-baseline justify-between gap-4">
+			<h2 class="list-title">Watched</h2>
+			<span class="text-xs text-mute">Uptime of the last 24 hours</span>
 		</div>
+		<ul class="asks slabs">
+			for _, pc := range byUrgency(probes) {
+				<li id={ fmt.Sprintf("probe-%d", pc.Probe.ID) }>
+					@probeRow(pc)
+				</li>
+			}
+		</ul>
 	}
+}
+
+templ probeRow(pc ProbeCardData) {
+	{{ p := pc.Probe }}
+	{{ light, state := probeState(pc) }}
+	{{ formID := fmt.Sprintf("probe-%d-form", p.ID) }}
+	<details id={ fmt.Sprintf("probe-%d-edit", p.ID) }>
+		<summary class="slab slab-probe">
+			@lamp(light)
+			<div class="slab-main">
+				<strong class="slab-name">{ p.Name }</strong>
+				<p class="slab-more">
+					<span>{ probeTarget(p) }</span>
+					if p.DeviceName != "" {
+						<span>{ p.DeviceName }</span>
+					}
+					<span>{ p.GroupName }</span>
+				</p>
+			</div>
+			<div class="slab-state">
+				<p title={ p.LastError } class={ templ.KV("text-bad", light == "bad"), templ.KV("text-warn", light == "wait"), templ.KV("text-mute", light == "off") }>{ state }</p>
+				// Later than this, it is an open problem, which says why.
+				if (light == "bad" || light == "wait") && p.ConsecutiveFailures < p.FailThreshold {
+					<p class="slab-more">{ fmt.Sprintf("Alert after %d in a row, now %d. ", p.FailThreshold, p.ConsecutiveFailures) }{ plainError(p.LastError) }</p>
+				}
+			</div>
+			<div class="slab-history">
+				if len(pc.Samples) > 1 {
+					@probeHistory(pc.Samples)
+				}
+			</div>
+			<span class="slab-uptime tabular">
+				if p.Uptime24hPct >= 0 {
+					{ uptimePct(p.Uptime24hPct) }
+				}
+			</span>
+			@chevron("slab-chevron")
+		</summary>
+		<div class="slab-body">
+			<form id={ formID } method="POST" action={ templ.SafeURL(fmt.Sprintf("/probes/%d/update", p.ID)) } class="contents">
+				// Saving would drop these if they weren't sent along.
+				if p.Enabled {
+					<input type="hidden" name="enabled" value="1"/>
+				}
+				if p.DeviceID != nil {
+					<input type="hidden" name="device_id" value={ strconv.FormatInt(*p.DeviceID, 10) }/>
+				}
+				@probeFields(p)
+			</form>
+			<div class="list-actions">
+				<button type="submit" form={ formID } class="btn btn-primary">Save</button>
+				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/probes/%d/toggle", p.ID)) }>
+					<button type="submit" class="btn">
+						if p.Enabled {
+							Pause
+						} else {
+							Resume
+						}
+					</button>
+				</form>
+				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/probes/%d/delete", p.ID)) } data-confirm={ fmt.Sprintf("Delete the monitor %s and its history?", p.Name) } class="ml-auto">
+					<button type="submit" class="btn btn-danger">Delete</button>
+				</form>
+			</div>
+		</div>
+	</details>
+}
+
+// probeFields are the settings that a new monitor and an existing one have in common.
+templ probeFields(p store.Probe) {
+	<div class="slab-fields slab-fields-wide">
+		@listField("Name") {
+			<input type="text" name="name" value={ p.Name } required class="field"/>
+		}
+		@listField("Group") {
+			<input type="text" name="group_name" value={ p.GroupName } class="field"/>
+		}
+		@listField("Check") {
+			<select name="kind" class="field">
+				<option value="tcp" selected?={ p.Kind == "tcp" }>TCP port</option>
+				<option value="http" selected?={ p.Kind == "http" }>Web page (HTTP)</option>
+				<option value="icmp" selected?={ p.Kind == "icmp" }>Ping (ICMP)</option>
+			</select>
+		}
+		@listField("Address") {
+			<input type="text" name="target" value={ p.Target } required placeholder="host:port or https://..." class="field"/>
+		}
+	</div>
+	<div class="slab-fields">
+		@listField("Check every (seconds)") {
+			<input type="number" name="interval_sec" value={ strconv.Itoa(p.IntervalSec) } min="5" class="field tabular"/>
+		}
+		@listField("Alert after failures in a row") {
+			<input type="number" name="fail_threshold" value={ strconv.Itoa(max(1, p.FailThreshold)) } min="1" max="20" class="field tabular"/>
+		}
+		@listField("Web pages answer with status") {
+			<input type="number" name="expected_status" value={ strconv.Itoa(p.ExpectedStatus) } min="100" max="599" class="field tabular"/>
+		}
+	</div>
+	@listCheckbox("insecure_tls", "Accept a self-signed certificate", p.InsecureTLS)
+}
+
+// probeHistory draws the latest checks, newest on the right: how long each took, or that it failed.
+templ probeHistory(samples []store.ProbeResult) {
+	<svg viewBox="0 0 120 22" width="120" height="22" role="img" aria-label={ historyLabel(samples) }>
+		for _, b := range historyBars(samples) {
+			<rect x={ strconv.Itoa(b.x) } y={ strconv.Itoa(22 - b.height) } width="3" height={ strconv.Itoa(b.height) } class={ b.class }></rect>
+		}
+	</svg>
+}
+
+type historyBar struct {
+	x, height int
+	class     string
+}
+
+func historyBars(samples []store.ProbeResult) []historyBar {
+	const slots = 30
+	samples = samples[max(0, len(samples)-slots):]
+	slowest := 1.0
+	for _, s := range samples {
+		if s.Status == "up" {
+			slowest = max(slowest, s.RTTMS)
+		}
+	}
+	bars := make([]historyBar, 0, len(samples))
+	for i, s := range samples {
+		b := historyBar{x: (slots - len(samples) + i) * 4, height: 22, class: "fill-bad"}
+		switch s.Status {
+		case "up":
+			b.height, b.class = 4+int(12*s.RTTMS/slowest), "fill-line-strong"
+		case "degraded":
+			b.class = "fill-warn"
+		}
+		bars = append(bars, b)
+	}
+	return bars
+}
+
+func historyLabel(samples []store.ProbeResult) string {
+	failed := 0
+	for _, s := range samples {
+		if s.Status != "up" {
+			failed++
+		}
+	}
+	return fmt.Sprintf("%d of the last %d checks failed", failed, len(samples))
+}
+
+// probeState is the lamp of a monitor and what its last checks found, in words.
+func probeState(pc ProbeCardData) (light, text string) {
+	p := pc.Probe
+	switch {
+	case !p.Enabled:
+		return "off", "Paused"
+	case p.BlueprintRack:
+		return "off", "Not checked while its rack is a plan"
+	}
+	switch p.LastStatus {
+	case "up":
+		if p.LastRTTMS < 10 {
+			return "ok", fmt.Sprintf("Answers in %.1f ms", p.LastRTTMS)
+		}
+		return "ok", fmt.Sprintf("Answers in %.0f ms", p.LastRTTMS)
+	case "degraded":
+		return "wait", fmt.Sprintf("%.0f%% of tries get no answer", p.LastLossPct)
+	case "down":
+		text = "Down"
+		if strings.HasPrefix(p.LastError, "HTTP ") {
+			text = "Wrong answer"
+		}
+		return "bad", text + failingFor(pc.Samples)
+	}
+	return "off", "Not checked yet"
+}
+
+// byUrgency puts what fails first and what isn't checked last. The rest keeps its order.
+func byUrgency(probes []ProbeCardData) []ProbeCardData {
+	rank := map[string]int{"bad": 0, "wait": 1, "ok": 2, "off": 3}
+	probes = slices.Clone(probes)
+	slices.SortStableFunc(probes, func(a, b ProbeCardData) int {
+		la, _ := probeState(a)
+		lb, _ := probeState(b)
+		return cmp.Compare(rank[la], rank[lb])
+	})
+	return probes
+}
+
+// plainError drops the request that a failed web check repeats in front of the reason.
+func plainError(msg string) string {
+	if strings.HasPrefix(msg, "Get \"") {
+		if _, reason, ok := strings.Cut(msg, "\": "); ok {
+			return reason
+		}
+	}
+	return msg
+}
+
+// failingFor says since when no check succeeded, as far back as the history goes.
+func failingFor(samples []store.ProbeResult) string {
+	first := len(samples)
+	for first > 0 && samples[first-1].Status != "up" {
+		first--
+	}
+	switch {
+	case first == len(samples):
+		return ""
+	case first == 0:
+		return " for at least " + spell(time.Since(samples[0].CheckedAt))
+	}
+	return " for " + spell(time.Since(samples[first].CheckedAt))
+}
+
+func probeTarget(p store.Probe) string {
+	switch p.Kind {
+	case "icmp":
+		return "Ping " + p.Target
+	case "tcp":
+		return "Port " + p.Target
+	}
+	return p.Target
+}
+
+func uptimePct(pct float64) string {
+	if pct == 100 {
+		return "100%"
+	}
+	return fmt.Sprintf("%.1f%%", min(pct, 99.9)) // anything less than all of it isn't 100
+}
+
+// problemText names an incident. A monitor's is told in its own words, which stay current.
+func problemText(a store.AlertEvent, probes []ProbeCardData) (title, detail string) {
+	for _, pc := range probes {
+		if a.SourceKey != fmt.Sprintf("probe:%d", pc.Probe.ID) || pc.Probe.LastStatus != "down" && pc.Probe.LastStatus != "degraded" {
+			continue
+		}
+		title = pc.Probe.Name + " doesn't answer"
+		if pc.Probe.LastStatus == "degraded" {
+			title = pc.Probe.Name + " answers only sometimes"
+		} else if strings.HasPrefix(pc.Probe.LastError, "HTTP ") {
+			title = pc.Probe.Name + " gives the wrong answer"
+		}
+		if pc.Probe.LastError != "" {
+			return title, plainError(pc.Probe.LastError)
+		}
+		return title, probeTarget(pc.Probe)
+	}
+	return a.Title, a.Message
+}
+
+// ongoing reports whether an alert is a problem that isn't over. One without a key is only a message.
+func ongoing(a store.AlertEvent) bool { return a.SourceKey != "" && a.ResolvedAt == nil }
+
+// openAlerts are the ongoing problems, those that nobody looks after first.
+func openAlerts(alerts []store.AlertEvent) []store.AlertEvent {
+	open := slices.DeleteFunc(slices.Clone(alerts), func(a store.AlertEvent) bool { return !ongoing(a) })
+	slices.SortStableFunc(open, func(a, b store.AlertEvent) int {
+		rank := func(a store.AlertEvent) int {
+			r := 0
+			if a.Acknowledged {
+				r += 2
+			}
+			if a.Severity != "critical" {
+				r++
+			}
+			return r
+		}
+		return rank(a) - rank(b)
+	})
+	return open
+}
+
+func pastAlerts(alerts []store.AlertEvent) []store.AlertEvent {
+	return slices.DeleteFunc(slices.Clone(alerts), ongoing)
+}
+
+func webhookKind(kind string) string {
+	if kind == "discord" {
+		return "Discord"
+	}
+	return "JSON webhook"
+}
+
+// spell writes out how long something took or takes.
+func spell(d time.Duration) string {
+	n, unit := int(d/time.Second), "second"
+	switch {
+	case d >= 48*time.Hour:
+		n, unit = int(d/(24*time.Hour)), "day"
+	case d >= time.Hour:
+		n, unit = int(d/time.Hour), "hour"
+	case d >= time.Minute:
+		n, unit = int(d/time.Minute), "minute"
+	}
+	if n == 1 {
+		return "1 " + unit
+	}
+	return fmt.Sprintf("%d %ss", max(n, 0), unit)
 }
 
 func probeDotClass(status string, enabled bool) string {
@@ -277,11 +518,11 @@ func probeDotClass(status string, enabled bool) string {
 	}
 	switch status {
 	case "up":
-		return "h-2 w-2 rounded-full bg-good shadow-[0_0_6px_#22c55e] shrink-0"
+		return "h-2 w-2 rounded-full bg-good shrink-0"
 	case "degraded":
-		return "h-2 w-2 rounded-full bg-warn shadow-[0_0_6px_#f59e0b] shrink-0"
+		return "h-2 w-2 rounded-full bg-warn shrink-0"
 	case "down":
-		return "h-2 w-2 rounded-full bg-bad shadow-[0_0_6px_#ef4444] shrink-0"
+		return "h-2 w-2 rounded-full bg-bad shrink-0"
 	default:
 		return "h-2 w-2 rounded-full bg-faint shrink-0"
 	}

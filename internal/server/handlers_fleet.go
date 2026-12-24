@@ -189,7 +189,7 @@ func (s *Server) handleFleetUpdateHost(w http.ResponseWriter, r *http.Request) {
 	if rawPort := strings.TrimSpace(r.FormValue("ssh_port")); rawPort != "" {
 		p, err := strconv.Atoi(rawPort)
 		if err != nil {
-			redirectWithMsg(w, r, machineURL(hostID), "err", "Invalid SSH port")
+			redirectWithMsg(w, r, machineURL(hostID), "err", "The SSH port has to be a number from 1 to 65535")
 			return
 		}
 		port = p
@@ -216,7 +216,7 @@ func (s *Server) handleFleetUpdateHost(w http.ResponseWriter, r *http.Request) {
 	if rawDev := strings.TrimSpace(r.FormValue("device_id")); rawDev != "" {
 		id, err := parseID(rawDev)
 		if err != nil || id <= 0 {
-			redirectWithMsg(w, r, machineURL(hostID), "err", "Invalid linked device")
+			redirectWithMsg(w, r, machineURL(hostID), "err", "This rack device is gone")
 			return
 		}
 		devID = &id
@@ -278,7 +278,7 @@ func (s *Server) handleFleetDeleteHost(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAuditBestEffort(r.Context(), sess.Username, "fleet_delete_host", "managed_host", host.Name, host.Address, "ok")
 	s.broker.Publish("fleet", fmt.Sprintf("host:%d:deleted", hostID))
-	redirectWithMsg(w, r, "/", "ok", "Deleted host "+host.Name)
+	redirectWithMsg(w, r, "/", "ok", "Removed "+host.Name)
 }
 
 func (s *Server) handleFleetReconcileHost(w http.ResponseWriter, r *http.Request) {

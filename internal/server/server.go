@@ -402,7 +402,7 @@ func (s *Server) waiting(r *http.Request) int {
 	if err != nil {
 		s.logger.Warn("count what needs the user", "err", err)
 	}
-	return len(data.Asks)
+	return waiting(data)
 }
 
 func (s *Server) handleHomeBadge(w http.ResponseWriter, r *http.Request) {
@@ -542,7 +542,7 @@ func (s *Server) handleAuditPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.AuditPage(s.pageMeta(r, "Audit Log", "audit"), entries))
+	s.render(w, r, http.StatusOK, views.AuditPage(s.pageMeta(r, "Activity", "audit"), entries))
 }
 
 func parseID(raw string) (int64, error) {

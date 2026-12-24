@@ -117,7 +117,7 @@ func (s *Server) handleUpdateDashboard(w http.ResponseWriter, r *http.Request) {
 	// Notify any open kiosk SSE streams to re-check is_public / access_token immediately.
 	s.broker.Publish(fmt.Sprintf("dashboard-auth:%d", id), "recheck")
 	s.broker.Publish(fmt.Sprintf("dashboard:%d", id), "updated")
-	redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", id), "ok", "Dashboard settings saved")
+	redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", id), "ok", "Dashboard saved")
 }
 
 func (s *Server) handleDeleteDashboard(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +131,7 @@ func (s *Server) handleDeleteDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.broker.Publish(fmt.Sprintf("dashboard-auth:%d", id), "deleted")
-	redirectWithMsg(w, r, "/dashboards", "ok", "Dashboard deleted")
+	redirectWithMsg(w, r, "/dashboards", "ok", "Dashboard removed")
 }
 
 func parseQuickLinksLines(raw string) []views.QuickLink {
@@ -321,7 +321,7 @@ func (s *Server) handleUpdateWidget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.broker.Publish(fmt.Sprintf("dashboard:%d", dashID), "updated")
-	redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", dashID), "ok", "Updated widget "+title)
+	redirectWithMsg(w, r, fmt.Sprintf("/dashboards/%d", dashID), "ok", "Saved "+title)
 }
 
 func (s *Server) handleMoveWidget(w http.ResponseWriter, r *http.Request) {
@@ -512,24 +512,24 @@ func (s *Server) resolveWidget(ctx context.Context, w store.DashboardWidget) vie
 			}
 		}
 		if rackID == 0 {
-			out.ErrorMsg = "No rack selected"
+			out.ErrorMsg = "No rack chosen yet"
 			return out
 		}
 		rd, err := s.loadRackViewData(ctx, rackID, "front", true, true)
 		if err != nil {
-			out.ErrorMsg = "Rack not found"
+			out.ErrorMsg = "This rack is gone"
 			return out
 		}
 		out.RackData = &rd
 
 	case "device_ports":
 		if cfg.DeviceID == 0 {
-			out.ErrorMsg = "No switch/device selected"
+			out.ErrorMsg = "No device chosen yet"
 			return out
 		}
 		dev, err := s.store.GetDevice(ctx, cfg.DeviceID)
 		if err != nil {
-			out.ErrorMsg = "Device not found"
+			out.ErrorMsg = "This device is gone"
 			return out
 		}
 		ports, _ := s.store.ListDevicePorts(ctx, dev.ID)
@@ -618,10 +618,10 @@ func (s *Server) evaluateMetric(ctx context.Context, cfg widgetConfig) *views.Me
 	switch cfg.Metric {
 	case "rack_poe_w":
 		if cfg.RackID == 0 {
-			return &views.MetricTileData{Value: "—", Sublabel: "No rack selected", Status: "neutral"}
+			return &views.MetricTileData{Value: "—", Sublabel: "No rack chosen yet", Status: "neutral"}
 		}
 		if s.isRackBlueprint(ctx, cfg.RackID) {
-			return &views.MetricTileData{Value: "—", Sublabel: "Blueprint rack (static plan)", Status: "neutral"}
+			return &views.MetricTileData{Value: "—", Sublabel: "Blueprint, without live data", Status: "neutral"}
 		}
 		devs, _ := s.store.ListRackDevices(ctx, cfg.RackID)
 		live := s.ints.Live().LoadRackLiveState(devs, nil)
@@ -637,21 +637,21 @@ func (s *Server) evaluateMetric(ctx context.Context, cfg widgetConfig) *views.Me
 			if s.isAnyIntegrationWarmingUp(ctx, devs) {
 				return &views.MetricTileData{Value: "SYNCING", Sublabel: "Waiting for first poll", Status: "neutral"}
 			}
-			return &views.MetricTileData{Value: "—", Sublabel: "PoE watts unavailable (v1 API)", Status: "neutral"}
+			return &views.MetricTileData{Value: "—", Sublabel: "Needs the controller's user name and password", Status: "neutral"}
 		}
 		return &views.MetricTileData{
 			Value:    fmt.Sprintf("%.1f W", total),
-			Sublabel: "Active PoE draw",
+			Sublabel: "Power over Ethernet",
 			Status:   evalStatus(total),
 		}
 
 	case "device_cpu", "device_mem", "device_rx":
 		if cfg.DeviceID == 0 {
-			return &views.MetricTileData{Value: "—", Sublabel: "No device selected", Status: "neutral"}
+			return &views.MetricTileData{Value: "—", Sublabel: "No device chosen yet", Status: "neutral"}
 		}
 		dev, err := s.store.GetDevice(ctx, cfg.DeviceID)
 		if err != nil {
-			return &views.MetricTileData{Value: "N/A", Sublabel: "Device missing", Status: "danger"}
+			return &views.MetricTileData{Value: "N/A", Sublabel: "This device is gone", Status: "danger"}
 		}
 		if s.isRackBlueprint(ctx, dev.RackID) {
 			return &views.MetricTileData{Value: "—", Sublabel: dev.Name + " (Blueprint)", Status: "neutral"}
@@ -666,12 +666,12 @@ func (s *Server) evaluateMetric(ctx context.Context, cfg widgetConfig) *views.Me
 		}
 		switch cfg.Metric {
 		case "device_cpu":
-			return &views.MetricTileData{Value: fmt.Sprintf("%.1f%%", ld.CPUPct), Sublabel: dev.Name + " CPU", Status: evalStatus(ld.CPUPct)}
+			return &views.MetricTileData{Value: fmt.Sprintf("%.1f%%", ld.CPUPct), Sublabel: "Processor of " + dev.Name, Status: evalStatus(ld.CPUPct)}
 		case "device_mem":
-			return &views.MetricTileData{Value: fmt.Sprintf("%.1f%%", ld.MemPct), Sublabel: dev.Name + " RAM", Status: evalStatus(ld.MemPct)}
+			return &views.MetricTileData{Value: fmt.Sprintf("%.1f%%", ld.MemPct), Sublabel: "Memory of " + dev.Name, Status: evalStatus(ld.MemPct)}
 		default:
 			mbps := float64(ld.UplinkRxBps) / 1_000_000.0
-			return &views.MetricTileData{Value: views.FormatBps(ld.UplinkRxBps), Sublabel: dev.Name + " Uplink Rx", Status: evalStatus(mbps)}
+			return &views.MetricTileData{Value: views.FormatBps(ld.UplinkRxBps), Sublabel: "Into " + dev.Name, Status: evalStatus(mbps)}
 		}
 
 	case "probes_up":
@@ -692,11 +692,11 @@ func (s *Server) evaluateMetric(ctx context.Context, cfg widgetConfig) *views.Me
 		}
 		return &views.MetricTileData{
 			Value:    fmt.Sprintf("%d / %d", up, total),
-			Sublabel: "Enabled probes healthy",
+			Sublabel: "Services that answer",
 			Status:   st,
 		}
 
 	default:
-		return &views.MetricTileData{Value: "—", Sublabel: "Unconfigured metric", Status: "neutral"}
+		return &views.MetricTileData{Value: "—", Sublabel: "No number chosen yet", Status: "neutral"}
 	}
 }

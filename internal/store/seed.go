@@ -620,11 +620,11 @@ func (s *Store) SeedDemoData(ctx context.Context) error {
 		FailThreshold: 2, DeviceID: &udm.ID, Enabled: false,
 	})
 
-	// Seed a private Rack Monitor dashboard (operators can toggle Public Kiosk when ready).
+	// Seed a private Rack Monitor dashboard (it can be made public in its settings).
 	dash, err := s.CreateDashboard(ctx, Dashboard{
 		Name:        "Rack Monitor",
 		Slug:        "rack-monitor",
-		Description: "Sample wall display for Core Rack 01, switch ports, power, and probes. Toggle Public Kiosk in settings to expose on your LAN.",
+		Description: "A sample for a screen on the wall. To show it there, let it be seen without signing in.",
 		IsPublic:    false,
 		RefreshSec:  10,
 		Columns:     12,
@@ -637,33 +637,33 @@ func (s *Store) SeedDemoData(ctx context.Context) error {
 		probeCfg, _ := json.Marshal(map[string]any{"group": ""})
 		linksCfg, _ := json.Marshal(map[string]any{
 			"links": []map[string]string{
-				{"label": "Core Rack View", "url": fmt.Sprintf("/racks/%d", rack.ID), "desc": "Interactive U elevation"},
-				{"label": "IPAM Subnets", "url": "/ipam", "desc": "VLANs & address map"},
-				{"label": "Integrations", "url": "/integrations", "desc": "UniFi, Proxmox & TrueNAS"},
+				{"label": "Core rack", "url": fmt.Sprintf("/racks/%d", rack.ID), "desc": "What is where"},
+				{"label": "Networks", "url": "/ipam", "desc": "Which address belongs to what"},
+				{"label": "Integrations", "url": "/integrations", "desc": "UniFi, Proxmox and TrueNAS"},
 			},
 		})
 		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
-			DashboardID: dash.ID, Title: "Core Rack 01 (Live)", Kind: "rack_elevation",
+			DashboardID: dash.ID, Title: "Core Rack 01", Kind: "rack_elevation",
 			ColStart: 1, ColSpan: 6, RowStart: 1, RowSpan: 4, ConfigJSON: string(rackCfg), SortOrder: 1,
 		})
 		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
-			DashboardID: dash.ID, Title: "sw-core-24 Live Ports", Kind: "device_ports",
+			DashboardID: dash.ID, Title: "sw-core-24", Kind: "device_ports",
 			ColStart: 7, ColSpan: 6, RowStart: 1, RowSpan: 2, ConfigJSON: string(swCfg), SortOrder: 2,
 		})
 		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
-			DashboardID: dash.ID, Title: "PoE Draw", Kind: "metric_tile",
+			DashboardID: dash.ID, Title: "PoE", Kind: "metric_tile",
 			ColStart: 7, ColSpan: 3, RowStart: 3, RowSpan: 1, ConfigJSON: string(poeCfg), SortOrder: 3,
 		})
 		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
-			DashboardID: dash.ID, Title: "PVE-01 CPU", Kind: "metric_tile",
+			DashboardID: dash.ID, Title: "pve-01", Kind: "metric_tile",
 			ColStart: 10, ColSpan: 3, RowStart: 3, RowSpan: 1, ConfigJSON: string(cpuCfg), SortOrder: 4,
 		})
 		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
-			DashboardID: dash.ID, Title: "Health Probes", Kind: "probe_group",
+			DashboardID: dash.ID, Title: "Services", Kind: "probe_group",
 			ColStart: 7, ColSpan: 6, RowStart: 4, RowSpan: 2, ConfigJSON: string(probeCfg), SortOrder: 5,
 		})
 		_, _ = s.CreateDashboardWidget(ctx, DashboardWidget{
-			DashboardID: dash.ID, Title: "Quick Links", Kind: "quick_links",
+			DashboardID: dash.ID, Title: "Links", Kind: "quick_links",
 			ColStart: 1, ColSpan: 6, RowStart: 5, RowSpan: 1, ConfigJSON: string(linksCfg), SortOrder: 6,
 		})
 	}

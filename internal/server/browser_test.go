@@ -619,6 +619,9 @@ func TestBrowser(t *testing.T) {
 		if !got.Same || !got.Fresh || !got.Open || !got.Diff || !got.Focus {
 			t.Errorf("home page refresh did not morph in place: %+v", got)
 		}
+		env.exec(t, `window.__bp.swaps = 0`)
+		env.broker.Publish("live", "rack:1")
+		env.waitJS(t, `window.__bp.swaps >= 1`, "refresh after a change in a rack")
 	})
 
 	t.Run("a change can be approved after reading it", func(t *testing.T) {
@@ -636,8 +639,7 @@ func TestBrowser(t *testing.T) {
 
 	t.Run("one click updates a machine", func(t *testing.T) {
 		env.waitJS(t, `!document.querySelector('[data-state="busy"]')`, "approval finished")
-		env.exec(t, `document.querySelector('[data-machine="studio"]').open = true`)
-		env.exec(t, `[...document.querySelectorAll('[data-machine="studio"] form button')].find((b) => b.textContent.trim() === "Update now").click()`)
+		env.exec(t, `document.querySelector('[data-update="studio"] button').click()`)
 		env.waitJS(t, fmt.Sprintf(status, "studio")+` === "Updating: packages"`, "machine updating")
 		if eval[bool](t, env, `!document.getElementById("bp-confirm-modal").hidden`) {
 			t.Error("updating asked for a confirmation")
@@ -761,14 +763,21 @@ func TestBrowser(t *testing.T) {
 		}
 	})
 
-	t.Run("pages load without console or CSP errors", func(t *testing.T) {
+	t.Run("pages load without console or CSP errors and fit the window", func(t *testing.T) {
 		for _, p := range []string{"/racks", "/racks/1?face=rear", "/racks/1?face=split", "/dashboards", "/dashboards/1", "/probes", "/ipam", "/clients", "/integrations", "/templates", "/backups", "/audit", "/account", "/settings", fmt.Sprintf("/machines/%d", studio.ID), "/"} {
 			env.open(t, p)
 			want, _, _ := strings.Cut(p, "?")
 			if got := eval[string](t, env, `location.pathname`); got != want {
 				t.Errorf("open %s landed on %s", p, got)
 			}
+			for _, width := range []int64{390, 1440} {
+				env.run(t, chromedp.EmulateViewport(width, 900))
+				if got := eval[int64](t, env, `document.documentElement.scrollWidth`); got > width {
+					t.Errorf("%s is %d wide in a window of %d", p, got, width)
+				}
+			}
 		}
+		env.run(t, chromedp.ResetViewport())
 		if problems := env.takeProblems(); len(problems) > 0 {
 			t.Errorf("browser console/CSP problems:\n%s", strings.Join(problems, "\n"))
 		}

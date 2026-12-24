@@ -2,7 +2,7 @@
 
 Keeps your homelab machines up to date, and shows your racks, network and services live.
 
-![The home page with five decisions and one line per machine](docs/home.png)
+![The home page: two update buttons, the decisions that are left, and the racks with a button on each machine](docs/home.png)
 
 ![The rack studio](docs/rack-studio.png)
 
@@ -12,8 +12,8 @@ Keeps your homelab machines up to date, and shows your racks, network and servic
 
 ## Features
 
-* **Machines that stay up to date**: always-on machines update themselves every night and the others take one click, using [`arcus`](https://github.com/grunclepug/arcus) and [`tend`](https://github.com/grunclepug/tend) over SSH.
-* **A home page that asks only for decisions**: it lists what needs you, then one line per machine, and says so when nothing does.
+* **Machines that stay up to date**: **Update all** or **Update safe** (servers only) for many at once, a button on each machine, and nightly updates for those that are always on, using [`arcus`](https://github.com/grunclepug/arcus) and [`tend`](https://github.com/grunclepug/tend) over SSH.
+* **A home page that shows your racks**: every machine sits where it stands, with its state and its update button, next to the few decisions that need you.
 * **Reviews that count for every machine**: AUR changes show their diff, warnings and optional AI advice before you approve them once for all machines with [`aurlock`](https://github.com/grunclepug/aurlock).
 * **Interactive rack studio**: three-pane front, rear, and split front/rear U-elevation bench with multi-U drag-and-drop smart swap/reflow (including 1U nudging and full-depth rail preservation), top-anchored smart height resizing, resizable **rack monitors** and **rack shelves** that host attached/mounted child devices (e.g., Raspberry Pi behind a monitor or ISP modem on a shelf with clickable patchable ports and live telemetry), click-to-mount empty slots, searchable hardware palette with a custom template builder, zoom, keyboard shortcuts (`F`/`R`/`S`, `C`, `P`, `/`, `Esc`), and power/weight/space rollups.
 * **In-place live updates**: SSE signals re-render the home page, rack elevations, and inspectors with htmx morph swaps, so port LEDs, PoE badges, LCM screens, CPU/RAM bars, and probe status dots update in place without resetting zoom, selection, drag state, or patch mode.
@@ -25,7 +25,7 @@ Keeps your homelab machines up to date, and shows your racks, network and servic
 * **Opt-in live simulator**: pass `-demo` (or set `BACKPLANE_DEMO_SEED=true`) on an empty database to seed a sample 24U rack and simulated live telemetry using RFC 5737 documentation addresses.
 * **Site-scoped IPAM & VLANs**: numeric IPv4/IPv6 sorting, one-click Next Free IP allocation, in-place editing, live conflict detection without overwriting static/reserved allocations, and site-scoped reconciliation from live inventory.
 * **Health probes & incident alerting**: hybrid ICMP, TCP, and HTTP monitors with optional self-signed TLS skip, consecutive-failure flap damping, device-linked health badges in the rack elevation, and incidents for failed probes, unreachable integrations, offline devices, unhealthy storage pools, and TrueNAS's own warnings. The navigation shows how many are open. Discord or generic JSON webhooks are queued on disk and retried for up to a day, so an outage or restart doesn't lose them.
-* **Custom & public LAN kiosk dashboards**: compose live rack elevations, switch port strips, metric tiles with editable warning/danger thresholds, probe groups, IPAM summaries, and editable quick-link cards. Dashboards start private by default and can be toggled to read-only public LAN kiosks at `/d/<slug>` (with optional `?token=` and iframe support).
+* **Custom & public LAN kiosk dashboards**: compose live rack elevations, switch port strips, metric tiles with editable warning/danger thresholds, probe groups, IPAM summaries, and editable quick-link cards. Dashboards are private until you let them be seen without signing in, at `/d/<slug>` (with optional `?token=` and iframe support).
 * **Hardened session auth, idle lock, 2FA & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login, automatic idle session locking with optional quick-unlock PIN, optional RFC 6238 TOTP 2FA (inline SVG QR enrollment, single-use recovery codes, and per-action policies under `/account` for login, unlock, changes to machines, and security changes and database downloads), active session revocation, per-IP and per-user rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging with entries kept for a year.
 * **Backups, JSON export/import & SQLite snapshots**: one-click `VACUUM INTO` hot SQLite downloads, scheduled local snapshots with automatic retention pruning, a copy of the database before every schema upgrade, and portable secret-free JSON config export/import (atomic `merge` or `replace` with automatic pre-import safety snapshots) under **Backups** (`/backups`).
 * **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS (auto-detected x64/arm64 with pinned SHA-256 verification), vendored htmx 4.0.2, and SQLite via `modernc.org/sqlite`.
@@ -132,27 +132,33 @@ Backplane updates Arch, Debian and Ubuntu machines over SSH. It runs `tend`, whi
 
 ### Home Page
 
-The home page lists what needs you, most urgent first. A decision is one of these:
+Two large buttons update many machines at once. Each names the machines with updates, and those it checks first because none were known:
+
+* **Update all** updates every machine that can be updated right now. Each one looks for new updates first and installs what it finds, so that includes machines where the last check found none.
+* **Update safe** does the same but leaves out laptops and desktops, so nothing changes on a computer you may be sitting at. Without any of those there is only **Update all**.
+
+A machine is a laptop or a desktop if one of its tags or the name of its `arcus` profile has the word `laptop` or `desktop` in it, like `work-laptop` (`notebook`, `pc` and `workstation` work too). The tag `server` makes it a server whatever its profile says. You set tags in the machine's settings.
+
+Below the buttons are the decisions that are left, most urgent first:
 
 | Decision | What you can do |
 | --- | --- |
-| A problem, such as a failed update or probe | **I'm on it** takes it off the list until it ends or gets worse |
+| A problem, such as a failed update or a service that is down | **I'm on it** takes it off the list until it ends or gets worse |
 | Contact was lost during a change | **Check again**, or **Mark as settled** if a check can't tell how it ended |
 | A machine can't be checked or updated, for example because it was reinstalled or `tend` is missing | **Connect again** where that puts it right. Otherwise fix the reason it gives, then **Check again** |
 | Dotfiles with unsaved, unpushed or diverged changes | See the files, and copy the command that opens them |
 | Setup changes that `arcus` marks for review | **See the changes** opens a fresh preview, which you can apply |
 | An AUR change | **See the change** shows the diff, with **Approve** below it |
 | A service that runs an old version | **Restart** |
-| Updates that are ready | **Update now** updates all of these machines |
 | A new version of TrueNAS or Proxmox VE | **Open TrueNAS** or **Open Proxmox** leads to the page that installs it |
 
-Below that, each machine has one line. Open it for its last check and update, its own **Update now**, and the nightly switch. **Details** leads to the machine's page, with its packages, dotfiles, planned setup changes, modules, Doctor findings, jobs and settings.
+Next to them are your racks, drawn from the front with what you mounted in the [rack studio](#features). Each machine has its state and its own **Update** button. A machine belongs to the rack device of the same name, or to the one you choose in its settings, and a virtual machine is shown under its host. Laptops, desktops and everything without a place in a rack stand below. A rack where nothing is connected, such as a plan, is left out. Click a machine for its last check and update and the nightly switch. **Details** leads to its page, with its packages, dotfiles, planned setup changes, modules, Doctor findings, jobs and settings.
 
 Every machine is checked once an hour (`BACKPLANE_FLEET_POLL_INTERVAL`). One that is off is tried every minute and checked as soon as it answers. With the interval at `0`, only you and nightly updates start checks.
 
 ### TrueNAS and Proxmox VE
 
-These install their updates themselves, so Backplane only says when one is out. Every connected TrueNAS and Proxmox VE node has a line under **Other systems**, with a link to its update page and **Check again**. Backplane asks them every 30 minutes.
+These install their updates themselves, so Backplane only says when one is out. The home page shows every connected TrueNAS and Proxmox VE node in its place in the rack, or below the racks. Click one for the link to its update page and **Check again**. Backplane asks them every 30 minutes.
 
 * **TrueNAS**: needs version 25.10 or newer, and follows the update profile you chose there.
 * **Proxmox VE**: a new release, such as 9.2 to 9.3, is a decision. So is a newer kernel on a node that has been up for 30 days. Other packages are only mentioned on the line. The list Proxmox gives leaves out Debian's own packages, so Backplane never calls a node up to date.
@@ -162,7 +168,7 @@ These install their updates themselves, so Backplane only says when one is out. 
 
 ### Updating
 
-**Update now** starts at the click. It asks for a code only if you turned on 2FA for changes to machines.
+An update starts at the click, whichever button you use. It asks for a code only if you turned on 2FA for changes to machines.
 
 * If the dotfiles have unsaved or unpushed changes, or can't be fetched, only OS packages are updated.
 * `arcus` steps that need a review, and AUR changes you haven't approved, are left out.
@@ -237,15 +243,15 @@ Keep the file owned by the user Backplane runs as, then start Backplane again. S
 
 Configure, edit, and test integrations under **Settings**, **Integrations**:
 
-* **UniFi Network (v1 API)**: enter your console or self-hosted controller base URL (for example `https://gateway.example.local`) and an API key created under UniFi Network Settings > Integrations. Leave Site Ref blank (or enter `default`) to auto-resolve the site UUID. Because official v1 omits per-port PoE wattage and switch-port client mappings, you may optionally configure local controller credentials to enrich ports with live PoE watts, custom port names, VLANs, and connected clients.
-* **Proxmox VE**: enter your Proxmox base URL (for example `https://pve.example.local:8006`), token ID in Username (`user@pam!tokenname`), and token secret in API Key. To see updates, the token needs the role `PVEAuditor` on `/`. Uses `/cluster/resources` for cluster-aware node/VM/LXC discovery (filtering templates) and polls task UPIDs to confirm guest start, graceful shutdown, force stop, and reboot.
-* **TrueNAS (25.04+ / 25.10+)**: enter an `https://` or `wss://` URL (for example `https://nas.example.local`), optional Username (`auth.login_ex`), and an API key of a user with the role Readonly Admin, which includes updates. Plain `http://`/`ws://` is refused because TrueNAS 25.04+ revokes plaintext API keys. Read-only host info, ZFS pool health/capacity, and active alerts of level Warning or higher via WebSocket JSON-RPC 2.0 (`/api/current`).
-* **Prometheus / `node_exporter` (`/metrics`)**: enter an exporter base URL (for example `http://host.example.local:9100`, auto-appends `/metrics` if omitted), with optional HTTP Basic Auth (`Username` + `API key`) or Bearer token (`API key` only). Works with `node_exporter` and Telegraf's `outputs.prometheus_client`.
-* **SNMP (`v2c` / `v3`)**: enter a host or `host:161`. Choose `SNMPv2c` (community string in `API key`, defaults to `public`) or `SNMPv3` (USM username, auth protocol/passphrase, and privacy protocol/passphrase) under **SNMP v2c / v3 options**. Polls system identity, CPU/RAM, temperatures, physical interfaces (`ifXTable` 64-bit counters), PoE (`POWER-ETHERNET-MIB`), LLDP neighbors (`LLDP-MIB`), fixed disks, and UPS telemetry (`UPS-MIB`).
+* **UniFi Network (v1 API)**: enter your console or self-hosted controller base URL (for example `https://gateway.example.local`) and an API key created under UniFi Network Settings > Integrations. Leave the UniFi site under **More options** empty to find it by itself. Because official v1 omits per-port PoE wattage and switch-port client mappings, you may optionally configure local controller credentials to enrich ports with live PoE watts, custom port names, VLANs, and connected clients.
+* **Proxmox VE**: enter your Proxmox base URL (for example `https://pve.example.local:8006`), the token ID (`user@pam!tokenname`) and the token secret. To see updates, the token needs the role `PVEAuditor` on `/`. Uses `/cluster/resources` for cluster-aware node/VM/LXC discovery (filtering templates) and polls task UPIDs to confirm guest start, graceful shutdown, force stop, and reboot.
+* **TrueNAS (25.04+ / 25.10+)**: enter an `https://` or `wss://` URL (for example `https://nas.example.local`), a user name if it needs one (`auth.login_ex`), and an API key of a user with the role Readonly Admin, which includes updates. Plain `http://`/`ws://` is refused because TrueNAS 25.04+ revokes plaintext API keys. Read-only host info, ZFS pool health/capacity, and active alerts of level Warning or higher via WebSocket JSON-RPC 2.0 (`/api/current`).
+* **Prometheus / `node_exporter` (`/metrics`)**: enter an exporter base URL (for example `http://host.example.local:9100`, auto-appends `/metrics` if omitted), with a user name and password (HTTP Basic Auth) or only a token (Bearer) if it needs one. Works with `node_exporter` and Telegraf's `outputs.prometheus_client`.
+* **SNMP (`v2c` / `v3`)**: enter a host or `host:161`. Choose `v2c` with its community (`public` if you leave it empty), or `v3` with a user name and the protocols and passphrases to sign and encrypt with. Polls system identity, CPU/RAM, temperatures, physical interfaces (`ifXTable` 64-bit counters), PoE (`POWER-ETHERNET-MIB`), LLDP neighbors (`LLDP-MIB`), fixed disks, and UPS telemetry (`UPS-MIB`).
 
-## Public Kiosk Dashboards
+## Dashboards on a Wall
 
-New dashboards start **Private** by default. Any dashboard under **Dashboards** can be explicitly toggled to **Public Kiosk** so a dedicated LAN rack monitor, wall display, or iframe can open `/d/<slug>` with full read-only telemetry and no credentials. Optionally set an access token to require `/d/<slug>?token=<value>`. Public routes are strictly read-only, never render control buttons, stream topic-scoped SSE updates with automatic fallback polling, and immediately disconnect if made private or token-rotated.
+A dashboard is a page of tiles you choose under **Dashboards**. At first, only you can see it. Turn on **Show it without signing in** to open it at `/d/<slug>` on a rack monitor, a wall display or in an iframe. If you set an access token, the address needs `?token=<value>`. A public dashboard only shows things and never has a control. It updates live, and closes at once when you make it private again or change its token.
 
 ## Development
 
@@ -259,7 +265,7 @@ make test-browser  # run headless Chromium tests via chromedp (set CHROME_BIN to
 make clean         # remove bin/ and generated assets
 ```
 
-htmx 4.0.2 is vendored in `assets/htmx.min.js`, and IBM Plex Sans / IBM Plex Mono (OFL-1.1) subsets are vendored in `assets/fonts/`. The Tailwind CSS standalone CLI is downloaded into `tools/` by `make generate` with architecture detection and SHA-256 verification.
+htmx 4.0.2 is vendored in `assets/htmx.min.js`, and subsets of the fonts Saira and IBM Plex Mono are vendored in `assets/fonts/` under the SIL Open Font License ([OFL.txt](assets/fonts/OFL.txt)). The Tailwind CSS standalone CLI is downloaded into `tools/` by `make generate` with architecture detection and SHA-256 verification.
 
 ## Contributing
 

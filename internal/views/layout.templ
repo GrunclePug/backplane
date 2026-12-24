@@ -63,12 +63,16 @@ func mainColumnClass(fullBleed bool) string {
 }
 
 templ BackplaneLogoSVG() {
-	<svg width="20" height="20" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-		<rect x="1" y="1" width="16" height="16" rx="2" stroke="#8C95A3" stroke-width="1.25"></rect>
-		<rect x="3.5" y="4" width="11" height="2.6" rx="0.6" fill="#D5DAE0"></rect>
-		<rect x="3.5" y="8" width="11" height="2.6" rx="0.6" fill="#2F7CF6"></rect>
-		<rect x="3.5" y="12" width="7" height="2.2" rx="0.6" fill="#596270"></rect>
+	<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
+		<path fill="#e6f1fa" d="M1 2h20v5H1z"></path>
+		<path fill="#3fa9f5" d="M1 9h20v5H1z"></path>
+		<path fill="#5d7d99" d="M1 16h12v4H1z"></path>
 	</svg>
+}
+
+// favicon is a component because templ takes a data URL only as plain text.
+templ favicon() {
+	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Crect width='22' height='22' rx='4' fill='%230b1826'/%3E%3Cpath fill='%23e6f1fa' d='M4 5h14v3.5H4z'/%3E%3Cpath fill='%233fa9f5' d='M4 9.8h14v3.5H4z'/%3E%3Cpath fill='%235d7d99' d='M4 14.6h8.5v3H4z'/%3E%3C/svg%3E"/>
 }
 
 templ AppShell(meta PageMeta) {
@@ -78,8 +82,8 @@ templ AppShell(meta PageMeta) {
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			<meta name="htmx-config" content='{"history":"reload","noSwap":[204,304,"4xx","5xx"],"morphIgnore":["data-htmx-powered","data-ui-","open"]}'/>
-			<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect x='1' y='1' width='16' height='16' rx='2' fill='%23181b20' stroke='%238C95A3'/%3E%3Crect x='3.5' y='4' width='11' height='2.6' rx='0.6' fill='%23D5DAE0'/%3E%3Crect x='3.5' y='8' width='11' height='2.6' rx='0.6' fill='%232F7CF6'/%3E%3Crect x='3.5' y='12' width='7' height='2.2' rx='0.6' fill='%23596270'/%3E%3C/svg%3E"/>
-			<title>{ meta.Title } — backplane</title>
+			@favicon()
+			<title>{ meta.Title } | Backplane</title>
 			<link rel="stylesheet" href="/assets/app.css"/>
 			<script src="/assets/htmx.min.js" defer></script>
 			<script src="/assets/app.js" defer></script>
@@ -91,16 +95,16 @@ templ AppShell(meta PageMeta) {
 			}
 			data-idle-lock-mins={ strconv.Itoa(meta.IdleLockMinutes) }
 		>
-			<header class="md:hidden sticky top-0 z-30 flex h-12 shrink-0 items-center gap-1 border-b border-line bg-panel/95 px-3 backdrop-blur-sm">
+			<header class="md:hidden flex h-13 shrink-0 items-center gap-1 bg-well px-3">
 				<a href="/" class="mr-auto flex h-full items-center gap-2 text-ink">
 					@BackplaneLogoSVG()
-					<span class="text-sm font-semibold tracking-tight">backplane</span>
+					<span class="font-semibold">Backplane</span>
 				</a>
 				@sessionButtons()
 			</header>
 			<!-- One navigation: along the bottom on a phone, down the side on anything wider. -->
-			<nav aria-label="Primary" class="fixed inset-x-0 bottom-0 z-40 flex gap-0.5 border-t border-line bg-panel px-1 py-1 select-none md:sticky md:inset-auto md:top-0 md:h-screen md:w-[76px] md:shrink-0 md:flex-col md:gap-1 md:overflow-y-auto md:border-t-0 md:border-r md:px-1.5 md:pt-0 md:pb-2">
-				<a href="/" class="hidden md:flex -mx-1.5 mb-1.5 h-[52px] shrink-0 items-center justify-center border-b border-line hover:bg-raised/60 transition-colors" aria-label="backplane">
+			<nav aria-label="Primary" class="rail">
+				<a href="/" class="rail-logo" aria-label="Backplane">
 					@BackplaneLogoSVG()
 				</a>
 				for _, p := range navPages {
@@ -111,7 +115,7 @@ templ AppShell(meta PageMeta) {
 							if current := meta.current(p); current != "" {
 								aria-current={ current }
 							}
-							class={ navEntryClass }
+							class="rail-entry"
 						>
 							@navIcon(p.Key)
 							<span>{ p.Label }</span>
@@ -121,40 +125,25 @@ templ AppShell(meta PageMeta) {
 						</a>
 					}
 				}
-				<div class="mt-auto hidden shrink-0 flex-col gap-1 border-t border-line pt-2 md:flex">
+				<div class="rail-end">
+					if meta.SSEURL != "" {
+						<p class="rail-live" title="Whether this page updates by itself">
+							<span id="sse-status-dot" class="h-2 w-2 rounded-full bg-warn"></span>
+							<span id="sse-status-label">Connecting</span>
+						</p>
+					}
 					@sessionButtons()
 				</div>
 			</nav>
 			<!-- Main Content Column -->
 			<div class={ mainColumnClass(meta.FullBleed) }>
-				if !meta.FullBleed {
-					<header class="hidden md:flex sticky top-0 z-30 h-[52px] shrink-0 border-b border-line bg-panel/95 backdrop-blur-sm px-6 items-center justify-between gap-4 text-[13px]">
-						<div class="flex items-center gap-2 min-w-0 font-medium text-mute">
-							if meta.inSettings() {
-								<a href="/settings" class="hover:text-ink transition-colors">Settings</a>
-								<span class="text-faint" aria-hidden="true">/</span>
-							}
-							<span class="truncate text-ink">{ meta.Title }</span>
-						</div>
-						<div class="flex items-center gap-4 text-xs shrink-0">
-							if meta.SSEURL != "" {
-								<div class="flex items-center gap-1.5 text-mute" title="Whether this page updates by itself">
-									<span id="sse-status-dot" class="h-2 w-2 rounded-full bg-warn"></span>
-									<span id="sse-status-label">Connecting</span>
-								</div>
-								<span class="h-3.5 w-px bg-line"></span>
-							}
-							<a href="/account" class="text-mute hover:text-ink transition-colors">{ meta.Username }</a>
-						</div>
-					</header>
-				}
 				if meta.Flash != "" {
-					<div class="border-b border-good/30 bg-good/10 px-5 py-2 text-xs text-emerald-200 flex items-center justify-between gap-3">
+					<div class="flash" role="status">
 						<span>{ meta.Flash }</span>
 					</div>
 				}
 				if meta.FlashErr != "" {
-					<div class="border-b border-bad/40 bg-bad/15 px-5 py-2 text-xs text-red-200 flex items-center justify-between gap-3">
+					<div class="flash flash-bad" role="alert">
 						<span>{ meta.FlashErr }</span>
 					</div>
 				}
@@ -163,7 +152,10 @@ templ AppShell(meta PageMeta) {
 						{ children... }
 					</main>
 				} else {
-					<main class="flex-1 mx-auto w-full max-w-[1440px] px-5 md:px-7 py-6">
+					<main class="page">
+						if meta.inSettings() {
+							<a href="/settings" class="page-back">Settings</a>
+						}
 						{ children... }
 					</main>
 				}
@@ -172,7 +164,7 @@ templ AppShell(meta PageMeta) {
 			<div
 				id="bp-port-tooltip"
 				hidden
-				class="fixed z-50 w-64 pointer-events-none rounded-lg border border-line-strong bg-[#15181e]/98 p-2.5 shadow-2xl backdrop-blur-sm"
+				class="fixed z-50 w-64 pointer-events-none rounded bg-raised p-3 shadow-2xl"
 			></div>
 			<!-- In-App Confirmation Modal -->
 			<div
@@ -182,34 +174,25 @@ templ AppShell(meta PageMeta) {
 				aria-modal="true"
 				aria-labelledby="bp-confirm-title"
 				aria-describedby="bp-confirm-message"
-				class="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-4"
+				class="fixed inset-0 z-50 bg-well/80 flex items-center justify-center p-4"
 			>
-				<div class="w-full max-w-md rounded-lg border border-line-strong bg-panel shadow-2xl overflow-hidden">
-					<div class="border-b border-line px-4 py-3 flex items-center justify-between">
-						<h2 id="bp-confirm-title" class="text-sm font-semibold text-ink">Confirm action</h2>
-						<button type="button" data-confirm-cancel class="text-mute hover:text-ink text-sm px-1 cursor-pointer" aria-label="Close">×</button>
+				<div class="w-full max-w-md rounded-xl bg-panel shadow-2xl p-5">
+					<h2 id="bp-confirm-title" class="text-xl font-semibold text-ink">Confirm action</h2>
+					<p id="bp-confirm-message" class="mt-2 text-mute whitespace-pre-line"></p>
+					<div id="bp-confirm-totp-wrap" hidden class="mt-4">
+						<label for="bp-confirm-totp-input" class="field-label">6-digit code from your authenticator app</label>
+						<input
+							id="bp-confirm-totp-input"
+							type="text"
+							inputmode="numeric"
+							autocomplete="one-time-code"
+							placeholder="123456"
+							class="field text-xl tracking-[0.2em] tabular"
+						/>
 					</div>
-					<div class="px-4 py-4 space-y-3">
-						<p id="bp-confirm-message" class="text-sm text-ink/90 leading-relaxed whitespace-pre-line"></p>
-						<div id="bp-confirm-totp-wrap" hidden class="pt-1">
-							<label for="bp-confirm-totp-input" class="block text-xs text-mute mb-1.5">Enter 6-digit 2FA code to confirm</label>
-							<input
-								id="bp-confirm-totp-input"
-								type="text"
-								inputmode="numeric"
-								autocomplete="one-time-code"
-								placeholder="123456"
-								class="w-full rounded border border-line-strong bg-well px-3 py-2 font-mono text-sm tracking-[0.2em] text-ink focus:border-accent focus:outline-none"
-							/>
-						</div>
-					</div>
-					<div class="border-t border-line bg-well/60 px-4 py-2.5 flex items-center justify-end gap-2">
-						<button type="button" id="bp-confirm-cancel-btn" data-confirm-cancel class="rounded-md border border-line bg-raised px-3 py-1.5 text-xs font-medium text-mute hover:text-ink cursor-pointer">
-							Cancel
-						</button>
-						<button type="button" id="bp-confirm-ok" class="rounded-md bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover cursor-pointer">
-							Confirm
-						</button>
+					<div class="mt-6 flex items-center justify-end gap-2">
+						<button type="button" id="bp-confirm-cancel-btn" data-confirm-cancel class="btn">Cancel</button>
+						<button type="button" id="bp-confirm-ok" class="btn btn-primary">Confirm</button>
 					</div>
 				</div>
 			</div>
@@ -223,16 +206,14 @@ templ AppShell(meta PageMeta) {
 				class="fixed inset-0 z-[70] bp-lock-overlay flex items-center justify-center p-4"
 			>
 				@LockCard(LockViewData{
-					Username:        meta.Username,
-					Version:         meta.Version,
-					HasPIN:          meta.HasPIN,
-					PINLen:          meta.PINLen,
-					PINLockedOut:    meta.PINLockedOut,
-					TOTPConfigured:  meta.TOTPConfigured,
-					Require2FAOnly:  meta.Effective2FAOnUnlock(),
-					DefaultMethod:   meta.DefaultUnlockMethod,
-					IdleLockMinutes: meta.IdleLockMinutes,
-					IsOverlay:       true,
+					Username:       meta.Username,
+					HasPIN:         meta.HasPIN,
+					PINLen:         meta.PINLen,
+					PINLockedOut:   meta.PINLockedOut,
+					TOTPConfigured: meta.TOTPConfigured,
+					Require2FAOnly: meta.Effective2FAOnUnlock(),
+					DefaultMethod:  meta.DefaultUnlockMethod,
+					IsOverlay:      true,
 				})
 			</div>
 		</body>
@@ -246,43 +227,36 @@ templ KioskShell(title string, sseURL string, refreshSec int) {
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			<meta name="htmx-config" content='{"history":"reload","noSwap":[204,304,"4xx","5xx"],"morphIgnore":["data-htmx-powered","data-ui-","open"]}'/>
-			<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect x='1' y='1' width='16' height='16' rx='2' fill='%23181b20' stroke='%238C95A3'/%3E%3Crect x='3.5' y='4' width='11' height='2.6' rx='0.6' fill='%23D5DAE0'/%3E%3Crect x='3.5' y='8' width='11' height='2.6' rx='0.6' fill='%232F7CF6'/%3E%3Crect x='3.5' y='12' width='7' height='2.2' rx='0.6' fill='%23596270'/%3E%3C/svg%3E"/>
-			<title>{ title } — backplane</title>
+			@favicon()
+			<title>{ title } | Backplane</title>
 			<link rel="stylesheet" href="/assets/app.css"/>
 			<script src="/assets/htmx.min.js" defer></script>
 			<script src="/assets/app.js" defer></script>
 		</head>
 		<body
-			class="min-h-screen bg-base text-ink antialiased flex flex-col"
+			class="kiosk min-h-screen bg-base text-ink antialiased"
 			data-sse-url={ sseURL }
 			data-refresh-sec={ strconv.Itoa(max(refreshSec, 2)) }
 		>
-			<header class="h-11 shrink-0 border-b border-line bg-panel px-4 flex items-center justify-between">
-				<div class="flex items-center gap-3">
-					@BackplaneLogoSVG()
-					<span id="sse-status-dot" class="h-2 w-2 rounded-full bg-warn"></span>
-					<span class="text-xs font-semibold tracking-tight text-ink">backplane</span>
-					<span class="h-3.5 w-px bg-line"></span>
-					<h1 class="text-xs font-medium text-mute">{ title }</h1>
-				</div>
-				<div class="flex items-center gap-3 font-mono text-xs tabular">
-					<span class="rounded-md border border-line bg-raised px-2 py-0.5 font-sans text-[11px] text-good">Read-only display</span>
-					<span id="kiosk-clock" class="text-ink">--:--:--</span>
-				</div>
+			<header>
+				<h1>{ title }</h1>
+				<p>
+					<span id="sse-status-dot" class="h-2 w-2 shrink-0 rounded-full bg-warn"></span>
+					<span id="sse-status-label">Connecting</span>
+				</p>
+				<span id="kiosk-clock" class="tabular">--:--:--</span>
 			</header>
-			<main class="flex-1 p-4">
+			<main>
 				{ children... }
 			</main>
 			<div
 				id="bp-port-tooltip"
 				hidden
-				class="fixed z-50 w-64 pointer-events-none rounded-lg border border-line-strong bg-[#15181e]/98 p-2.5 shadow-2xl"
+				class="fixed z-50 w-64 pointer-events-none rounded bg-raised p-3 shadow-2xl"
 			></div>
 		</body>
 	</html>
 }
-
-const navEntryClass = "relative flex min-h-12 min-w-0 flex-auto flex-col items-center justify-center gap-1 rounded-lg px-1 text-[10px] leading-none font-medium text-mute cursor-pointer transition-colors hover:bg-white/5 hover:text-ink aria-[current]:bg-accent/15 aria-[current]:text-blue-300 md:min-h-[54px] md:w-full md:flex-none md:text-[11px]"
 
 templ navIcon(key string) {
 	<svg class="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -326,12 +300,12 @@ templ navIcon(key string) {
 
 // sessionButtons end the session or lock it. A phone shows only their icons.
 templ sessionButtons() {
-	<button type="button" data-bp-lock-now class={ navEntryClass + " max-md:w-11 max-md:flex-none" }>
+	<button type="button" data-bp-lock-now class="rail-entry">
 		@navIcon("lock")
 		<span class="max-md:sr-only">Lock</span>
 	</button>
 	<form method="POST" action="/logout">
-		<button type="submit" class={ navEntryClass + " max-md:w-11 max-md:flex-none" }>
+		<button type="submit" class="rail-entry">
 			@navIcon("sign-out")
 			<span class="max-md:sr-only">Sign out</span>
 		</button>
@@ -350,7 +324,7 @@ templ HomeBadge(waiting int) {
 		hx-get="/home/badge"
 		hx-trigger="backplane:home from:body delay:300ms"
 		hx-swap="outerMorph"
-		class={ "absolute top-1 left-1/2 ml-1", templ.KV("min-w-4 rounded-full bg-red-600 px-1 text-center text-[10px] leading-4 font-semibold text-white", waiting > 0) }
+		class={ "absolute top-1 left-1/2 ml-1.5", templ.KV("rail-count", waiting > 0) }
 	>
 		if waiting > 0 {
 			{ strconv.Itoa(waiting) }<span class="sr-only">need you</span>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/grunclepug/backplane/internal/store"
@@ -31,10 +32,16 @@ func (s *Server) handleProbesPage(w http.ResponseWriter, r *http.Request) {
 	}
 	devices, _ := s.store.ListAllDevices(r.Context())
 	hooks, _ := s.store.ListAlertWebhooks(r.Context())
-	alerts, _ := s.store.ListAlerts(r.Context(), 30)
+	alerts, _ := s.store.ListOpenIncidents(r.Context()) // the problems that go on, however old
+	recent, _ := s.store.ListAlerts(r.Context(), 30)
+	for _, a := range recent {
+		if !slices.ContainsFunc(alerts, func(b store.AlertEvent) bool { return a.ID == b.ID }) {
+			alerts = append(alerts, a)
+		}
+	}
 
 	s.render(w, r, http.StatusOK, views.ProbesPage(
-		s.pageMeta(r, "Probes & Alerts", "probes"),
+		s.pageMeta(r, "Monitors", "probes"),
 		cards, devices, hooks, alerts,
 	))
 }
@@ -81,7 +88,7 @@ func (s *Server) handleCreateProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_probe", "probe", p.Name, p.Target, "ok")
 	s.mon.TriggerCheck(p.ID)
-	redirectWithMsg(w, r, "/probes", "ok", "Probe created: "+p.Name)
+	redirectWithMsg(w, r, "/probes", "ok", "Added "+p.Name)
 }
 
 func (s *Server) handleUpdateProbe(w http.ResponseWriter, r *http.Request) {
@@ -131,12 +138,12 @@ func (s *Server) handleUpdateProbe(w http.ResponseWriter, r *http.Request) {
 	if enabled {
 		s.mon.TriggerCheck(id)
 	}
-	redirectWithMsg(w, r, "/probes", "ok", "Updated probe "+r.FormValue("name"))
+	redirectWithMsg(w, r, "/probes", "ok", "Saved "+r.FormValue("name"))
 }
 
 func (s *Server) handleRunAllProbes(w http.ResponseWriter, r *http.Request) {
 	s.mon.Tick(r.Context(), true)
-	redirectWithMsg(w, r, "/probes", "ok", "Executed all enabled probes")
+	redirectWithMsg(w, r, "/probes", "ok", "Checked every monitor that is on")
 }
 
 func (s *Server) handleToggleProbe(w http.ResponseWriter, r *http.Request) {

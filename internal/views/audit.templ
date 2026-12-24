@@ -1,50 +1,240 @@
 package views
 
-import "github.com/grunclepug/backplane/internal/store"
+import (
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/grunclepug/backplane/internal/store"
+)
 
 templ AuditPage(meta PageMeta, entries []store.AuditEntry) {
 	@AppShell(meta) {
-		<div class="border-b border-line pb-5 mb-6">
-			<h1 class="text-xl font-semibold tracking-tight text-ink">Activity</h1>
-			<p class="text-sm text-mute mt-1">Sign-ins, rack changes, and every live control action sent to external hardware.</p>
-		</div>
-		<div class="rounded-md border border-line bg-panel overflow-hidden">
+		<div class="lists">
+			@listHead("Activity", "Who signed in and what was changed.")
 			if len(entries) == 0 {
-				<p class="p-6 text-xs text-mute">No activity recorded yet.</p>
-			} else {
-				<div class="overflow-x-auto">
-					<table class="w-full text-left text-xs font-mono tabular">
-						<thead class="border-b border-line font-sans text-[11px] text-mute bg-well/40">
-							<tr>
-								<th class="py-2.5 px-4 font-medium">Time (UTC)</th>
-								<th class="py-2.5 px-3 font-medium">Actor</th>
-								<th class="py-2.5 px-3 font-medium">Action</th>
-								<th class="py-2.5 px-3 font-medium">Target</th>
-								<th class="py-2.5 px-3 font-medium">Result</th>
-								<th class="py-2.5 px-4 font-medium">Detail</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y divide-line/60">
-							for _, e := range entries {
-								<tr class="hover:bg-raised/40">
-									<td class="py-2 px-4 text-faint whitespace-nowrap">{ e.CreatedAt.UTC().Format("2006-01-02 15:04:05") }</td>
-									<td class="py-2 px-3 text-ink">{ e.Actor }</td>
-									<td class="py-2 px-3 text-accent">{ e.Action }</td>
-									<td class="py-2 px-3 text-ink">{ e.TargetType }/{ e.TargetName }</td>
-									<td class="py-2 px-3">
-										if e.Status == "ok" {
-											<span class="text-good">ok</span>
-										} else {
-											<span class="text-bad">{ e.Status }</span>
-										}
-									</td>
-									<td class="py-2 px-4 font-sans text-mute">{ e.Detail }</td>
-								</tr>
-							}
-						</tbody>
-					</table>
-				</div>
+				<p class="text-mute">Nothing has happened yet.</p>
 			}
+			<div class="shelves">
+				for _, day := range auditDays(entries) {
+					<section class="shelf">
+						<h2 class="shelf-name">{ day.label }</h2>
+						<ol class="asks slabs">
+							for _, e := range day.entries {
+								@auditRow(e)
+							}
+						</ol>
+					</section>
+				}
+			</div>
 		</div>
 	}
+}
+
+templ auditRow(e store.AuditEntry) {
+	{{ did, target := auditWords(e) }}
+	<li class="slab slab-event" title={ e.Action }>
+		<time class="text-mute tabular" datetime={ e.CreatedAt.UTC().Format(time.RFC3339) }>{ e.CreatedAt.Local().Format("15:04:05") }</time>
+		<p>
+			<strong class="font-semibold">{ auditActor(e.Actor) }</strong>
+			{ did }
+			<strong class="font-semibold">{ target }</strong>
+		</p>
+		<p class="slab-event-detail">
+			if word := auditStatus(e.Status); word != "" {
+				<span class="text-bad">{ word }</span>
+			}
+			<span>{ e.Detail }</span>
+		</p>
+	</li>
+}
+
+type auditDay struct {
+	label   string
+	entries []store.AuditEntry
+}
+
+func auditDays(entries []store.AuditEntry) []auditDay {
+	var days []auditDay
+	for _, e := range entries {
+		label := e.CreatedAt.Local().Format("Monday, 2 January")
+		switch listDaysAgo(e.CreatedAt) {
+		case 0:
+			label = "Today"
+		case 1:
+			label = "Yesterday"
+		}
+		if len(days) == 0 || days[len(days)-1].label != label {
+			days = append(days, auditDay{label: label})
+		}
+		days[len(days)-1].entries = append(days[len(days)-1].entries, e)
+	}
+	return days
+}
+
+// auditPhrases say what an action did. The first word is a verb that auditWords puts in the right
+// form, and the name of what was changed follows.
+var auditPhrases = map[string]string{
+	"login":                 "sign in",
+	"login_2fa":             "sign in with a two-factor code",
+	"logout":                "sign out",
+	"lock_session":          "lock Backplane",
+	"unlock_session":        "unlock Backplane",
+	"revoke_session":        "sign out another device",
+	"revoke_other_sessions": "sign out all other devices",
+	"setup_admin":           "set up Backplane",
+	"change_password":       "change the password",
+	"set_pin":               "change the PIN",
+	"remove_pin":            "remove the PIN",
+	"totp_enroll_start":     "start to set up two-factor codes",
+	"totp_enroll_confirm":   "confirm the setup of two-factor codes",
+	"totp_enabled":          "turn on two-factor codes",
+	"totp_paused":           "turn off two-factor codes",
+	"totp_resumed":          "turn two-factor codes back on",
+	"totp_toggle":           "turn two-factor codes on or off",
+	"totp_remove":           "remove two-factor codes",
+	"totp_removed":          "remove two-factor codes",
+	"recovery_regen":        "make new recovery codes",
+	"update_auth_policy":    "change the sign-in rules",
+
+	"create_site":          "add the site",
+	"create_rack":          "add the rack",
+	"update_rack":          "change the rack",
+	"delete_rack":          "delete the rack",
+	"duplicate_blueprint":  "copy a rack plan to",
+	"set_rack_mode":        "change the mode of",
+	"create_cable":         "add a cable in",
+	"update_cable":         "change a cable in",
+	"delete_cable":         "remove a cable in",
+	"apply_lldp_cables":    "add the cables found in",
+	"mount_device":         "mount",
+	"mount_hosted_device":  "mount",
+	"mount_live_device":    "mount",
+	"attach_device":        "attach a device to",
+	"detach_device":        "detach",
+	"update_device":        "change",
+	"resize_device":        "resize",
+	"delete_device":        "remove",
+	"sync_device_hardware": "read the hardware of",
+	"add_ports":            "add ports to",
+	"update_port":          "change a port of",
+	"update_port_group":    "change ports of",
+	"move_port":            "move a port of",
+	"move_device_ports":    "move the ports of",
+	"delete_port":          "remove a port of",
+	"delete_ports":         "remove ports of",
+	"add_drive":            "add drives to",
+	"delete_drive":         "remove a drive from",
+	"create_template":      "add the template",
+	"update_template":      "change the template",
+	"delete_template":      "delete the template",
+
+	"restart_device":     "restart",
+	"locate_device":      "switch the locate light of",
+	"wol":                "wake",
+	"power_cycle_port":   "restart the power of",
+	"toggle_poe_port":    "switch the power of",
+	"toggle_port_admin":  "switch",
+	"power_cycle_outlet": "restart the outlet",
+	"toggle_outlet":      "switch the outlet",
+	"reconnect_client":   "reconnect",
+	"block_client":       "block",
+	"unblock_client":     "unblock",
+
+	"create_network":     "add the network",
+	"reconcile_ipam":     "import addresses",
+	"sync_ipam_networks": "import networks",
+	"create_probe":       "add the monitor",
+	"update_probe":       "change the monitor",
+	"create_webhook":     "add a place for alerts,",
+	"create_dashboard":   "add the dashboard",
+	"create_integration": "connect",
+	"update_integration": "change the integration",
+	"delete_integration": "remove the integration",
+
+	"create_snapshot":        "save the backup",
+	"download_snapshot":      "download the backup",
+	"download_sqlite_backup": "download the backup",
+	"delete_snapshot":        "delete the backup",
+	"export_config":          "export the setup to",
+	"import_config":          "import the setup from",
+
+	"fleet_create_host":          "add the machine",
+	"fleet_update_host":          "change the machine",
+	"fleet_reconnect_host":       "connect again to",
+	"fleet_delete_host":          "remove the machine",
+	"fleet_join_code":            "get a line to connect",
+	"fleet_nightly_on":           "turn on nightly updates for",
+	"fleet_nightly_off":          "turn off nightly updates for",
+	"fleet_tend_run":             "update",
+	"fleet_tend_approve_aur":     "approve an AUR change on",
+	"fleet_tend_restart_service": "restart a service on",
+	"fleet_apply":                "apply changes on",
+	"fleet_merge_plan":           "take in new dotfiles on",
+	"fleet_clear_reconcile":      "settle an unknown result on",
+	"fleet_detach":               "stop waiting for",
+}
+
+// auditPast are the verbs whose past isn't made with -ed.
+var auditPast = map[string]string{
+	"copy": "copied", "get": "got", "make": "made", "read": "read", "set": "set", "stop": "stopped", "take": "took", "wake": "woke",
+}
+
+// auditWords tells an entry as a sentence: what was done or tried, and to what.
+func auditWords(e store.AuditEntry) (did, target string) {
+	target = e.TargetName
+	switch {
+	case e.TargetType == "auth", e.TargetType == "user", e.TargetType == "ipam" && e.Action != "create_network":
+		target = "" // the actor, or all of them
+	case e.TargetType == "rack":
+		if _, err := strconv.Atoi(target); err == nil {
+			target = "rack " + target
+		}
+	}
+	phrase, ok := auditPhrases[e.Action]
+	if !ok {
+		phrase = "start " + strings.ReplaceAll(e.Action, "_", " ")
+		if target != "" {
+			phrase += " on"
+		}
+	}
+	switch e.Status {
+	case "denied", "failed", "error":
+		return "couldn't " + phrase, target
+	case "ok":
+	default:
+		return "tried to " + phrase, target
+	}
+	verb, rest, _ := strings.Cut(phrase, " ")
+	switch past := auditPast[verb]; {
+	case past != "":
+		verb = past
+	case strings.HasSuffix(verb, "e"):
+		verb += "d"
+	default:
+		verb += "ed"
+	}
+	return strings.TrimSpace(verb + " " + rest), target
+}
+
+func auditActor(actor string) string {
+	if actor == "" {
+		return "Someone"
+	}
+	return actor
+}
+
+// auditStatus names a result that isn't a success.
+func auditStatus(status string) string {
+	switch status {
+	case "ok":
+		return ""
+	case "denied":
+		return "Refused"
+	case "error", "failed":
+		return "Failed"
+	case "pending", "running":
+		return "Not finished"
+	}
+	return sentence(strings.ReplaceAll(status, "_", " "))
 }

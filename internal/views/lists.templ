@@ -1,0 +1,63 @@
+package views
+
+import (
+	"strings"
+	"time"
+)
+
+// Parts shared by the pages that are lists: monitors, networks, clients, hardware templates and
+// activity. Their rows are slabs that open in place.
+
+// listHead is the top of a page: what is on it, and what can be done with all of it.
+templ listHead(title, about string) {
+	<div class="list-head">
+		<div>
+			<h1 class="page-title">{ title }</h1>
+			<p>{ about }</p>
+		</div>
+		<div class="list-actions">
+			{ children... }
+		</div>
+	</div>
+}
+
+templ listField(label string) {
+	<label class="block min-w-0">
+		<span class="field-label">{ label }</span>
+		{ children... }
+	</label>
+}
+
+templ listCheckbox(name, label string, checked bool) {
+	<label class="flex min-h-[38px] cursor-pointer items-center gap-2.5 text-mute">
+		<input type="checkbox" name={ name } value="1" checked?={ checked } class="h-4 w-4 shrink-0 accent-accent"/>
+		<span>{ label }</span>
+	</label>
+}
+
+// listWhen names a moment the way someone would say it.
+func listWhen(t time.Time) string {
+	t = t.Local()
+	switch listDaysAgo(t) {
+	case 0:
+		return "today at " + t.Format("15:04")
+	case 1:
+		return "yesterday at " + t.Format("15:04")
+	}
+	return t.Format("2 Jan 15:04")
+}
+
+// sentence starts with a capital letter.
+func sentence(s string) string {
+	if s == "" {
+		return ""
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+func listDaysAgo(t time.Time) int {
+	day := func(t time.Time) time.Time {
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	}
+	return int(day(time.Now()).Sub(day(t.Local())).Hours() / 24)
+}

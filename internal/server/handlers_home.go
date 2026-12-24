@@ -32,7 +32,16 @@ func (s *Server) homeData(ctx context.Context, sess store.Session) (views.HomeDa
 	if in.incidents, err = s.store.ListOpenIncidents(ctx); err != nil {
 		return views.HomeData{}, err
 	}
+	room := homeRoom{hosts: in.hosts, systems: in.systems}
+	if room.racks, err = s.store.ListRacks(ctx); err != nil {
+		return views.HomeData{}, err
+	}
+	if room.devices, err = s.store.ListAllDevices(ctx); err != nil {
+		return views.HomeData{}, err
+	}
+	room.live = s.ints.Live().LoadRackLiveState(room.devices, nil)
 	data := buildHome(in)
+	placeHome(&data, room)
 	data.CanChange = s.fleet.Configured() && s.cfg.FleetMutationTransportAllowed()
 	data.NeedCode = sess.Effective2FAOnFleet()
 	switch {
@@ -52,7 +61,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "load home: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.HomePage(s.pageMetaWaiting(r, "Home", "home", len(data.Asks)), data))
+	s.render(w, r, http.StatusOK, views.HomePage(s.pageMetaWaiting(r, "Home", "home", waiting(data)), data))
 }
 
 func (s *Server) handleHomeFragment(w http.ResponseWriter, r *http.Request) {
@@ -139,6 +148,10 @@ func (s *Server) handleFleetUpdate(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		v := fleet.EvaluateHost(h, approved, nil)
+		if form := machineForm(homeMachine{ManagedHostWithStatus: h, v: v}); form != "" && r.FormValue("safe") != "" {
+			left = append(left, h.Host.Name+": it's a "+form)
+			continue
+		}
 		if v.UpdateMode == "" {
 			left = append(left, h.Host.Name+": "+v.UpdateBlocked)
 			continue
@@ -165,7 +178,7 @@ func (s *Server) handleFleetUpdate(w http.ResponseWriter, r *http.Request) {
 	for i, j := range jobs {
 		names[i] = j.HostName
 	}
-	msg := "Updating " + list(names)
+	msg := "Updating " + views.List(names)
 	if left = append(left, skipped...); len(left) > 0 {
 		msg += ". Left out: " + strings.Join(left, "; ")
 	}

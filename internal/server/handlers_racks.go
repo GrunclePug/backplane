@@ -106,7 +106,7 @@ func (s *Server) handleCreateSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_site", "site", st.Name, "", "ok")
-	redirectWithMsg(w, r, "/racks", "ok", "Site created: "+st.Name)
+	redirectWithMsg(w, r, "/racks", "ok", "Added "+st.Name)
 }
 
 func (s *Server) handleRacksIndex(w http.ResponseWriter, r *http.Request) {
@@ -238,12 +238,12 @@ func (s *Server) handleUpdateRack(w http.ResponseWriter, r *http.Request) {
 			Rack:         data.Rack,
 			Summary:      data.Summary,
 			Face:         face,
-			ActionResult: "Rack settings saved",
+			ActionResult: "Rack saved",
 			OOBSync:      true,
 		}))
 		return
 	}
-	redirectWithMsg(w, r, targetURL, "ok", "Rack settings saved")
+	redirectWithMsg(w, r, targetURL, "ok", "Rack saved")
 }
 
 func (s *Server) handleSetRackMode(w http.ResponseWriter, r *http.Request) {
@@ -280,9 +280,9 @@ func (s *Server) handleSetRackMode(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "set_rack_mode", "rack", rk.Name, nextMode, "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", id))
-	msg := "Switched rack to Live mode"
+	msg := "The rack shows live data now"
 	if nextMode == "blueprint" {
-		msg = "Switched rack to Blueprint mode — telemetry paused"
+		msg = "The rack is a blueprint now, without live data"
 	}
 	if isHTMX(r) {
 		w.Header().Set("HX-Redirect", targetURL)
@@ -312,7 +312,7 @@ func (s *Server) handleDuplicateRackAsBlueprint(w http.ResponseWriter, r *http.R
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	redirectWithMsg(w, r, targetURL, "ok", "Created blueprint: "+cloned.Name)
+	redirectWithMsg(w, r, targetURL, "ok", "Added the blueprint "+cloned.Name)
 }
 
 func (s *Server) handleRackOverviewInspector(w http.ResponseWriter, r *http.Request) {
@@ -363,7 +363,7 @@ func (s *Server) handleDeleteRack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_rack", "rack", rk.Name, "", "ok")
-	redirectWithMsg(w, r, "/racks", "ok", "Rack deleted")
+	redirectWithMsg(w, r, "/racks", "ok", "Rack removed")
 }
 
 func (s *Server) isAnyIntegrationWarmingUp(ctx context.Context, devs []store.Device) bool {
@@ -848,7 +848,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, activeTab, "Saved "+dev.Name, "", true)
 		return
 	}
-	redirectWithMsg(w, r, targetURL, "ok", "Updated "+dev.Name)
+	redirectWithMsg(w, r, targetURL, "ok", "Saved "+dev.Name)
 }
 
 func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
@@ -1080,7 +1080,7 @@ func (s *Server) handleResizeDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "resize_device", "device", dev.Name, fmt.Sprintf("%dU", dev.UHeight), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	msg := fmt.Sprintf("Resized %s to %dU", dev.Name, dev.UHeight)
+	msg := fmt.Sprintf("%s takes %dU now", dev.Name, dev.UHeight)
 	if isHTMX(r) {
 		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, activeTab, msg, "", true)
 		return
@@ -1283,7 +1283,7 @@ func (s *Server) handleDetachChildDevice(w http.ResponseWriter, r *http.Request)
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "detach_device", "device", dev.Name, "", "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	msg := fmt.Sprintf("Detached %s to its own U slot", dev.Name)
+	msg := fmt.Sprintf("%s has its own place in the rack now", dev.Name)
 	if isHTMX(r) {
 		if parentDevID > 0 && r.FormValue("return_parent") == "1" {
 			s.renderDeviceInspectorHTMX(w, r, parentDevID, viewFace, "devices", msg, "", true)
@@ -1460,7 +1460,7 @@ func (s *Server) handleSetDevicePortsFace(w http.ResponseWriter, r *http.Request
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
 	msg := fmt.Sprintf("Moved all ports on %s to %s", dev.Name, views.FormatPortFaceLabel(portFace))
 	if portFace == "rear" && viewFace == "front" {
-		msg = fmt.Sprintf("Moved all ports on %s to Rear — switch to Rear or Split view to cable them", dev.Name)
+		msg = fmt.Sprintf("Moved all ports on %s to the rear. The Rear view shows them.", dev.Name)
 	}
 	if isHTMX(r) {
 		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, "ports", msg, "", true)
@@ -1526,7 +1526,7 @@ func (s *Server) handleAddDevicePorts(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "add_ports", "device", dev.Name, fmt.Sprintf("%dx %s", len(created), store.NormalizePortKind(kind)), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	msg := fmt.Sprintf("Added %d %s port(s) to %s", len(created), views.FormatPortKind(kind), dev.Name)
+	msg := fmt.Sprintf("Added %s to %s", views.Plural(len(created), views.FormatPortKind(kind)+" port"), dev.Name)
 	if isHTMX(r) {
 		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, "ports", msg, "", true)
 		return
@@ -1596,7 +1596,7 @@ func (s *Server) handleUpdateDevicePortsGroup(w http.ResponseWriter, r *http.Req
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_port_group", "device", dev.Name, fmt.Sprintf("%d ports", len(portIDs)), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	msg := fmt.Sprintf("Updated %d port(s) on %s", len(portIDs), dev.Name)
+	msg := fmt.Sprintf("Saved %s on %s", views.Plural(len(portIDs), "port"), dev.Name)
 	if isHTMX(r) {
 		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, "ports", msg, "", true)
 		return
@@ -1637,7 +1637,7 @@ func (s *Server) handleDeleteDevicePortsGroup(w http.ResponseWriter, r *http.Req
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_ports", "device", dev.Name, fmt.Sprintf("%d ports", len(portIDs)), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	msg := fmt.Sprintf("Removed %d port(s) from %s", len(portIDs), dev.Name)
+	msg := fmt.Sprintf("Removed %s from %s", views.Plural(len(portIDs), "port"), dev.Name)
 	if isHTMX(r) {
 		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, "ports", msg, "", true)
 		return
@@ -1740,7 +1740,7 @@ func (s *Server) handleSetPortFace(w http.ResponseWriter, r *http.Request) {
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
 	msg := fmt.Sprintf("Moved port on %s to %s", dev.Name, views.FormatPortFaceLabel(portFace))
 	if portFace == "rear" && viewFace == "front" {
-		msg = fmt.Sprintf("Moved port on %s to Rear — switch to Rear or Split view to cable it", dev.Name)
+		msg = fmt.Sprintf("Moved the port on %s to the rear. The Rear view shows it.", dev.Name)
 	}
 	if isHTMX(r) {
 		if r.FormValue("from") == "port" {
@@ -1831,7 +1831,7 @@ func (s *Server) handleUpdatePort(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_port", "device", dev.Name, detail, "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	msg := "Updated port on " + dev.Name
+	msg := "Saved the port on " + dev.Name
 	if speedMbps > 0 {
 		msg = fmt.Sprintf("Set port speed on %s to %s", dev.Name, views.FormatPortSpeed(speedMbps))
 	}
@@ -1867,7 +1867,7 @@ func (s *Server) handleSyncDeviceHardware(w http.ResponseWriter, r *http.Request
 	activeTab := normalizeInspectorTab(r.FormValue("tab"))
 	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
 	if s.isRackBlueprint(r.Context(), rackID) {
-		msg := "Hardware sync is disabled on blueprint racks"
+		msg := "A blueprint has no live data to read"
 		if isHTMX(r) {
 			s.renderDeviceInspectorHTMX(w, r, devID, viewFace, activeTab, "", msg, false)
 			return
@@ -1876,7 +1876,7 @@ func (s *Server) handleSyncDeviceHardware(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if dev.IntegrationID == nil || dev.ExternalID == "" {
-		msg := dev.Name + " is not bound to a live integration"
+		msg := dev.Name + " isn't linked to an integration"
 		if isHTMX(r) {
 			s.renderDeviceInspectorHTMX(w, r, devID, viewFace, activeTab, "", msg, false)
 			return
@@ -1899,7 +1899,7 @@ func (s *Server) handleSyncDeviceHardware(w http.ResponseWriter, r *http.Request
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "sync_device_hardware", "device", dev.Name, fmt.Sprintf("ports:%d drives:%d", pCnt, dCnt), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	msg := fmt.Sprintf("Synced %s: %d ports, %d drives", dev.Name, pCnt, dCnt)
+	msg := fmt.Sprintf("Read %s and %s from %s", views.Plural(pCnt, "port"), views.Plural(dCnt, "drive"), dev.Name)
 	if isHTMX(r) {
 		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, activeTab, msg, "", true)
 		return
@@ -1968,7 +1968,7 @@ func (s *Server) handleCreateDeviceDrive(w http.ResponseWriter, r *http.Request)
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "add_drive", "device", dev.Name, fmt.Sprintf("%dx %s", count, driveType), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	msg := fmt.Sprintf("Added %d %s drive(s) to %s", count, strings.ToUpper(driveType), dev.Name)
+	msg := fmt.Sprintf("Added %s to %s", views.Plural(count, views.DriveTypeLabel(driveType)+" drive"), dev.Name)
 	if isHTMX(r) {
 		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, "drives", msg, "", true)
 		return
@@ -2231,7 +2231,7 @@ func (s *Server) handleUpdateCable(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	redirectWithMsg(w, r, targetURL, "ok", "Updated patch cable")
+	redirectWithMsg(w, r, targetURL, "ok", "Cable saved")
 }
 
 func (s *Server) handleDeleteCable(w http.ResponseWriter, r *http.Request) {
@@ -2263,15 +2263,15 @@ func (s *Server) handleDeleteCable(w http.ResponseWriter, r *http.Request) {
 		if fromPort, _ := strconv.ParseInt(r.FormValue("return_port_id"), 10, 64); fromPort > 0 {
 			if fromDev, _ := strconv.ParseInt(r.FormValue("return_device_id"), 10, 64); fromDev > 0 {
 				if dev, derr := s.store.GetDevice(r.Context(), fromDev); derr == nil && dev.RackID == rackID {
-					s.renderPortInspectorHTMX(w, r, fromDev, fromPort, viewFace, "Removed patch cable", "", true)
+					s.renderPortInspectorHTMX(w, r, fromDev, fromPort, viewFace, "Cable removed", "", true)
 					return
 				}
 			}
 		}
-		s.renderRackOverviewHTMX(w, r, rackID, viewFace, returnTab, "Removed patch cable", "", true)
+		s.renderRackOverviewHTMX(w, r, rackID, viewFace, returnTab, "Cable removed", "", true)
 		return
 	}
-	redirectWithMsg(w, r, targetURL, "ok", "Removed patch cable")
+	redirectWithMsg(w, r, targetURL, "ok", "Cable removed")
 }
 
 func (s *Server) handleApplySuggestedCables(w http.ResponseWriter, r *http.Request) {
@@ -2286,7 +2286,7 @@ func (s *Server) handleApplySuggestedCables(w http.ResponseWriter, r *http.Reque
 	}
 	viewFace := normalizeFaceParam(r.FormValue("view_face"))
 	if s.isRackBlueprint(r.Context(), rackID) {
-		msg := "LLDP cable suggestions are disabled on blueprint racks"
+		msg := "A blueprint has no cables to suggest"
 		if isHTMX(r) {
 			s.renderRackOverviewHTMX(w, r, rackID, viewFace, "overview", "", msg, false)
 			return
@@ -2326,7 +2326,7 @@ func (s *Server) handleApplySuggestedCables(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if created == 0 {
-		msg := "No eligible suggested cables applied (ports may already be cabled)"
+		msg := "Nothing to add. These ports have cables already."
 		if isHTMX(r) {
 			s.renderRackOverviewHTMX(w, r, rackID, viewFace, "overview", "", msg, false)
 			return
@@ -2336,7 +2336,7 @@ func (s *Server) handleApplySuggestedCables(w http.ResponseWriter, r *http.Reque
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "apply_lldp_cables", "rack", strconv.FormatInt(rackID, 10), fmt.Sprintf("applied %d suggested cable(s)", created), "ok")
 	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
-	okMsg := fmt.Sprintf("Applied %d LLDP-discovered cable(s)", created)
+	okMsg := "Added " + views.Plural(created, "cable")
 	if isHTMX(r) {
 		s.renderRackOverviewHTMX(w, r, rackID, viewFace, "overview", okMsg, "", true)
 		return
@@ -2352,7 +2352,7 @@ func (s *Server) handleTemplatesPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.TemplatesPage(s.pageMeta(r, "Hardware Templates", "templates"), templates))
+	s.render(w, r, http.StatusOK, views.TemplatesPage(s.pageMeta(r, "Hardware templates", "templates"), templates))
 }
 
 func buildTemplatePortsFromForm(r *http.Request) []store.TemplatePort {
@@ -2426,7 +2426,7 @@ func (s *Server) handleCreateTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_template", "template", t.Model, fmt.Sprintf("%dU, %d ports", t.UHeight, len(t.Ports)), "ok")
-	redirectWithMsg(w, r, "/templates", "ok", "Template created: "+t.Model)
+	redirectWithMsg(w, r, "/templates", "ok", "Added "+t.Model)
 }
 
 func (s *Server) handleUpdateTemplate(w http.ResponseWriter, r *http.Request) {
@@ -2472,7 +2472,7 @@ func (s *Server) handleUpdateTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_template", "template", existing.Model, "", "ok")
-	redirectWithMsg(w, r, "/templates", "ok", "Updated template "+existing.Model)
+	redirectWithMsg(w, r, "/templates", "ok", "Saved "+existing.Model)
 }
 
 func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
@@ -2487,7 +2487,7 @@ func (s *Server) handleDeleteTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_template", "template", tmpl.Model, "", "ok")
-	redirectWithMsg(w, r, "/templates", "ok", "Template deleted")
+	redirectWithMsg(w, r, "/templates", "ok", "Template removed")
 }
 
 func normalizeFaceParam(face string) string {

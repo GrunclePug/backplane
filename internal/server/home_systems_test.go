@@ -90,6 +90,7 @@ func TestHomeHeadlineWithSystems(t *testing.T) {
 		{"a restart", "Nothing needs you.", nil, pc, system(tn, "nas-01", func(s *integrations.System) { s.Restart = true })},
 		{"not asked yet", "Nothing needs you.", nil, nil, integrations.System{Product: tn, Name: "nas-01"}},
 		{"no answer that counts", "Nothing needs you.", nil, pc, system(tn, "nas-01", func(s *integrations.System) { s.Unknown = "no internet" })},
+		{"an update next to updates of a machine", "One thing needs you.", nil, []store.ManagedHostWithStatus{box(1, "pc", packages(3))}, system(tn, "nas-01", func(s *integrations.System) { s.Version = "25.10.9" })},
 		{"an update", "One thing needs you.", nil, nil, system(tn, "nas-01", func(s *integrations.System) { s.Version = "25.10.9" })},
 	} {
 		in := input(tt.hosts...)
@@ -177,7 +178,7 @@ func TestCheckSystemAgain(t *testing.T) {
 		}
 	}
 	home := page("/")
-	for _, want := range []string{"Other systems", `href="` + pve.URL + `/#v1:0:=node%2Fpve-07:4:31" target="_blank" rel="noopener noreferrer"`, "TrueNAS 25.10.9 is out for nas-01"} {
+	for _, want := range []string{`data-system="pve-07"`, `href="` + pve.URL + `/#v1:0:=node%2Fpve-07:4:31" target="_blank" rel="noopener noreferrer"`, "TrueNAS 25.10.9 is out for nas-01"} {
 		if !strings.Contains(home, want) {
 			t.Errorf("the home page lacks %q", want)
 		}

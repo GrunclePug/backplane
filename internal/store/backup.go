@@ -1512,7 +1512,7 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 		lastErr := ""
 		if bi.Kind != "demo" {
 			enabled = false
-			lastErr = "Credentials redacted during JSON export — edit this integration to re-enter API key and enable"
+			lastErr = "A setup file has no keys. Enter the API key and turn it on."
 			summary.RedactedIntegrations++
 		}
 		res, err := tx.ExecContext(ctx,

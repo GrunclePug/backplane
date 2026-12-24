@@ -44,11 +44,6 @@ func (m PageMeta) Effective2FAOnUnlock() bool {
 	return m.TOTPConfigured && m.TOTPEnabled && m.TOTPOnUnlock
 }
 
-// Effective2FAOnFleet reports whether 2FA is active and required for remote fleet mutations.
-func (m PageMeta) Effective2FAOnFleet() bool {
-	return m.TOTPConfigured && m.TOTPEnabled && m.TOTPOnFleet
-}
-
 // Effective2FAOnSensitive reports whether 2FA is active and required for sensitive security changes.
 func (m PageMeta) Effective2FAOnSensitive() bool {
 	return m.TOTPConfigured && m.TOTPEnabled && m.TOTPOnSensitive
@@ -314,11 +309,6 @@ func (g PortGroup) IDsCSV() string {
 		parts[i] = strconv.FormatInt(p.ID, 10)
 	}
 	return strings.Join(parts, ",")
-}
-
-// FaceLabel returns a user-friendly side label ("Front", "Rear", or "Passthrough").
-func (g PortGroup) FaceLabel() string {
-	return FormatPortFaceLabel(g.Face)
 }
 
 // FormatPortFaceLabel normalizes a stored port face to UI copy ("Front", "Rear", "Passthrough").
@@ -1240,7 +1230,7 @@ func FormatDriveCapacity(b int64) string {
 	}
 }
 
-// DriveSummaryText summarizes a device's drives by type and total raw capacity (e.g. "2 NVMe · 6 HDD · 52 TB").
+// DriveSummaryText summarizes a device's drives by type and total raw capacity (e.g. "2 NVMe, 6 HDD, 52 TB").
 func DriveSummaryText(drives []store.DeviceDrive) string {
 	if len(drives) == 0 {
 		return ""
@@ -1276,7 +1266,7 @@ func DriveSummaryText(drives []store.DeviceDrive) string {
 	if capStr := FormatDriveCapacity(totalBytes); capStr != "" {
 		parts = append(parts, capStr)
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, ", ")
 }
 
 // DriveBayClass returns the CSS modifier classes for a typed drive bay sled on a rack faceplate.
@@ -1321,7 +1311,7 @@ func DriveHoverTitle(d store.DeviceDrive, live *store.LiveDrive) string {
 			parts = append(parts, live.Health)
 		}
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, ", ")
 }
 
 // PortKindClass returns port shape CSS modifier.
@@ -1348,32 +1338,6 @@ func SafeHref(raw string) string {
 	return "#"
 }
 
-// SparklinePoints builds an SVG polyline points string for probe RTT samples.
-func SparklinePoints(samples []store.ProbeResult, width, height float64) string {
-	if len(samples) == 0 {
-		return ""
-	}
-	maxVal := 1.0
-	for _, s := range samples {
-		if s.RTTMS > maxVal {
-			maxVal = s.RTTMS
-		}
-	}
-	var pts []string
-	n := len(samples)
-	for i, s := range samples {
-		x := 0.0
-		if n > 1 {
-			x = float64(i) * (width / float64(n-1))
-		} else {
-			x = width / 2
-		}
-		y := height - (math.Min(s.RTTMS, maxVal)/maxVal)*(height-4) - 2
-		pts = append(pts, fmt.Sprintf("%.1f,%.1f", x, y))
-	}
-	return strings.Join(pts, " ")
-}
-
 // Pct returns a clamped 0..100 integer percentage.
 func Pct(part, whole float64) int {
 	if whole <= 0 {
@@ -1381,52 +1345,6 @@ func Pct(part, whole float64) int {
 	}
 	v := int(math.Round(100.0 * part / whole))
 	return max(0, min(100, v))
-}
-
-// ColSpanClass maps a 1..12 widget column span to a responsive Tailwind grid span class.
-func ColSpanClass(span int) string {
-	switch span {
-	case 2:
-		return "md:col-span-2"
-	case 3:
-		return "md:col-span-3"
-	case 4:
-		return "md:col-span-4"
-	case 5:
-		return "md:col-span-5"
-	case 6:
-		return "md:col-span-6"
-	case 7:
-		return "md:col-span-7"
-	case 8:
-		return "md:col-span-8"
-	case 9:
-		return "md:col-span-9"
-	case 10:
-		return "md:col-span-10"
-	case 11:
-		return "md:col-span-11"
-	default:
-		return "md:col-span-12"
-	}
-}
-
-// RowSpanClass maps widget row spans so tall rack elevations sit flush beside right-hand tiles.
-func RowSpanClass(span int) string {
-	switch span {
-	case 2:
-		return "md:row-span-2"
-	case 3:
-		return "md:row-span-3"
-	case 4:
-		return "md:row-span-4"
-	case 5:
-		return "md:row-span-5"
-	case 6:
-		return "md:row-span-6"
-	default:
-		return ""
-	}
 }
 
 // rackDOMID returns a stable, face-scoped element id for a Rack Studio

@@ -66,7 +66,7 @@ func (s *Server) handleExportConfigJSON(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleImportConfigJSON(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxConfigImportBytes)
 	if err := r.ParseMultipartForm(maxConfigImportBytes); err != nil {
-		redirectWithMsg(w, r, "/backups", "err", "Could not read upload (max 10 MiB JSON file)")
+		redirectWithMsg(w, r, "/backups", "err", "Could not read the file. It can have up to 10 MB.")
 		return
 	}
 	mode := strings.TrimSpace(r.FormValue("mode"))
@@ -76,28 +76,28 @@ func (s *Server) handleImportConfigJSON(w http.ResponseWriter, r *http.Request) 
 
 	file, header, err := r.FormFile("config_file")
 	if err != nil {
-		redirectWithMsg(w, r, "/backups", "err", "Select a JSON backup file to import")
+		redirectWithMsg(w, r, "/backups", "err", "Choose a setup file first")
 		return
 	}
 	defer func() { _ = file.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(file, maxConfigImportBytes+1))
 	if err != nil {
-		redirectWithMsg(w, r, "/backups", "err", "Failed to read uploaded file")
+		redirectWithMsg(w, r, "/backups", "err", "Could not read the file")
 		return
 	}
 	if len(raw) > maxConfigImportBytes {
-		redirectWithMsg(w, r, "/backups", "err", "Uploaded file exceeds 10 MiB limit")
+		redirectWithMsg(w, r, "/backups", "err", "The file is larger than 10 MB")
 		return
 	}
 
 	var bundle store.ConfigBundle
 	if err := json.Unmarshal(raw, &bundle); err != nil {
-		redirectWithMsg(w, r, "/backups", "err", "Invalid JSON backup file: "+err.Error())
+		redirectWithMsg(w, r, "/backups", "err", "This is not a setup file: "+err.Error())
 		return
 	}
 	if err := store.ValidateConfigBundle(bundle); err != nil {
-		redirectWithMsg(w, r, "/backups", "err", "Backup validation failed: "+err.Error())
+		redirectWithMsg(w, r, "/backups", "err", "Nothing changed, because the file has a mistake: "+err.Error())
 		return
 	}
 
@@ -107,7 +107,7 @@ func (s *Server) handleImportConfigJSON(w http.ResponseWriter, r *http.Request) 
 		if backupDir := s.cfg.ResolvedBackupDir(); backupDir != "" {
 			info, err := s.store.CreateSnapshot(r.Context(), backupDir, s.cfg.BackupKeep)
 			if err != nil {
-				redirectWithMsg(w, r, "/backups", "err", "Aborted replace import — could not create pre-import safety snapshot: "+err.Error())
+				redirectWithMsg(w, r, "/backups", "err", "Nothing changed, because the backup before it failed: "+err.Error())
 				return
 			}
 			safetySnap = info.Name
@@ -117,7 +117,7 @@ func (s *Server) handleImportConfigJSON(w http.ResponseWriter, r *http.Request) 
 	summary, err := s.store.ImportConfig(r.Context(), bundle, mode)
 	if err != nil {
 		s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "import_config", "backup", header.Filename, err.Error(), "error")
-		redirectWithMsg(w, r, "/backups", "err", "Import failed: "+err.Error())
+		redirectWithMsg(w, r, "/backups", "err", "Nothing changed: "+err.Error())
 		return
 	}
 
@@ -130,16 +130,16 @@ func (s *Server) handleImportConfigJSON(w http.ResponseWriter, r *http.Request) 
 		summary.Mode, summary.Racks, summary.Devices, summary.Cables, summary.Networks, summary.Allocations, summary.Probes, summary.Dashboards, summary.ManagedHosts)
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "import_config", "backup", header.Filename, detail, "ok")
 
-	msg := fmt.Sprintf("Imported (%s): %d racks, %d devices, %d cables, %d networks, %d probes, %d dashboards, %d hosts",
-		summary.Mode, summary.Racks, summary.Devices, summary.Cables, summary.Networks, summary.Probes, summary.Dashboards, summary.ManagedHosts)
+	msg := fmt.Sprintf("Brought in %d racks, %d devices, %d cables, %d networks, %d monitors, %d dashboards and %d machines.",
+		summary.Racks, summary.Devices, summary.Cables, summary.Networks, summary.Probes, summary.Dashboards, summary.ManagedHosts)
 	if summary.UnlinkedDevices > 0 {
-		msg += fmt.Sprintf(" (%d imported without their live link, which another device already has)", summary.UnlinkedDevices)
+		msg += fmt.Sprintf(" Without live data, because another device already has it: %d.", summary.UnlinkedDevices)
 	}
 	if summary.RedactedIntegrations > 0 {
-		msg += fmt.Sprintf(" (%d integration(s) disabled until API keys are re-entered)", summary.RedactedIntegrations)
+		msg += fmt.Sprintf(" Integrations that are off until you enter their keys: %d.", summary.RedactedIntegrations)
 	}
 	if safetySnap != "" {
-		msg += " · Pre-import snapshot: " + safetySnap
+		msg += " The backup from before is " + safetySnap + "."
 	}
 	redirectWithMsg(w, r, "/backups", "ok", msg)
 }
@@ -197,17 +197,17 @@ func (s *Server) handleDownloadSQLiteBackup(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	backupDir := s.cfg.ResolvedBackupDir()
 	if backupDir == "" {
-		redirectWithMsg(w, r, "/backups", "err", "Local snapshots require a file-backed database or BACKPLANE_BACKUP_DIR")
+		redirectWithMsg(w, r, "/backups", "err", "Backups on this server need a folder. Set BACKPLANE_BACKUP_DIR.")
 		return
 	}
 	info, err := s.store.CreateSnapshot(r.Context(), backupDir, s.cfg.BackupKeep)
 	if err != nil {
 		s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_snapshot", "backup", backupDir, err.Error(), "error")
-		redirectWithMsg(w, r, "/backups", "err", "Snapshot failed: "+err.Error())
+		redirectWithMsg(w, r, "/backups", "err", "The backup failed: "+err.Error())
 		return
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_snapshot", "backup", info.Name, fmt.Sprintf("%d bytes", info.SizeBytes), "ok")
-	redirectWithMsg(w, r, "/backups", "ok", fmt.Sprintf("Snapshot created: %s (%s)", info.Name, views.FormatBytes(info.SizeBytes)))
+	redirectWithMsg(w, r, "/backups", "ok", fmt.Sprintf("Backup made (%s)", views.FormatBytes(info.SizeBytes)))
 }
 
 func (s *Server) handleDownloadSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -251,12 +251,12 @@ func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if err := store.DeleteSnapshot(backupDir, name); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			redirectWithMsg(w, r, "/backups", "err", "Snapshot not found")
+			redirectWithMsg(w, r, "/backups", "err", "This backup is gone")
 			return
 		}
 		redirectWithMsg(w, r, "/backups", "err", err.Error())
 		return
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "delete_snapshot", "backup", name, "deleted", "ok")
-	redirectWithMsg(w, r, "/backups", "ok", "Deleted snapshot: "+name)
+	redirectWithMsg(w, r, "/backups", "ok", "Backup deleted")
 }

@@ -1,6 +1,7 @@
 package views
 
 import (
+	"cmp"
 	"fmt"
 	"github.com/grunclepug/backplane/internal/store"
 	"net/url"
@@ -10,219 +11,76 @@ import (
 
 templ DashboardsIndexPage(meta PageMeta, dashboards []store.Dashboard) {
 	@AppShell(meta) {
-		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5 mb-6">
-			<div>
-				<h1 class="text-xl font-semibold tracking-tight text-ink">Dashboards</h1>
-				<p class="text-sm text-mute mt-1">Build custom wall displays and expose read-only LAN kiosk URLs for rack monitors.</p>
-			</div>
-			<details class="relative">
-				<summary class="list-none cursor-pointer rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover">
-					New dashboard
-				</summary>
-				<div class="absolute right-0 mt-2 w-80 z-30 rounded-md border border-line-strong bg-panel p-4 shadow-2xl">
-					<form method="POST" action="/dashboards" class="space-y-3 text-xs">
-						<h3 class="font-medium text-ink">Create dashboard</h3>
-						<input type="text" name="name" required placeholder="Rack wall display" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
-						<input type="text" name="slug" placeholder="URL slug (optional)" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-						<input type="text" name="description" placeholder="Short description" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
-						<label class="flex items-center gap-2 text-mute cursor-pointer">
-							<input type="checkbox" name="is_public" value="1"/>
-							<span>Public LAN kiosk (no login required)</span>
-						</label>
-						<input type="text" name="access_token" placeholder="Optional share token" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-						<button type="submit" class="w-full rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-accent-hover cursor-pointer">Create dashboard</button>
-					</form>
-				</div>
-			</details>
-		</div>
-		if len(dashboards) == 0 {
-			<div class="rounded-md border border-dashed border-line-strong bg-panel/60 p-12 text-center">
-				<p class="text-sm font-medium text-ink mb-1">No dashboards yet</p>
-				<p class="text-xs text-mute">Create a dashboard to combine live rack elevations, switch port strips, probes, and metrics.</p>
-			</div>
-		} else {
-			<div class="divide-y divide-line rounded-md border border-line bg-panel overflow-hidden">
+		<h1 class="page-title">Dashboards</h1>
+		<p class="mt-3 max-w-[62ch] text-mute">Your own pages with live numbers. Each can also run on a screen on the wall, without signing in.</p>
+		if len(dashboards) > 0 {
+			<ul class="asks">
 				for _, d := range dashboards {
-					<div class="flex flex-wrap items-center justify-between gap-4 px-5 py-4 hover:bg-raised/40 transition-colors">
-						<div class="min-w-0">
-							<div class="flex items-center gap-2.5">
-								<a href={ templ.SafeURL(fmt.Sprintf("/dashboards/%d", d.ID)) } class="text-sm font-semibold text-ink hover:text-accent">{ d.Name }</a>
-								if d.IsPublic {
-									<span class="rounded border border-good/40 bg-good/10 px-2 py-0.5 font-mono text-[10px] text-good">Public kiosk</span>
-								} else {
-									<span class="rounded border border-line bg-well px-2 py-0.5 font-mono text-[10px] text-mute">Private</span>
-								}
-							</div>
+					<li class="ask">
+						<div class="ask-text">
+							<a href={ templ.SafeURL(fmt.Sprintf("/dashboards/%d", d.ID)) } class="hover:text-accent-hover"><strong>{ d.Name }</strong></a>
 							if d.Description != "" {
-								<p class="text-xs text-mute mt-1">{ d.Description }</p>
+								<p>{ d.Description }</p>
 							}
-							<div class="font-mono text-[11px] text-faint mt-1">{ kioskHref(d) }</div>
+							<p class="text-xs">{ dashboardAudience(d) }</p>
 						</div>
-						<div class="flex items-center gap-2 text-xs">
+						<div class="ask-actions max-sm:ml-0">
 							if d.IsPublic {
-								<button
-									type="button"
-									data-copy-text={ kioskHref(d) }
-									class="rounded border border-line bg-raised px-2.5 py-1.5 text-mute hover:text-ink hover:border-line-strong cursor-pointer"
-								>Copy URL</button>
-								<a href={ templ.SafeURL(kioskHref(d)) } target="_blank" class="rounded border border-accent/50 bg-accent/10 px-2.5 py-1.5 font-medium text-ink hover:bg-accent hover:text-white transition-colors">
-									Open display
-								</a>
+								<button type="button" data-copy-text={ kioskHref(d) } class="btn">Copy link</button>
+								<a href={ templ.SafeURL(kioskHref(d)) } target="_blank" class="btn">Open display</a>
 							}
-							<a href={ templ.SafeURL(fmt.Sprintf("/dashboards/%d", d.ID)) } class="rounded border border-line bg-raised px-2.5 py-1.5 font-medium text-ink hover:border-line-strong">
-								Edit layout
-							</a>
+							<a href={ templ.SafeURL(fmt.Sprintf("/dashboards/%d", d.ID)) } class="btn">Edit</a>
 						</div>
-					</div>
+					</li>
 				}
-			</div>
+			</ul>
 		}
+		<details class="mt-6" open?={ len(dashboards) == 0 }>
+			<summary class="btn btn-add">New dashboard</summary>
+			<form method="POST" action="/dashboards" class="fold-form">
+				<label>
+					<span class="field-label">Name</span>
+					<input type="text" name="name" required placeholder="Rack wall display" class="field"/>
+				</label>
+				<label>
+					<span class="field-label">Description, if you like</span>
+					<input type="text" name="description" class="field"/>
+				</label>
+				<label>
+					<span class="field-label">Last part of its address, or leave it to the name</span>
+					<input type="text" name="slug" placeholder="rack-wall" class="field"/>
+				</label>
+				<label>
+					<span class="field-label">Token that must be in the link, if you want one</span>
+					<input type="text" name="access_token" class="field font-mono"/>
+				</label>
+				<label class="check fold-wide">
+					<input type="checkbox" name="is_public" value="1"/>
+					<span>Show it without signing in, to anyone on your network who has the link</span>
+				</label>
+				<div class="fold-wide">
+					<button type="submit" class="btn btn-primary">Create dashboard</button>
+				</div>
+			</form>
+		</details>
 	}
 }
 
 templ DashboardEditorPage(meta PageMeta, data DashboardViewData) {
 	@AppShell(meta) {
-		<div class="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4 mb-5">
-			<div>
-				<div class="text-xs text-mute mb-1">
-					<a href="/dashboards" class="hover:text-ink">Dashboards</a>
-					<span class="mx-1.5 text-faint">/</span>
-					<span class="font-mono text-ink">{ data.Dashboard.Slug }</span>
+		<div class="mb-8 flex flex-wrap items-end justify-between gap-x-8 gap-y-5">
+			<div class="min-w-0">
+				<a href="/dashboards" class="page-back">Dashboards</a>
+				<h1 class="page-title">{ data.Dashboard.Name }</h1>
+				<p class="mt-2 text-mute">{ dashboardAudience(data.Dashboard) }</p>
+			</div>
+			if data.Dashboard.IsPublic {
+				<div class="flex flex-wrap gap-2">
+					<button type="button" data-copy-text={ kioskHref(data.Dashboard) } class="btn">Copy link</button>
+					<a href={ templ.SafeURL(kioskHref(data.Dashboard)) } target="_blank" class="btn btn-primary">Open display</a>
 				</div>
-				<div class="flex items-center gap-2.5">
-					<h1 class="text-xl font-semibold tracking-tight text-ink">{ data.Dashboard.Name }</h1>
-					if data.Dashboard.IsPublic {
-						<span class="rounded border border-good/40 bg-good/10 px-2 py-0.5 font-mono text-[10px] text-good">Public kiosk</span>
-					} else {
-						<span class="rounded border border-line bg-well px-2 py-0.5 font-mono text-[10px] text-mute">Private</span>
-					}
-				</div>
-			</div>
-			<div class="flex flex-wrap items-center gap-2 text-xs">
-				if data.Dashboard.IsPublic {
-					<button type="button" data-copy-text={ kioskHref(data.Dashboard) } class="rounded border border-line bg-raised px-2.5 py-1.5 text-mute hover:text-ink cursor-pointer">
-						Copy kiosk URL
-					</button>
-					<a href={ templ.SafeURL(kioskHref(data.Dashboard)) } target="_blank" class="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-accent-hover">
-						Open kiosk display
-					</a>
-				}
-				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/delete", data.Dashboard.ID)) } data-confirm={ fmt.Sprintf("Delete dashboard %q and all of its tiles?", data.Dashboard.Name) }>
-					<button type="submit" class="rounded border border-line bg-well px-2.5 py-1.5 text-mute hover:border-bad/50 hover:text-bad cursor-pointer">Delete</button>
-				</form>
-			</div>
+			}
 		</div>
-		<!-- Split Editor Controls -->
-		<div class="grid grid-cols-1 lg:grid-cols-12 border border-line rounded-md bg-panel overflow-hidden mb-6">
-			<div class="lg:col-span-5 p-4 border-b lg:border-b-0 lg:border-r border-line">
-				<h2 class="text-xs font-semibold text-ink mb-3">Display settings &amp; kiosk access</h2>
-				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/update", data.Dashboard.ID)) } class="space-y-2.5 text-xs">
-					<div class="grid grid-cols-2 gap-2">
-						<div>
-							<label class="block text-[11px] text-mute mb-0.5">Title</label>
-							<input type="text" name="name" value={ data.Dashboard.Name } required class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
-						</div>
-						<div>
-							<label class="block text-[11px] text-mute mb-0.5">Slug</label>
-							<input type="text" name="slug" value={ data.Dashboard.Slug } required class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-						</div>
-					</div>
-					<div>
-						<label class="block text-[11px] text-mute mb-0.5">Description</label>
-						<input type="text" name="description" value={ data.Dashboard.Description } class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
-					</div>
-					<label class="flex items-center gap-2 text-ink cursor-pointer pt-1">
-						<input type="checkbox" name="is_public" value="1" checked?={ data.Dashboard.IsPublic }/>
-						<span>Allow credential-free LAN kiosk access at <code class="font-mono text-accent">{ kioskHref(data.Dashboard) }</code></span>
-					</label>
-					<div class="grid grid-cols-2 gap-2">
-						<div>
-							<label class="block text-[11px] text-mute mb-0.5">Optional share token</label>
-							<input type="text" name="access_token" value={ data.Dashboard.AccessToken } placeholder="Blank = open on LAN" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-						</div>
-						<div>
-							<label class="block text-[11px] text-mute mb-0.5">Fallback refresh (sec)</label>
-							<input type="number" name="refresh_sec" value={ strconv.Itoa(data.Dashboard.RefreshSec) } min="2" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono tabular text-ink"/>
-						</div>
-					</div>
-					<button type="submit" class="rounded bg-accent px-3 py-1.5 font-medium text-white hover:bg-accent-hover cursor-pointer">Save settings</button>
-				</form>
-			</div>
-			<div class="lg:col-span-7 p-4">
-				<h2 class="text-xs font-semibold text-ink mb-3">Add tile to grid</h2>
-				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets", data.Dashboard.ID)) } class="grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs">
-					<div class="sm:col-span-2">
-						<label class="block text-[11px] text-mute mb-0.5">Tile title</label>
-						<input type="text" name="title" required placeholder="Core switch ports" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink"/>
-					</div>
-					<div class="sm:col-span-2">
-						<label class="block text-[11px] text-mute mb-0.5">Tile type</label>
-						<select id="widget-kind-select" name="kind" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
-							<option value="rack_elevation">Live rack elevation</option>
-							<option value="device_ports">Switch port strip</option>
-							<option value="metric_tile">Metric KPI tile</option>
-							<option value="wan_health">WAN / ISP uplinks</option>
-							<option value="wifi_overview">Wi-Fi &amp; AP radios</option>
-							<option value="power_outlets">Smart power outlets (PDU / Plug)</option>
-							<option value="probe_group">Monitor group</option>
-							<option value="quick_links">Quick links</option>
-							<option value="ipam_summary">Subnet utilization</option>
-							<option value="alerts_feed">Recent alerts</option>
-						</select>
-					</div>
-					<div class="sm:col-span-2">
-						<label class="block text-[11px] text-mute mb-0.5">Grid width</label>
-						<select name="col_span" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink">
-							<option value="3">Quarter (3/12)</option>
-							<option value="4">Third (4/12)</option>
-							<option value="6" selected>Half (6/12)</option>
-							<option value="8">Two-thirds (8/12)</option>
-							<option value="12">Full width (12/12)</option>
-						</select>
-					</div>
-					<div class="sm:col-span-3" data-widget-for="rack_elevation,metric_tile">
-						<label class="block text-[11px] text-mute mb-0.5">Rack</label>
-						<select name="rack_id" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
-							<option value="">Select rack</option>
-							for _, r := range data.Racks {
-								<option value={ strconv.FormatInt(r.ID, 10) }>{ r.Name }</option>
-							}
-						</select>
-					</div>
-					<div class="sm:col-span-3" data-widget-for="device_ports,metric_tile,power_outlets">
-						<label class="block text-[11px] text-mute mb-0.5">Device</label>
-						<select name="device_id" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
-							<option value="">Select device</option>
-							for _, d := range data.Devices {
-								<option value={ strconv.FormatInt(d.ID, 10) }>{ d.Name }</option>
-							}
-						</select>
-					</div>
-					<div class="sm:col-span-3" data-widget-for="metric_tile">
-						<label class="block text-[11px] text-mute mb-0.5">Metric</label>
-						<select name="metric" class="w-full rounded border border-line bg-well px-2.5 py-1.5 text-ink">
-							<option value="rack_poe_w">Rack PoE draw (W)</option>
-							<option value="device_cpu">Device CPU (%)</option>
-							<option value="device_mem">Device memory (%)</option>
-							<option value="device_rx">Uplink receive rate</option>
-							<option value="probes_up">Healthy monitors</option>
-						</select>
-					</div>
-					<div class="sm:col-span-3" data-widget-for="probe_group">
-						<label class="block text-[11px] text-mute mb-0.5">Monitor group (blank for all)</label>
-						<input type="text" name="group" placeholder="core" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"/>
-					</div>
-					<div class="sm:col-span-6" data-widget-for="quick_links">
-						<label class="block text-[11px] text-mute mb-0.5">Links (one per line: Label | URL | Description)</label>
-						<textarea name="links_text" rows="3" placeholder="Proxmox | https://pve.example.local:8006 | Hypervisor" class="w-full rounded border border-line bg-well px-2.5 py-1.5 font-mono text-ink"></textarea>
-					</div>
-					<div class="sm:col-span-6 pt-1">
-						<button type="submit" class="rounded bg-accent px-3.5 py-1.5 font-medium text-white hover:bg-accent-hover cursor-pointer">Add tile</button>
-					</div>
-				</form>
-			</div>
-		</div>
-		<!-- Live Grid Preview -->
 		<div
 			id="dashboard-grid"
 			hx-get={ fmt.Sprintf("/dashboards/%d/fragment", data.Dashboard.ID) }
@@ -231,7 +89,130 @@ templ DashboardEditorPage(meta PageMeta, data DashboardViewData) {
 		>
 			@DashboardGridFragment(data)
 		</div>
+		<details class="mt-2.5" open?={ len(data.Widgets) == 0 }>
+			<summary class="btn btn-add">Add a tile</summary>
+			@newTileForm(data)
+		</details>
+		<details class="group mt-10">
+			<summary class="fold">
+				@chevron("transition-transform group-open:rotate-90")
+				Name, address and who can see it
+			</summary>
+			@dashboardSettings(data.Dashboard)
+		</details>
 	}
+}
+
+templ dashboardSettings(d store.Dashboard) {
+	<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/update", d.ID)) } class="fold-form">
+		<label>
+			<span class="field-label">Name</span>
+			<input type="text" name="name" value={ d.Name } required class="field"/>
+		</label>
+		<label>
+			<span class="field-label">Last part of its address</span>
+			<input type="text" name="slug" value={ d.Slug } required class="field"/>
+		</label>
+		<label class="fold-wide">
+			<span class="field-label">Description</span>
+			<input type="text" name="description" value={ d.Description } class="field"/>
+		</label>
+		<label class="check fold-wide">
+			<input type="checkbox" name="is_public" value="1" checked?={ d.IsPublic }/>
+			<span>Show it without signing in, to anyone on your network who opens <span class="wrap-anywhere text-ink">{ "/d/" + d.Slug }</span></span>
+		</label>
+		<label>
+			<span class="field-label">Token that must be in the link</span>
+			<input type="text" name="access_token" value={ d.AccessToken } placeholder="None" class="field font-mono"/>
+		</label>
+		<label>
+			<span class="field-label">Seconds between updates while the live connection is down</span>
+			<input type="number" name="refresh_sec" value={ strconv.Itoa(d.RefreshSec) } min="2" class="field tabular"/>
+		</label>
+		<div class="fold-wide">
+			<button type="submit" class="btn btn-primary">Save settings</button>
+		</div>
+	</form>
+	<form
+		method="POST"
+		action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/delete", d.ID)) }
+		data-confirm={ fmt.Sprintf("Delete dashboard %q and all of its tiles?", d.Name) }
+		class="mt-3"
+	>
+		<button type="submit" class="btn btn-danger">Delete this dashboard</button>
+	</form>
+}
+
+// newTileForm shows the fields that the chosen kind needs; app.js hides the others.
+templ newTileForm(data DashboardViewData) {
+	<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets", data.Dashboard.ID)) } class="fold-form">
+		<label>
+			<span class="field-label">What it shows</span>
+			<select id="widget-kind-select" name="kind" class="field">
+				<option value="rack_elevation">A rack from the front</option>
+				<option value="device_ports">The ports of a switch</option>
+				<option value="metric_tile">One number</option>
+				<option value="wan_health">Internet connections</option>
+				<option value="wifi_overview">Wi-Fi networks and access points</option>
+				<option value="power_outlets">Power outlets of a PDU or plug</option>
+				<option value="probe_group">Monitors</option>
+				<option value="quick_links">Links</option>
+				<option value="ipam_summary">How full your networks are</option>
+				<option value="alerts_feed">Latest alerts</option>
+			</select>
+		</label>
+		<label>
+			<span class="field-label">Title</span>
+			<input type="text" name="title" required placeholder="Core switch" class="field"/>
+		</label>
+		<label data-widget-for="rack_elevation,metric_tile">
+			<span class="field-label">Rack</span>
+			<select name="rack_id" class="field">
+				<option value="">Choose a rack</option>
+				for _, r := range data.Racks {
+					<option value={ strconv.FormatInt(r.ID, 10) }>{ r.Name }</option>
+				}
+			</select>
+		</label>
+		<label data-widget-for="device_ports,metric_tile,power_outlets">
+			<span class="field-label">Device</span>
+			<select name="device_id" class="field">
+				<option value="">Choose a device</option>
+				for _, d := range data.Devices {
+					<option value={ strconv.FormatInt(d.ID, 10) }>{ d.Name }</option>
+				}
+			</select>
+		</label>
+		<label data-widget-for="metric_tile">
+			<span class="field-label">Number</span>
+			<select name="metric" class="field">
+				<option value="rack_poe_w">Power over Ethernet in a rack, in watts</option>
+				<option value="device_cpu">Processor use of a device</option>
+				<option value="device_mem">Memory use of a device</option>
+				<option value="device_rx">What a device receives on its uplink</option>
+				<option value="probes_up">Monitors that answer</option>
+			</select>
+		</label>
+		<label data-widget-for="probe_group">
+			<span class="field-label">Group of monitors, or empty for all</span>
+			<input type="text" name="group" placeholder="core" class="field"/>
+		</label>
+		<label data-widget-for="quick_links" class="fold-wide">
+			<span class="field-label">One link per line: Label | URL | Description</span>
+			<textarea name="links_text" rows="3" placeholder="Proxmox | https://pve.example.local:8006 | Hypervisor" class="field font-mono text-xs"></textarea>
+		</label>
+		<label>
+			<span class="field-label">Width</span>
+			<select name="col_span" class="field">
+				for _, w := range tileWidths {
+					<option value={ strconv.Itoa(w.Span) } selected?={ w.Span == 6 }>{ w.Label }</option>
+				}
+			</select>
+		</label>
+		<div class="fold-wide">
+			<button type="submit" class="btn btn-primary">Add tile</button>
+		</div>
+	</form>
 }
 
 templ KioskDashboardPage(data DashboardViewData, sseURL string, fragmentURL string) {
@@ -249,384 +230,569 @@ templ KioskDashboardPage(data DashboardViewData, sseURL string, fragmentURL stri
 
 templ DashboardGridFragment(data DashboardViewData) {
 	if len(data.Widgets) == 0 {
-		<div class="rounded-md border border-dashed border-line-strong bg-panel/60 p-10 text-center text-sm text-mute">
-			Add your first tile above to populate this display.
-		</div>
+		<p class="tiles-empty">
+			Nothing is on this dashboard yet.
+			if !data.KioskMode {
+				Add its first tile here.
+			}
+		</p>
 	} else {
-		<div class="grid grid-cols-1 md:grid-cols-12 md:grid-flow-dense auto-rows-min gap-4 items-start">
+		<div class="tiles">
 			for i, w := range data.Widgets {
-				<section class={ fmt.Sprintf("rounded-md border border-line bg-panel overflow-hidden %s %s", ColSpanClass(w.Widget.ColSpan), RowSpanClass(w.Widget.RowSpan)) }>
-					<div class="border-b border-line bg-well/50 px-3.5 py-2 flex items-center justify-between gap-2">
-						<h3 class="text-xs font-medium text-ink truncate">{ w.Widget.Title }</h3>
+				<section
+					id={ fmt.Sprintf("tile-%d", w.Widget.ID) }
+					class="tile"
+					data-kind={ w.Widget.Kind }
+					data-span={ strconv.Itoa(w.Widget.ColSpan) }
+					style={ fmt.Sprintf("--span:%d;--rows:%d", min(max(w.Widget.ColSpan, 1), 12), max(w.Widget.RowSpan, 1)) }
+				>
+					<div class="tile-head">
+						<h2>{ w.Widget.Title }</h2>
 						if !data.KioskMode {
-							<div class="flex items-center gap-1 font-mono text-[10px] shrink-0">
-								if i > 0 {
-									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/move", data.Dashboard.ID, w.Widget.ID)) }>
-										<input type="hidden" name="dir" value="up"/>
-										<button type="submit" title="Move earlier" class="rounded border border-line bg-panel px-1.5 py-0.5 text-mute hover:text-ink cursor-pointer">↑</button>
-									</form>
-								}
-								if i < len(data.Widgets)-1 {
-									<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/move", data.Dashboard.ID, w.Widget.ID)) }>
-										<input type="hidden" name="dir" value="down"/>
-										<button type="submit" title="Move later" class="rounded border border-line bg-panel px-1.5 py-0.5 text-mute hover:text-ink cursor-pointer">↓</button>
-									</form>
-								}
-								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/resize", data.Dashboard.ID, w.Widget.ID)) }>
-									<select name="col_span" data-auto-submit class="rounded border border-line bg-panel px-1 py-0.5 text-[10px] text-mute">
-										for _, sz := range []int{3, 4, 6, 8, 12} {
-											<option value={ strconv.Itoa(sz) } selected?={ w.Widget.ColSpan == sz }>{ fmt.Sprintf("%d/12", sz) }</option>
-										}
-									</select>
-								</form>
-								<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/delete", data.Dashboard.ID, w.Widget.ID)) }>
-									<button type="submit" class="rounded px-1.5 py-0.5 text-faint hover:text-bad cursor-pointer" title="Remove tile">×</button>
-								</form>
-							</div>
+							@tileTools(data.Dashboard.ID, w, i > 0, i < len(data.Widgets)-1)
 						}
 					</div>
-					if !data.KioskMode {
-						<details class="border-b border-line/60 bg-well/25 px-3.5 py-1.5 text-xs">
-							<summary class="cursor-pointer text-[11px] text-mute hover:text-ink">Edit tile</summary>
-							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/update", data.Dashboard.ID, w.Widget.ID)) } class="mt-2 pb-1 space-y-2">
-								<div class="grid grid-cols-3 gap-2">
-									<div class="col-span-2">
-										<label class="block text-[10px] text-mute mb-0.5">Title</label>
-										<input type="text" name="title" value={ w.Widget.Title } required class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
-									</div>
-									<div>
-										<label class="block text-[10px] text-mute mb-0.5">Row span</label>
-										<input type="number" name="row_span" value={ strconv.Itoa(w.Widget.RowSpan) } min="1" max="8" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-									</div>
-								</div>
-								if w.Widget.Kind == "metric_tile" {
-									<div class="grid grid-cols-2 gap-2 font-mono">
-										<div>
-											<label class="block font-sans text-[10px] text-mute mb-0.5">Warn threshold</label>
-											<input type="number" step="0.1" name="warn" value={ fmt.Sprintf("%.1f", w.Edit.Warn) } class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
-										</div>
-										<div>
-											<label class="block font-sans text-[10px] text-mute mb-0.5">Danger threshold</label>
-											<input type="number" step="0.1" name="danger" value={ fmt.Sprintf("%.1f", w.Edit.Danger) } class="w-full rounded border border-line bg-well px-2 py-1 text-ink"/>
-										</div>
-									</div>
-								}
-								if w.Widget.Kind == "probe_group" {
-									<div>
-										<label class="block text-[10px] text-mute mb-0.5">Group filter (blank = all)</label>
-										<input type="text" name="group" value={ w.Edit.Group } class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink"/>
-									</div>
-								}
-								if w.Widget.Kind == "quick_links" {
-									<div>
-										<label class="block text-[10px] text-mute mb-0.5">Links (Label | URL | Description)</label>
-										<textarea name="links_text" rows="3" class="w-full rounded border border-line bg-well px-2 py-1 font-mono text-ink">{ w.Edit.LinksText }</textarea>
-									</div>
-								}
-								<button type="submit" class="rounded bg-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-accent-hover cursor-pointer">Save tile</button>
-							</form>
-						</details>
+					if w.ErrorMsg != "" {
+						<p class="tile-note">{ w.ErrorMsg }</p>
+					} else {
+						@tileContent(w)
 					}
-					<div class="p-3.5">
-						if w.ErrorMsg != "" {
-							<p class="text-xs text-bad">{ w.ErrorMsg }</p>
-						} else {
-							switch w.Widget.Kind {
-								case "rack_elevation":
-									if w.RackData != nil {
-										@RackElevationCanvas(*w.RackData, "front", w.RackData.Rows)
-									}
-								case "device_ports":
-									if w.PortDevice != nil {
-										{{ unifiFP := UniFiDashboardFaceplate(*w.PortDevice, w.PortList) }}
-										{{ primary, optical := SplitPortBanks(w.PortList) }}
-										<div class="rounded border border-line bg-well p-3">
-											<div class="flex items-center justify-between text-xs mb-3">
-												<span class="font-semibold text-ink">{ w.PortDevice.Name }</span>
-												<span class="font-mono text-[11px] text-mute">{ w.PortDevice.Model }</span>
-											</div>
-											if unifiFP != nil {
-												{{ allBanks := append([]UniFiPortBank{}, unifiFP.TopBanks...) }}
-												{{ allBanks = append(allBanks, unifiFP.Banks...) }}
-												{{ allBanks = append(allBanks, unifiFP.BottomBanks...) }}
-												{{ allBanks = append(allBanks, unifiFP.RightBanks...) }}
-												<div class="flex flex-wrap items-end gap-2.5 overflow-x-auto pb-1">
-													for _, bank := range allBanks {
-														<div class="flex flex-col items-center gap-1">
-															<div class="port-bank !p-1.5">
-																<div class={ dashboardUniFiBankClass(bank) }>
-																	for _, slot := range bank.Slots {
-																		if slot.Port != nil {
-																			{{ p := *slot.Port }}
-																			{{ lp, ok := w.LivePorts[p.PortIdx] }}
-																			{{ var lpPtr *store.LivePort }}
-																			if ok {
-																				{{ lpPtr = &lp }}
-																			}
-																			<span
-																				data-port-meta={ PortMetaJSON(w.PortDevice.Name, p, lpPtr) }
-																				class={ fmt.Sprintf("port-jack %s %s %s %s", PortKindClass(p.Kind), PortRatedClass(p, lpPtr), PortLEDClass(lpPtr), dashboardUniFiPortSizeClass(p, slot.Style)) }
-																			>
-																				<span class="port-led"></span>
-																				if ok && lp.PoEActive {
-																					<span class="port-poe-dot"></span>
-																				}
-																				{ UniFiPortDisplayText(p, slot.Style) }
-																			</span>
-																		} else {
-																			<span class="w-7 h-6 inline-block" aria-hidden="true"></span>
-																		}
-																	}
-																</div>
-															</div>
-															if bank.Label != "" {
-																<span class="font-mono text-[9px] text-mute uppercase tracking-wider">{ bank.Label }</span>
-															}
-														</div>
-													}
-												</div>
-											} else {
-												<div class="flex flex-wrap items-center gap-3 overflow-x-auto pb-1">
-													if len(primary) > 0 {
-														<div class="port-bank !p-1.5">
-															<div class="grid grid-rows-2 grid-flow-col gap-1.5">
-																for _, p := range primary {
-																	{{ lp, ok := w.LivePorts[p.PortIdx] }}
-																	{{ var lpPtr *store.LivePort }}
-																	if ok {
-																		{{ lpPtr = &lp }}
-																	}
-																	<span
-																		data-port-meta={ PortMetaJSON(w.PortDevice.Name, p, lpPtr) }
-																		class={ fmt.Sprintf("port-jack %s %s !w-7 !h-6 !text-[10px]", PortKindClass(p.Kind), PortLEDClass(lpPtr)) }
-																	>
-																		<span class="port-led"></span>
-																		if ok && lp.PoEActive {
-																			<span class="port-poe-dot"></span>
-																		}
-																		{ strconv.Itoa(p.PortIdx) }
-																	</span>
-																}
-															</div>
-														</div>
-													}
-													if len(optical) > 0 {
-														<div class="port-bank !p-1.5">
-															<div class="grid grid-rows-2 grid-flow-col gap-1.5">
-																for _, p := range optical {
-																	{{ lp, ok := w.LivePorts[p.PortIdx] }}
-																	{{ var lpPtr *store.LivePort }}
-																	if ok {
-																		{{ lpPtr = &lp }}
-																	}
-																	<span
-																		data-port-meta={ PortMetaJSON(w.PortDevice.Name, p, lpPtr) }
-																		class={ fmt.Sprintf("port-jack %s %s !w-9 !h-6 !text-[10px]", PortKindClass(p.Kind), PortLEDClass(lpPtr)) }
-																	>
-																		<span class="port-led"></span>
-																		{ strconv.Itoa(p.PortIdx) }
-																	</span>
-																}
-															</div>
-														</div>
-													}
-												</div>
-											}
-										</div>
-									}
-								case "metric_tile":
-									if w.Metric != nil {
-										<div class={ metricBoxClass(w.Metric.Status) }>
-											<div class="text-3xl font-mono font-semibold tracking-tight tabular">{ w.Metric.Value }</div>
-											<div class="text-xs opacity-75 mt-1">{ w.Metric.Sublabel }</div>
-										</div>
-									}
-								case "probe_group":
-									<div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-										for _, p := range w.Probes {
-											<div class="flex items-center justify-between rounded border border-line bg-well/80 px-2.5 py-2">
-												<span class="flex items-center gap-2 truncate">
-													<span class={ probeDotClass(p.LastStatus, p.Enabled) }></span>
-													<span class="truncate text-ink">{ p.Name }</span>
-												</span>
-												<span class="font-mono text-[11px] text-mute shrink-0 ml-2 tabular">
-													if p.LastStatus == "up" {
-														{ fmt.Sprintf("%.1f ms", p.LastRTTMS) }
-													} else {
-														{ strings.ToUpper(p.LastStatus) }
-													}
-												</span>
-											</div>
-										}
-									</div>
-								case "quick_links":
-									<div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-										for _, l := range w.Links {
-											<a href={ templ.SafeURL(SafeHref(l.URL)) } class="rounded border border-line bg-well/70 px-3 py-2 hover:border-accent/60 transition-colors">
-												<div class="text-xs font-medium text-ink">{ l.Label }</div>
-												if l.Desc != "" {
-													<div class="text-[11px] text-mute truncate mt-0.5">{ l.Desc }</div>
-												}
-											</a>
-										}
-									</div>
-								case "ipam_summary":
-									<div class="space-y-2.5 text-xs tabular">
-										for _, n := range w.Networks {
-											<div>
-												<div class="flex justify-between mb-1">
-													<span class="text-ink font-medium">{ n.Name } <span class="font-mono text-mute ml-1">{ n.CIDR }</span></span>
-													<span class="font-mono text-mute">{ fmt.Sprintf("%d / %d", n.AllocatedCount, n.UsableCount) }</span>
-												</div>
-												<div class="h-1.5 rounded-full bg-well overflow-hidden">
-													<div class="h-full bg-accent" style={ fmt.Sprintf("width:%d%%", Pct(float64(n.AllocatedCount), float64(max(1, n.UsableCount)))) }></div>
-												</div>
-											</div>
-										}
-									</div>
-								case "alerts_feed":
-									if len(w.Alerts) == 0 {
-										<p class="text-xs text-good">All clear — no active alerts.</p>
-									} else {
-										<div class="divide-y divide-line text-xs">
-											for _, a := range w.Alerts {
-												<div class="py-1.5 flex items-baseline justify-between gap-2">
-													<span class={ alertSeverityClass(a.Severity) }>{ a.Title }</span>
-													<span class="font-mono text-[11px] text-mute truncate">{ a.Message }</span>
-												</div>
-											}
-										</div>
-									}
-								case "wan_health":
-									if len(w.WANs) == 0 {
-										<p class="text-xs text-mute">No WAN telemetry available yet.</p>
-									} else {
-										<div class="space-y-2 text-xs">
-											for _, wan := range w.WANs {
-												<div class="rounded border border-line bg-well/70 p-2.5">
-													<div class="flex items-center justify-between gap-2">
-														<span class="inline-flex items-center gap-1.5 font-medium text-ink">
-															if wan.Status == "up" {
-																<span class="h-1.5 w-1.5 rounded-full bg-good"></span>
-															} else if wan.Status == "failover" {
-																<span class="h-1.5 w-1.5 rounded-full bg-warn"></span>
-															} else {
-																<span class="h-1.5 w-1.5 rounded-full bg-bad"></span>
-															}
-															{ wan.Name }
-															if wan.ISP != "" {
-																<span class="text-mute font-normal">· { wan.ISP }</span>
-															}
-														</span>
-														<span class="font-mono text-[11px] text-mute tabular">
-															if wan.LatencyMS > 0 {
-																{ fmt.Sprintf("%.1f ms", wan.LatencyMS) }
-															} else {
-																{ wan.Status }
-															}
-														</span>
-													</div>
-													<div class="flex items-center justify-between font-mono text-[11px] text-mute tabular mt-1.5">
-														<span class="text-ink">{ wan.IP }</span>
-														if wan.RxBps > 0 || wan.TxBps > 0 {
-															<span><span class="text-fast">{ FormatBps(wan.RxBps) }</span> / <span class="text-good">{ FormatBps(wan.TxBps) }</span></span>
-														}
-													</div>
-												</div>
-											}
-										</div>
-									}
-								case "wifi_overview":
-									if len(w.WLANs) == 0 && len(w.Radios) == 0 {
-										<p class="text-xs text-mute">No Wi-Fi SSIDs or AP radios discovered yet.</p>
-									} else {
-										<div class="space-y-3 text-xs">
-											if len(w.WLANs) > 0 {
-												<div class="divide-y divide-line rounded border border-line bg-well/60">
-													for _, wl := range w.WLANs {
-														<div class="px-2.5 py-1.5 flex items-center justify-between gap-2">
-															<span class="inline-flex items-center gap-1.5 font-medium text-ink">
-																if wl.Enabled {
-																	<span class="h-1.5 w-1.5 rounded-full bg-good"></span>
-																} else {
-																	<span class="h-1.5 w-1.5 rounded-full bg-faint"></span>
-																}
-																{ wl.Name }
-															</span>
-															<span class="font-mono text-[10px] text-mute tabular">
-																if wl.Bands != "" {
-																	{ wl.Bands } ·
-																}
-																{ fmt.Sprintf("%d clients", wl.ClientsCount) }
-															</span>
-														</div>
-													}
-												</div>
-											}
-											if len(w.Radios) > 0 {
-												<div class="divide-y divide-line rounded border border-line bg-well/60 font-mono text-[11px] tabular">
-													for _, rad := range w.Radios {
-														<div class="px-2.5 py-1.5 flex items-center justify-between gap-2">
-															<span class="text-ink truncate">
-																{ w.RadioDevNames[rad.DeviceExternalID] }
-																<span class="text-accent ml-1.5">{ rad.Band }</span>
-																if rad.Channel > 0 {
-																	<span class="text-mute ml-1">ch { strconv.Itoa(rad.Channel) }</span>
-																}
-															</span>
-															<span class="text-mute shrink-0">
-																if rad.UtilizationPct > 0 {
-																	{ fmt.Sprintf("%d%% ", rad.UtilizationPct) }
-																}
-																{ fmt.Sprintf("(%d)", rad.ClientsCount) }
-															</span>
-														</div>
-													}
-												</div>
-											}
-										</div>
-									}
-								case "power_outlets":
-									if len(w.Outlets) == 0 {
-										<p class="text-xs text-mute">No smart power outlets bound yet.</p>
-									} else {
-										<div class="space-y-1.5 text-xs">
-											if w.OutletDevName != "" {
-												<div class="font-mono text-[11px] text-mute mb-1">{ w.OutletDevName }</div>
-											}
-											<div class="divide-y divide-line rounded border border-line bg-well/60">
-												for _, o := range w.Outlets {
-													<div class="px-2.5 py-1.5 flex items-center justify-between gap-2">
-														<span class="inline-flex items-center gap-1.5 min-w-0">
-															if o.RelayState {
-																<span class="h-1.5 w-1.5 rounded-full bg-good shrink-0"></span>
-															} else {
-																<span class="h-1.5 w-1.5 rounded-full bg-faint shrink-0"></span>
-															}
-															<span class="font-mono text-[10px] text-faint">#{ strconv.Itoa(o.Index) }</span>
-															<span class="text-ink truncate">{ o.Name }</span>
-														</span>
-														<span class="font-mono text-[11px] tabular shrink-0">
-															if o.HasMetering {
-																<span class="text-warn">{ fmt.Sprintf("%.1f W", o.PowerW) }</span>
-															} else if o.RelayState {
-																<span class="text-good">ON</span>
-															} else {
-																<span class="text-mute">OFF</span>
-															}
-														</span>
-													</div>
-												}
-											</div>
-										</div>
-									}
-							}
-						}
-					</div>
 				</section>
 			}
 		</div>
 	}
+}
+
+// tileTools are for the editor only. A kiosk must never show a control.
+templ tileTools(dashID int64, w WidgetRenderData, earlier, later bool) {
+	<div class="tile-tools">
+		if earlier {
+			@moveTile(dashID, w.Widget.ID, "up", "Move earlier")
+		}
+		if later {
+			@moveTile(dashID, w.Widget.ID, "down", "Move later")
+		}
+		<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/resize", dashID, w.Widget.ID)) }>
+			<select name="col_span" data-auto-submit aria-label="Width" title="Width" class="tile-tool">
+				for _, sz := range tileWidths {
+					<option value={ strconv.Itoa(sz.Span) } selected?={ w.Widget.ColSpan == sz.Span }>{ sz.Label }</option>
+				}
+			</select>
+		</form>
+		<details id={ fmt.Sprintf("tile-%d-edit", w.Widget.ID) }>
+			<summary class="tile-tool">Edit</summary>
+			<div class="tile-edit">
+				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/update", dashID, w.Widget.ID)) } class="space-y-3">
+					<label class="block">
+						<span class="field-label">Title</span>
+						<input type="text" name="title" value={ w.Widget.Title } required class="field"/>
+					</label>
+					<label class="block">
+						<span class="field-label">Height, in rows of the grid</span>
+						<input type="number" name="row_span" value={ strconv.Itoa(w.Widget.RowSpan) } min="1" max="8" class="field tabular"/>
+					</label>
+					if w.Widget.Kind == "metric_tile" {
+						<div class="grid grid-cols-2 gap-3">
+							<label>
+								<span class="field-label">Yellow from</span>
+								<input type="number" step="0.1" name="warn" value={ fmt.Sprintf("%.1f", w.Edit.Warn) } class="field tabular"/>
+							</label>
+							<label>
+								<span class="field-label">Red from</span>
+								<input type="number" step="0.1" name="danger" value={ fmt.Sprintf("%.1f", w.Edit.Danger) } class="field tabular"/>
+							</label>
+						</div>
+					}
+					if w.Widget.Kind == "probe_group" {
+						<label class="block">
+							<span class="field-label">Group of monitors, or empty for all</span>
+							<input type="text" name="group" value={ w.Edit.Group } class="field"/>
+						</label>
+					}
+					if w.Widget.Kind == "quick_links" {
+						<label class="block">
+							<span class="field-label">One link per line: Label | URL | Description</span>
+							<textarea name="links_text" rows="4" class="field font-mono text-xs">{ w.Edit.LinksText }</textarea>
+						</label>
+					}
+					<button type="submit" class="btn btn-primary">Save tile</button>
+				</form>
+				<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/delete", dashID, w.Widget.ID)) }>
+					<button type="submit" class="btn btn-danger">Remove tile</button>
+				</form>
+			</div>
+		</details>
+	</div>
+}
+
+templ moveTile(dashID, id int64, dir, label string) {
+	<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/dashboards/%d/widgets/%d/move", dashID, id)) }>
+		<input type="hidden" name="dir" value={ dir }/>
+		<button type="submit" title={ label } aria-label={ label } class="tile-tool">
+			@chevron(map[string]string{"up": "rotate-180"}[dir])
+		</button>
+	</form>
+}
+
+templ tileContent(w WidgetRenderData) {
+	switch w.Widget.Kind {
+		case "rack_elevation":
+			if w.RackData != nil {
+				@RackElevationCanvas(*w.RackData, "front", w.RackData.Rows)
+			}
+		case "device_ports":
+			if w.PortDevice != nil {
+				@portsTile(w)
+			}
+		case "metric_tile":
+			if w.Metric != nil {
+				{{ num, unit := metricParts(w.Metric.Value) }}
+				<div class="tile-metric" data-status={ w.Metric.Status }>
+					<p class="tile-number">
+						if num != "" {
+							<strong>{ num }</strong>
+						}
+						<span>{ unit }</span>
+					</p>
+					<p class="tile-label">
+						switch w.Metric.Status {
+							case "danger":
+								@lamp("bad")
+							case "warn":
+								@lamp("wait")
+						}
+						{ w.Metric.Sublabel }
+					</p>
+				</div>
+			}
+		case "probe_group":
+			@probesTile(w.Probes)
+		case "quick_links":
+			<ul class="tile-links">
+				for _, l := range w.Links {
+					<li>
+						<a href={ templ.SafeURL(SafeHref(l.URL)) }>
+							<strong>{ l.Label }</strong>
+							if l.Desc != "" {
+								<span>{ l.Desc }</span>
+							}
+						</a>
+					</li>
+				}
+			</ul>
+		case "ipam_summary":
+			if len(w.Networks) == 0 {
+				<p class="tile-note">No networks yet.</p>
+			}
+			<ul class="tile-rows">
+				for _, n := range w.Networks {
+					<li class="flex-wrap">
+						<strong>{ n.Name }</strong>
+						<span class="tile-more">{ n.CIDR }</span>
+						<span class="tile-value">{ strconv.Itoa(n.AllocatedCount) } <small>of { strconv.Itoa(n.UsableCount) }</small></span>
+						<progress value={ strconv.Itoa(n.AllocatedCount) } max={ strconv.Itoa(max(1, n.UsableCount)) } aria-label={ fmt.Sprintf("%d%% used", Pct(float64(n.AllocatedCount), float64(max(1, n.UsableCount)))) }></progress>
+					</li>
+				}
+			</ul>
+		case "alerts_feed":
+			if len(w.Alerts) == 0 {
+				<p class="tile-note">No alerts.</p>
+			}
+			<ul class="tile-rows">
+				for _, a := range w.Alerts {
+					<li data-over?={ a.ResolvedAt != nil }>
+						@lamp(alertLamp(a))
+						<div class="min-w-0 flex-1">
+							<strong>{ a.Title }</strong>
+							<p>{ a.Message }</p>
+						</div>
+						<span class="tile-more">
+							if a.ResolvedAt != nil {
+								Over
+							} else {
+								{ FormatAgo(&a.CreatedAt) }
+							}
+						</span>
+					</li>
+				}
+			</ul>
+		case "wan_health":
+			if len(w.WANs) == 0 {
+				<p class="tile-note">No internet connection has reported yet.</p>
+			}
+			<ul class="tile-rows tile-wans">
+				for _, wan := range w.WANs {
+					<li>
+						@lamp(wanLamp(wan.Status))
+						<div class="min-w-0 flex-1">
+							<strong>{ cmp.Or(wan.ISP, wan.Name) }</strong>
+							<p>
+								if wan.ISP != "" {
+									<span>{ wan.Name }</span>
+								}
+								<span>{ wanStatus(wan.Status) }</span>
+								<span>{ wan.IP }</span>
+							</p>
+							if wan.RxBps > 0 || wan.TxBps > 0 {
+								<p>
+									<span>{ FormatBps(wan.RxBps) } down</span>
+									<span>{ FormatBps(wan.TxBps) } up</span>
+								</p>
+							}
+						</div>
+						if wan.LatencyMS > 0 {
+							<span class="tile-value">{ fmt.Sprintf("%.1f", wan.LatencyMS) } <small>ms</small></span>
+						}
+					</li>
+				}
+			</ul>
+		case "wifi_overview":
+			if len(w.WLANs) == 0 && len(w.Radios) == 0 {
+				<p class="tile-note">No Wi-Fi networks or access points found yet.</p>
+			} else {
+				@wifiTile(w)
+			}
+		case "power_outlets":
+			if len(w.Outlets) == 0 {
+				<p class="tile-note">No power outlets found yet.</p>
+			} else {
+				@outletsTile(w)
+			}
+	}
+}
+
+// tileFigure is the one thing a tile with a list says first.
+templ tileFigure(number, rest string) {
+	<p class="tile-figure"><strong>{ number }</strong> { rest }</p>
+}
+
+templ probesTile(probes []store.Probe) {
+	{{ up, checked := probesAnswering(probes) }}
+	if len(probes) == 0 {
+		<p class="tile-note">No monitors yet.</p>
+	} else if checked > 0 {
+		@tileFigure(strconv.Itoa(up), fmt.Sprintf("of %d answer", checked))
+	}
+	<ul class="tile-rows tile-pairs">
+		for _, p := range probes {
+			<li>
+				@lamp(probeLamp(p))
+				<strong>{ p.Name }</strong>
+				<span class="tile-more">
+					switch  {
+						case !p.Enabled:
+							Paused
+						case p.LastStatus == "up":
+							{ fmt.Sprintf("%.1f ms", p.LastRTTMS) }
+						case p.LastStatus == "degraded":
+							{ fmt.Sprintf("Slow, %.1f ms", p.LastRTTMS) }
+						case p.LastStatus == "down":
+							Down
+						default:
+							Not checked yet
+					}
+				</span>
+			</li>
+		}
+	</ul>
+}
+
+templ wifiTile(w WidgetRenderData) {
+	if len(w.WLANs) > 0 {
+		{{
+			total := 0
+			for _, wl := range w.WLANs {
+				total += wl.ClientsCount
+			}
+		}}
+		@tileFigure(strconv.Itoa(total), "connected device"+pluralS(total))
+		<ul class="tile-rows">
+			for _, wl := range w.WLANs {
+				<li>
+					if wl.Enabled {
+						@lamp("ok")
+					} else {
+						@lamp("off")
+					}
+					<strong>{ wl.Name }</strong>
+					<span class="tile-more max-sm:hidden">{ wl.Bands }</span>
+					<span class="tile-value">{ strconv.Itoa(wl.ClientsCount) }</span>
+				</li>
+			}
+		</ul>
+	}
+	if len(w.Radios) > 0 {
+		<ul class="tile-rows">
+			for _, rad := range w.Radios {
+				<li>
+					<div class="min-w-0 flex-1">
+						<strong>{ cmp.Or(w.RadioDevNames[rad.DeviceExternalID], "Access point") }</strong>
+						<p>
+							<span>{ rad.Band }</span>
+							if rad.Channel > 0 {
+								<span>Channel { strconv.Itoa(rad.Channel) }</span>
+							}
+							if rad.UtilizationPct > 0 {
+								<span>{ strconv.Itoa(rad.UtilizationPct) }% busy</span>
+							}
+						</p>
+					</div>
+					<span class="tile-value">{ strconv.Itoa(rad.ClientsCount) }</span>
+				</li>
+			}
+		</ul>
+	}
+}
+
+templ outletsTile(w WidgetRenderData) {
+	{{
+		watts, metered := 0.0, false
+		for _, o := range w.Outlets {
+			if o.HasMetering {
+				watts, metered = watts+o.PowerW, true
+			}
+		}
+	}}
+	if metered {
+		@tileFigure(fmt.Sprintf("%.1f", watts), "W from "+cmp.Or(w.OutletDevName, "these outlets"))
+	} else if w.OutletDevName != "" {
+		<p class="tile-label">{ w.OutletDevName }</p>
+	}
+	<ul class="tile-rows tile-pairs">
+		for _, o := range w.Outlets {
+			<li>
+				if o.RelayState {
+					@lamp("ok")
+				} else {
+					@lamp("off")
+				}
+				<span class="tile-more tile-index">{ strconv.Itoa(o.Index) }</span>
+				<strong>{ o.Name }</strong>
+				<span class="tile-more">
+					if !o.RelayState {
+						Off
+					} else if o.HasMetering {
+						{ fmt.Sprintf("%.1f W", o.PowerW) }
+					} else {
+						On
+					}
+				</span>
+			</li>
+		}
+	</ul>
+}
+
+templ portsTile(w WidgetRenderData) {
+	{{ connected, legend := portsConnected(w.PortList, w.LivePorts) }}
+	if len(w.LivePorts) > 0 {
+		@tileFigure(strconv.Itoa(connected), fmt.Sprintf("of %d ports connected", len(w.PortList)))
+	} else {
+		<p class="tile-label">No live data for { w.PortDevice.Name }.</p>
+	}
+	<div class="tile-ports">
+		if fp := UniFiDashboardFaceplate(*w.PortDevice, w.PortList); fp != nil {
+			for _, banks := range [][]UniFiPortBank{fp.TopBanks, fp.Banks, fp.BottomBanks, fp.RightBanks} {
+				for _, bank := range banks {
+					<div>
+						<div class={ "tile-bank", templ.KV("tile-bank-2", bank.Rows == 2) }>
+							for _, slot := range bank.Slots {
+								if slot.Port != nil {
+									@tilePort(w, *slot.Port, slot.Style)
+								} else {
+									<span class="tile-port-gap" aria-hidden="true"></span>
+								}
+							}
+						</div>
+						if bank.Label != "" {
+							<p>{ bank.Label }</p>
+						}
+					</div>
+				}
+			}
+		} else {
+			{{ primary, optical := SplitPortBanks(w.PortList) }}
+			for _, bank := range [][]store.DevicePort{primary, optical} {
+				if len(bank) > 0 {
+					<div class="tile-bank tile-bank-2">
+						for _, p := range bank {
+							@tilePort(w, p, "")
+						}
+					</div>
+				}
+			}
+		}
+	</div>
+	if len(legend) > 0 {
+		<ul class="tile-legend">
+			for _, l := range legend {
+				<li><span class={ l.Class }></span>{ l.Label }</li>
+			}
+		</ul>
+	}
+}
+
+templ tilePort(w WidgetRenderData, p store.DevicePort, style string) {
+	{{
+		var live *store.LivePort
+		if lp, ok := w.LivePorts[p.PortIdx]; ok {
+			live = &lp
+		}
+	}}
+	<span
+		data-port-meta={ PortMetaJSON(w.PortDevice.Name, p, live) }
+		class={ "port-jack", PortKindClass(p.Kind), PortLEDClass(live), templ.KV("tile-port-wide", style == "rps_dc" || PortKindClass(p.Kind) == "port-sfp") }
+	>
+		<span class="port-led"></span>
+		if live != nil && live.PoEActive {
+			<span class="port-poe-dot"></span>
+		}
+		{ UniFiPortDisplayText(p, style) }
+	</span>
+}
+
+// tileWidths are the widths a tile can have, in twelfths of the page.
+var tileWidths = []struct {
+	Span  int
+	Label string
+}{{3, "Quarter"}, {4, "Third"}, {6, "Half"}, {8, "Two thirds"}, {12, "Full width"}}
+
+func dashboardAudience(d store.Dashboard) string {
+	switch {
+	case !d.IsPublic:
+		return "You have to sign in to see it."
+	case d.AccessToken != "":
+		return "Anyone on your network who has the full link can see it."
+	}
+	return "Anyone on your network can see it at /d/" + d.Slug
+}
+
+// metricParts splits a value into the number to print large and what follows it. Without a
+// number, the words stand alone.
+func metricParts(v string) (num, rest string) {
+	switch v {
+	case "0 / 0":
+		return "", "None yet"
+	case "—":
+		return "", "No value"
+	case "SYNCING":
+		return "", "Waiting"
+	case "OFFLINE":
+		return "", "Offline"
+	case "N/A":
+		return "", "Not found"
+	}
+	if up, total, ok := strings.Cut(v, " / "); ok {
+		return up, "of " + total
+	}
+	if n, ok := strings.CutSuffix(v, "%"); ok {
+		return n, "%"
+	}
+	num, rest, _ = strings.Cut(v, " ")
+	return num, rest
+}
+
+// probesAnswering counts the monitors that answer among those that were checked.
+func probesAnswering(probes []store.Probe) (up, checked int) {
+	for _, p := range probes {
+		if !p.Enabled {
+			continue
+		}
+		switch p.LastStatus {
+		case "up", "degraded":
+			up++
+			checked++
+		case "down":
+			checked++
+		}
+	}
+	return up, checked
+}
+
+func probeLamp(p store.Probe) string {
+	if !p.Enabled {
+		return "off"
+	}
+	switch p.LastStatus {
+	case "up":
+		return "ok"
+	case "degraded":
+		return "wait"
+	case "down":
+		return "bad"
+	}
+	return "off"
+}
+
+func alertLamp(a store.AlertEvent) string {
+	switch {
+	case a.ResolvedAt != nil:
+		return "off"
+	case a.Severity == "critical":
+		return "bad"
+	case a.Severity == "info":
+		return "ok"
+	}
+	return "wait"
+}
+
+func wanLamp(status string) string {
+	switch status {
+	case "up":
+		return "ok"
+	case "failover":
+		return "wait"
+	}
+	return "bad"
+}
+
+func wanStatus(status string) string {
+	switch status {
+	case "up":
+		return "Online"
+	case "failover":
+		return "Failover"
+	}
+	return "Down"
+}
+
+type portMark struct{ Class, Label string }
+
+// portsConnected counts the ports with a link, and explains the marks that are on them.
+func portsConnected(ports []store.DevicePort, live map[int]store.LivePort) (connected int, legend []portMark) {
+	marks := []struct {
+		portMark
+		led  string
+		seen bool
+	}{
+		{portMark{"bg-fast", "10 Gbit/s or more"}, "port-up-10g", false},
+		{portMark{"bg-accent", "2.5 Gbit/s"}, "port-up-25g", false},
+		{portMark{"bg-good", "1 Gbit/s"}, "port-up-1g", false},
+		{portMark{"bg-warn", "Slower"}, "port-up-fe", false},
+	}
+	power := false
+	for _, p := range ports {
+		lp, ok := live[p.PortIdx]
+		if !ok {
+			continue
+		}
+		power = power || lp.PoEActive
+		led := PortLEDClass(&lp)
+		if led != "" {
+			connected++
+		}
+		for i := range marks {
+			marks[i].seen = marks[i].seen || marks[i].led == led
+		}
+	}
+	for _, m := range marks {
+		if m.seen {
+			legend = append(legend, m.portMark)
+		}
+	}
+	if power {
+		legend = append(legend, portMark{"tile-legend-power", "Gives power"})
+	}
+	return connected, legend
 }
 
 func kioskHref(d store.Dashboard) string {
@@ -635,37 +801,4 @@ func kioskHref(d store.Dashboard) string {
 		return fmt.Sprintf("/d/%s?token=%s", escSlug, url.QueryEscape(d.AccessToken))
 	}
 	return fmt.Sprintf("/d/%s", escSlug)
-}
-
-func metricBoxClass(status string) string {
-	switch status {
-	case "danger":
-		return "rounded border border-bad/50 bg-bad/12 px-4 py-4 text-red-100"
-	case "warn":
-		return "rounded border border-warn/50 bg-warn/12 px-4 py-4 text-amber-100"
-	case "good":
-		return "rounded border border-good/35 bg-good/10 px-4 py-4 text-emerald-100"
-	default:
-		return "rounded border border-line bg-well px-4 py-4 text-ink"
-	}
-}
-
-func dashboardUniFiBankClass(bank UniFiPortBank) string {
-	if bank.Rows == 2 {
-		return "grid grid-rows-2 grid-flow-col gap-1.5"
-	}
-	return "flex items-center gap-1.5"
-}
-
-func dashboardUniFiPortSizeClass(p store.DevicePort, style string) string {
-	switch {
-	case style == "rps_dc":
-		return "!w-11 !h-6 !text-[9px]"
-	case style == "usbc":
-		return "!w-5 !h-6 !text-[9px]"
-	case PortKindClass(p.Kind) == "port-sfp":
-		return "!w-9 !h-6 !text-[10px]"
-	default:
-		return "!w-7 !h-6 !text-[10px]"
-	}
 }

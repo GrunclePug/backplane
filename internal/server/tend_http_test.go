@@ -339,7 +339,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 		t.Fatalf("GET inspector 2 = %d", recInsp2.Code)
 	}
 	html2 := recInsp2.Body.String()
-	for _, want := range []string{"data-fleet-clean-checklist", "data-tend-config-drift", "/etc/locale.gen.pacnew", "data-tend-rebuild-list", "foo-bin", "aurlock install foo-bin", "(stale cache)", "1 AUR auto"} {
+	for _, want := range []string{"data-fleet-clean-checklist", "data-tend-config-drift", "/etc/locale.gen.pacnew", "data-tend-rebuild-list", "foo-bin", "aurlock install foo-bin", "(from an older scan)", "1 approved automatically"} {
 		if !strings.Contains(html2, want) {
 			t.Fatalf("inspector missing %q:\n%s", want, html2)
 		}
@@ -350,7 +350,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 		t.Fatalf("GET /home/fragment = %d", recLive.Code)
 	}
 	liveHTML := recLive.Body.String()
-	for _, want := range []string{`id="home-headline"`, "arch-dirty has unsaved dotfiles", "config/arcus/mod.toml", "only its packages are updated", "Two machines have updates ready", "packages only"} {
+	for _, want := range []string{`id="home-headline"`, "arch-dirty has unsaved dotfiles", "config/arcus/mod.toml", "only its packages are updated", "Update all", "8 updates on arch-dirty and arch-v2."} {
 		if !strings.Contains(liveHTML, want) {
 			t.Fatalf("home fragment missing %q:\n%s", want, liveHTML)
 		}
@@ -453,7 +453,7 @@ func TestFleetOverviewResidualsClearedAfterFreshRefresh(t *testing.T) {
 
 	// Immediately after tend_run finishes (snapshot checked_at <= finished_at), Overview displays residuals.
 	beforeRefresh := getInspector()
-	if !strings.Contains(beforeRefresh, "Last run follow-up") || !strings.Contains(beforeRefresh, "2 pending arcus step(s)") {
+	if !strings.Contains(beforeRefresh, "The last update left something to do") || !strings.Contains(beforeRefresh, "2 pending arcus step(s)") {
 		t.Fatalf("expected residuals on Overview right after tend_run:\n%s", beforeRefresh)
 	}
 
@@ -479,7 +479,7 @@ func TestFleetOverviewResidualsClearedAfterFreshRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	afterRefresh := getInspector()
-	if strings.Contains(afterRefresh, "Last run follow-up") {
+	if strings.Contains(afterRefresh, "The last update left something to do") {
 		t.Fatalf("expected stale Overview residuals to clear after fresh Refresh:\n%s", afterRefresh)
 	}
 	if !strings.Contains(afterRefresh, "Everything is up to date.") || !strings.Contains(afterRefresh, "Follow-up items:") {

@@ -33,7 +33,7 @@ func systemLine(s integrations.System, now time.Time) views.HomeSystem {
 		line.Icon, line.Status = "ok", s.Installed
 	}
 	add := func(at time.Time, text string) {
-		line.Log = append(line.Log, views.HomeLogLine{At: sentence(clock(at, now)), Text: text})
+		line.Log = append(line.Log, views.HomeLogLine{At: views.Sentence(views.Clock(at, now)), Text: text})
 	}
 	if s.Problem != "" {
 		add(s.Asked, "Couldn't be checked: "+s.Problem)
@@ -89,11 +89,11 @@ func checkReply(systems []integrations.System, now time.Time) (level, text strin
 	level = "ok"
 	texts := make([]string, len(systems))
 	for i, sys := range systems {
-		end := fmt.Sprintf("Checked %s.", clock(sys.Asked, now))
+		end := fmt.Sprintf("Checked %s.", views.Clock(sys.Asked, now))
 		if sys.Problem != "" {
 			level = "err"
 			if sys.Unknown != sys.Problem { // the line doesn't give the reason
-				end = fmt.Sprintf("The check %s failed: %s.", clock(sys.Asked, now), sys.Problem)
+				end = fmt.Sprintf("The check %s failed: %s.", views.Clock(sys.Asked, now), sys.Problem)
 			}
 		}
 		texts[i] = fmt.Sprintf("%s: %s. %s", sys.Name, systemLine(sys, now).Status, end)

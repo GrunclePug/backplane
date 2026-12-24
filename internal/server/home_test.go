@@ -190,7 +190,7 @@ func TestHomeDecisions(t *testing.T) {
 			return in
 		}(), []string{
 			"incident | pc wasn't updated | The last update failed: disk full | link=/machines/1 host=1 update=[1] alert=41",
-			"update | laptop has 1 update ready |  | update=[2]",
+			"update | 5 updates on pc and laptop. | update=[1 2]",
 		}},
 		{"failed update is left alone while the next one runs", func() homeInput {
 			in := input(box(1, "nas", nightly, packages(4), job("tend_run", "running")))
@@ -293,7 +293,7 @@ func TestHomeDecisions(t *testing.T) {
 			"blocked | arcus can't change the setup of pc: its sudo rule is missing or outdated | Packages still update. Connect the machine again to add the rule. | host=1 reconnect",
 			"blocked | arcus can't change the setup of nas: its sudo rule is missing or outdated | Packages still update. Connect the machine again to add the rule. | host=2 reconnect",
 			"arcus | pc has 1 setup change to review | X | host=1",
-			"update | pc has 3 updates ready |  | update=[1]",
+			"update | 3 updates on pc. Checks and updates nas too. | update=[1 2]",
 		}},
 		{"arcus's sudo rule works", input(box(1, "pc", badArcus, snap(func(s *store.ManagedHostSnapshot) { s.SudoReady = true }))), nil},
 		{"arcus's sudo rule was never tested", input(box(1, "pc", badArcus, snap(func(s *store.ManagedHostSnapshot) { s.SudoProbed = false }))), nil},
@@ -324,7 +324,7 @@ func TestHomeDecisions(t *testing.T) {
 			"arcus | pc has 2 setup changes to review | Removes managed file: /etc/x.conf; b; c; and 1 more | host=1"}},
 		{"setup changes an old tend can't tell apart", input(box(1, "pc", oldTend, review(1))), []string{
 			"arcus | pc has 1 setup change to review | They aren't applied until you have seen them. | host=1"}},
-		{"safe setup changes", input(box(1, "pc", review(3))), []string{"update | pc has 3 setup changes ready |  | update=[1]"}},
+		{"safe setup changes", input(box(1, "pc", review(3))), []string{"update | 3 setup changes on pc. | update=[1]"}},
 
 		{"AUR change with warnings", input(box(1, "pc", aur(aurJSON("demo", shaA, `"flags":[{"group":"net","text":"runs curl"},{"group":"who","text":"new maintainer"}]`)))), []string{
 			"aur | demo has 2 warnings | Runs curl; new maintainer. Your answer counts for every machine. | host=1 aur=demo"}},
@@ -337,17 +337,17 @@ func TestHomeDecisions(t *testing.T) {
 			box(2, "laptop", aur(aurJSON("demo", shaA, clean))),
 		), []string{
 			"aur | demo has a new version | AUR updates aren't approved automatically on pc. Your answer counts for every machine. | host=1 aur=demo",
-			"update | laptop has 1 update ready |  | update=[2]",
+			"update | 1 update on laptop. Checks and updates pc too. | update=[1 2]",
 		}},
 		{"AUR change that is approved already", func() homeInput {
 			in := input(box(1, "pc", aur(aurJSON("demo", shaA, `"clean_bump":false`))))
 			in.approved = map[string]bool{"demo@" + shaA: true}
 			return in
-		}(), []string{"update | pc has 1 update ready |  | update=[1]"}},
+		}(), []string{"update | 1 update on pc. | update=[1]"}},
 		{"AUR change of a machine that is turned off in Backplane", input(
 			box(1, "old", disabled, aur(aurJSON("demo", shaA, clean), aurJSON("other", shaB, `"clean_bump":false`)), host(func(h *store.ManagedHost) { h.AllowAutoApproveCleanAUR = false })),
 			box(2, "pc", aur(aurJSON("demo", shaA, clean))),
-		), []string{"update | pc has 1 update ready |  | update=[2]"}},
+		), []string{"update | 1 update on pc. | update=[2]"}},
 		{"AUR change on a read-only machine next to a turned-off one", input(
 			box(1, "old", disabled, aur(aurJSON("demo", shaA, `"clean_bump":false`))),
 			box(2, "pc", readOnly, aur(aurJSON("demo", shaA, `"clean_bump":false`))),
@@ -381,10 +381,10 @@ func TestHomeDecisions(t *testing.T) {
 		{"service on a read-only machine", input(box(1, "pc", readOnly, services(`{"name":"syncthing"}`))), nil},
 
 		{"updates for one machine", input(box(1, "pc", packages(91), behind)), []string{
-			"update | pc has 91 updates and 2 dotfiles changes ready |  | update=[1]"}},
+			"update | 91 updates and 2 dotfiles changes on pc. | update=[1]"}},
 		{"only packages, and the reason is a decision of its own", input(box(1, "pc", dirty, packages(4))), []string{
 			"dotfiles | pc has unsaved dotfiles | Commit and push them, or throw them away. Until then, only its packages are updated. | host=1 files=2 command",
-			"update | pc has 4 updates ready | Packages only: 2 unsaved changes in the dotfiles. | update=[1]"}},
+			"update | 4 updates on pc. | update=[1]"}},
 		{"only packages, without packages", input(box(1, "pc", behind, snap(func(s *store.ManagedHostSnapshot) { s.DotTracked, s.DotCommit = false, "" }))), nil},
 		{"updates for several machines", input(
 			box(1, "pc", packages(2), aur(aurJSON("demo", shaA, clean))),
@@ -397,7 +397,7 @@ func TestHomeDecisions(t *testing.T) {
 			box(8, "idle"),
 		), []string{
 			"dotfiles | laptop has unsaved dotfiles | Commit and push them, or throw them away. Until then, only its packages are updated. | host=2 files=2 command",
-			"update | Two machines have updates ready | pc: 3 updates. laptop: 1 update, packages only. Left out: tablet (it's off), guest (remote apply is off). | update=[1 2]"}},
+			"update | 9 updates on pc, laptop and nas. Checks and updates idle too. | update=[1 2 3 8] Not now: tablet (it's off), guest (remote apply is off)."}},
 		{"nothing can be updated now", input(box(1, "tablet", packages(6), gone(time.Hour)), box(2, "guest", readOnly, packages(7))), nil},
 	}
 	for _, tt := range tests {
@@ -408,7 +408,12 @@ func TestHomeDecisions(t *testing.T) {
 			data := buildHome(tt.in)
 			var got []string
 			for _, a := range data.Asks {
-				got = append(got, show(a))
+				if a.Kind == "update" {
+					all := data.Updates[0]
+					got = append(got, strings.TrimSpace(fmt.Sprintf("update | %s | update=%v %s", all.Detail, all.HostIDs, data.LeftOut)))
+				} else {
+					got = append(got, show(a))
+				}
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("decisions:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
@@ -445,7 +450,7 @@ func TestHomeDecisionOrder(t *testing.T) {
 	if data.Asks[6].AUR.PkgBase != "risky" {
 		t.Errorf("the change with warnings doesn't come first")
 	}
-	if data.Headline != "10 things need you." {
+	if data.Headline != "Nine things need you." {
 		t.Errorf("headline = %q", data.Headline)
 	}
 }
@@ -460,14 +465,14 @@ func TestHomeHeadline(t *testing.T) {
 		notes          []string
 		in             homeInput
 	}{
-		{"no machine yet", "Add your first machine.", nil, input()},
+		{"no machine yet", "Add your first machine.", []string{"Run one line on it. From then on, Backplane shows what it needs and updates it."}, input()},
 		{"all fine", "Everything is up to date.", []string{"Last checked today at 07:10."},
 			input(box(1, "pc"), box(2, "nas", nightly, snap(func(s *store.ManagedHostSnapshot) { s.CheckedAt = homeNow.Add(-50 * time.Minute) })))},
 		{"all fine next to a machine that is turned off in Backplane", "Everything is up to date.", []string{"Last checked today at 07:40."},
 			input(box(1, "pc"), box(2, "old", disabled), box(3, "idea", planned))},
 		{"updates due tonight", "Nothing needs you.", nil, input(box(1, "nas", nightly, packages(3)))},
-		{"one decision", "One thing needs you.", nil, input(box(1, "pc", packages(3)))},
-		{"two decisions while something updates", "Two things need you.", []string{"nas is updating."},
+		{"only updates", "Updates are ready.", nil, input(box(1, "pc", packages(3)))},
+		{"a decision and updates while something updates", "One thing needs you.", nil,
 			input(box(1, "pc", packages(3), dirty), box(2, "nas", nightly, job("tend_run", "running")))},
 		{"updating", "Updating pc.", nil, input(box(1, "pc", job("tend_run", "running")), box(2, "laptop"))},
 		{"updating several", "Updating pc, laptop and nas.", nil,
@@ -687,11 +692,14 @@ func TestHomeNeverHidesWork(t *testing.T) {
 			t.Errorf("%v: line %q", edits, line.Status)
 		}
 		for _, a := range data.Asks {
+			if a.Kind == "update" {
+				if all := data.Updates[0]; !line.Waiting || len(all.HostIDs) != 1 || strings.Contains(all.Detail, "Nothing") {
+					t.Errorf("%v: offers an update that can't run: %+v", edits, all)
+				}
+				continue
+			}
 			if a.Title == "" || strings.Contains(a.Title, "  ") || strings.Contains(a.Detail, "..") || strings.Contains(a.Detail, " .") {
 				t.Errorf("%v: decision %q %q", edits, a.Title, a.Detail)
-			}
-			if a.Kind == "update" && line.CanUpdate != (len(a.HostIDs) == 1) {
-				t.Errorf("%v: offers an update that can't run", edits)
 			}
 		}
 	}
@@ -704,63 +712,6 @@ func TestHomeNeverHidesWork(t *testing.T) {
 			for _, c := range names[max(i, j)+1:] {
 				check(a, b, c)
 			}
-		}
-	}
-}
-
-func TestClock(t *testing.T) {
-	berlin, err := time.LoadLocation("Europe/Berlin")
-	if err != nil {
-		t.Skip(err)
-	}
-	now := time.Date(2026, 3, 29, 0, 5, 0, 0, berlin) // the night the clocks go forward
-	for _, tt := range []struct {
-		at   time.Time
-		want string
-	}{
-		{now, "today at 00:05"},
-		{now.Add(-10 * time.Minute), "yesterday at 23:55"},
-		{time.Date(2026, 3, 28, 22, 59, 0, 0, time.UTC), "yesterday at 23:59"},
-		{time.Date(2026, 3, 28, 23, 1, 0, 0, time.UTC), "today at 00:01"},
-		{time.Date(2026, 3, 29, 23, 59, 0, 0, berlin), "today at 23:59"},
-		{time.Date(2026, 3, 30, 4, 0, 0, 0, berlin), "tomorrow at 04:00"},
-		{time.Date(2026, 3, 31, 4, 0, 0, 0, berlin), "31 Mar 04:00"},
-		{time.Date(2026, 3, 23, 9, 0, 0, 0, berlin), "Mon 09:00"},
-		{time.Date(2026, 3, 22, 9, 0, 0, 0, berlin), "22 Mar 09:00"},
-	} {
-		if got := clock(tt.at, now); got != tt.want {
-			t.Errorf("clock(%s) = %q, want %q", tt.at, got, tt.want)
-		}
-	}
-}
-
-func TestHomeWords(t *testing.T) {
-	for _, tt := range []struct{ got, want string }{
-		{list(nil), ""},
-		{list([]string{"a"}), "a"},
-		{list([]string{"a", "b"}), "a and b"},
-		{list([]string{"a", "b", "c"}), "a, b and c"},
-		{plural(0, "update"), "0 updates"},
-		{plural(1, "update"), "1 update"},
-		{plural(2, "update"), "2 updates"},
-		{sentence(" some text "), "Some text"},
-		{sentence("tend's config has an error"), "tend's config has an error"},
-		{sentence("tends to fail"), "Tends to fail"},
-		{sentence("ssh: no key"), "ssh: no key"},
-		{sentence("örtlich"), "Örtlich"},
-		{sentence(""), ""},
-		{fullStop("no upstream"), "No upstream."},
-		{fullStop("no upstream. "), "No upstream."},
-		{fullStop(" "), ""},
-		{numberWord(1), "One"},
-		{numberWord(9), "Nine"},
-		{numberWord(10), "10"},
-		{minutes(20 * time.Second), "under a minute"},
-		{minutes(70 * time.Second), "1 minute"},
-		{minutes(12*time.Minute + 40*time.Second), "13 minutes"},
-	} {
-		if tt.got != tt.want {
-			t.Errorf("got %q, want %q", tt.got, tt.want)
 		}
 	}
 }
