@@ -2268,7 +2268,7 @@
   let lastUserActivityAt = Date.now();
   let lastServerPingAt = Date.now();
   let hasUnreportedActivity = false;
-  let unlocks = 0; // tells what was sent before the last unlock from what came after
+  let unlocks = 0; // goes up with each unlock here and each "open" from another tab, so older answers can be told apart
   let lockKnown = false; // the server knows of the lock on the lock screen, so once it says "open", that has ended
   let lockAnswered = null; // settles with the answer to the last request to lock, or after 5 seconds
   let unlockTries = 0;
@@ -2282,18 +2282,19 @@
     return Boolean(ov && !ov.hidden);
   }
 
-  // What an answer of the server says about the session: "open", "locked", "ended", or "" for an error. Without a
-  // session the server leads to the sign-in page, or to the setup if it has no data: htmx by a header, others by a redirect.
+  // What an answer of the server says about the session: "open", "locked", "idle" if nobody has locked it but its time
+  // has run out, "ended", or "" for an error. Without a session the server leads to the sign-in page, or to the setup
+  // if it has no data: htmx by a header, others by a redirect.
   function sessionSays(res) {
     const { pathname } = new URL(res.headers.get("HX-Redirect") || res.url, location.href);
     if (pathname === "/login" || pathname === "/setup") return "ended";
-    if (res.status === 423) return "locked";
+    if (res.status === 423) return res.headers.get("X-Backplane-Locked") === "idle" ? "idle" : "locked";
     return res.ok ? "open" : "";
   }
 
   // Asks the server about the session, and shows the page, the lock screen or the sign-in page as it says. Without
   // an answer the page stays as it is, because that is a restart or a lost connection. Only if the server has just
-  // refused something because of the lock (heard), the page locks.
+  // refused something because of the lock, or the page has been idle for too long (heard), the page locks.
   function checkSession(heard = "") {
     if (!document.getElementById("bp-lock-overlay")) return; // a kiosk has no session
     const sentAt = unlocks;
@@ -2303,20 +2304,29 @@
     fetch("/home/badge", {
       headers: { "HX-Request": "true" },
       cache: "no-store", // with the browser's cache, it would wait for an earlier question that is still open
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(10000),
     })
-      .then(sessionSays, () => "")
+      .then((res) => {
+        const mins = res.headers.get("X-Backplane-Idle-Lock");
+        if (mins) document.body.dataset.idleLockMins = mins; // it may have changed since the page was loaded
+        return sessionSays(res);
+      })
+      .catch(() => "")
       .then((says) => {
+        const state = says || heard;
         if (says === "ended") {
           // A page that is on its way isn't cut off: it can hold recovery codes, which are shown only once.
           if (heard === "ended" && performance.now() - leftAt > 30000) window.location.replace("/login");
           else askAgain(says);
-        } else if (says === "locked" || (!says && heard === "locked")) {
+        } else if (state === "locked" || state === "idle") {
           if (sentAt !== unlocks) {
-            askAgain("locked"); // this may be older than the unlock
+            askAgain(state); // this may be older than the unlock
             return;
           }
-          if (!isLockOverlayOpen()) showLockOverlay();
+          if (!isLockOverlayOpen()) {
+            if (says === "idle") lockSessionNow("idle"); // puts it in the audit log
+            else showLockOverlay(state);
+          }
           lockKnown = true;
         } else if (says === "open" && wasKnown && sentAt === unlocks && check === sessionChecks) {
           // Only the newest answer can end a lock, and only one that the server knew about when it was asked.
@@ -2340,7 +2350,7 @@
   // the last unlock or sign-in, so it is only a reason to ask.
   function isTurnedAway(res) {
     const says = sessionSays(res);
-    if (says !== "locked" && says !== "ended") return false;
+    if (!says || says === "open") return false;
     askAgain(says);
     return true;
   }
@@ -2450,7 +2460,6 @@
 
   function lockSessionNow(reason = "manual") {
     showLockOverlay(reason);
-    if (reason === "idle") lockKnown = true; // the server counts the time as well
     const sentAt = unlocks;
     const answer = fetch("/account/lock", {
       method: "POST",
@@ -2463,12 +2472,8 @@
       .then((res) => {
         if (isTurnedAway(res) || !res.ok) return;
         sessionNews.postMessage("locked");
-        if (sentAt === unlocks) {
-          lockKnown = true;
-          sessionChecks++; // an answer to a question from before the lock doesn't end it
-        } else {
-          checkSession(); // it may have locked the session again after the unlock
-        }
+        lockKnown = true;
+        if (sentAt !== unlocks) checkSession(); // it may have locked the session again after the unlock
       })
       .catch(() => {}); // Overlay stays locked even if network momentarily blips.
     lockAnswered = Promise.race([answer, new Promise((done) => setTimeout(done, 5000))]);
@@ -2655,14 +2660,14 @@
     // Idle auto-lock tracker (active ONLY on authenticated AppShell pages, never on /d/<slug> kiosks)
     if (!document.body.hasAttribute("data-idle-lock-mins")) return;
     sessionNews.onmessage = (e) => {
-      if (e.data === "open") lastUserActivityAt = Date.now(); // the server counts all tabs together as well
+      if (e.data === "open") {
+        lastUserActivityAt = Date.now(); // the server counts all tabs together as well
+        unlocks++;
+      }
       if (e.data !== "open" || isLockOverlayOpen()) checkSession();
     };
     sessionNews.postMessage("open");
-    const idleMins = parseInt(document.body.dataset.idleLockMins || "0", 10);
-    if (!idleMins || idleMins <= 0) return;
 
-    const idleMs = idleMins * 60 * 1000;
     const markActivity = () => {
       if (isLockOverlayOpen()) return;
       lastUserActivityAt = Date.now();
@@ -2675,8 +2680,9 @@
     const checkIdle = () => {
       if (isLockOverlayOpen()) return;
       const now = Date.now();
-      if (now - lastUserActivityAt >= idleMs) {
-        lockSessionNow("idle");
+      const idleMins = parseInt(document.body.dataset.idleLockMins, 10);
+      if (idleMins > 0 && now - lastUserActivityAt >= idleMins * 60 * 1000) {
+        checkSession("idle"); // the server counts all tabs together, and with the time that is set now
         return;
       }
       if (hasUnreportedActivity && now - lastServerPingAt >= 60 * 1000) {
@@ -2845,9 +2851,7 @@
     });
     window.addEventListener("pagehide", closeSSE);
     window.addEventListener("pageshow", (e) => {
-      if (!e.persisted) return;
-      leftAt = -Infinity;
-      if (closedForNav && !isLockOverlayOpen()) {
+      if (e.persisted && closedForNav && !isLockOverlayOpen()) {
         closedForNav = false;
         open();
       }

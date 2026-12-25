@@ -28,11 +28,13 @@ templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, 
 			}
 			<div class="watch">
 				<div class="watch-main">
-					// Signals about alerts make this fetch itself again, like the count on the Home entry.
+					// Signals about alerts make this fetch itself again, like the count on the Home entry. That doesn't
+					// count as activity, or it would keep the session from locking.
 					<section
 						id="probe-problems"
 						aria-label="Open problems"
 						hx-get="/probes"
+						hx-headers='{"X-Backplane-Passive": "1"}'
 						hx-select="#probe-problems"
 						hx-trigger="backplane:home from:body delay:300ms"
 						hx-swap="outerMorph"
