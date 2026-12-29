@@ -121,7 +121,7 @@ func truenasRPCCall(ctx context.Context, ws *wsConn, id int, method string, para
 			}
 			_ = json.Unmarshal(resp.Error.Data, &data)
 			// Only what may be shown: the traceback next to the reason always holds params.
-			if repeats(resp.Error.Message+data.Reason, secrets...) {
+			if store.Repeats(resp.Error.Message+data.Reason, secrets...) {
 				resp.Error.Message, resp.Error.Data = hiddenAnswer, nil
 			}
 			return fmt.Errorf("truenas %s: %w", method, resp.Error)
