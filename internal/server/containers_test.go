@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -196,7 +197,11 @@ func TestContainersOfAMachine(t *testing.T) {
 // Containers don't run on in a virtual machine that is stopped, and a wall hears about a new name.
 func TestContainersOfAStoppedGuest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		var asked atomic.Int32
 		dialer := &stubDialer{fn: func(context.Context, bpssh.Target, string, bpssh.ExecOptions) (bpssh.ExecResult, error) {
+			if asked.Add(1) > 1 {
+				return bpssh.ExecResult{Stdout: `{"schema_version":2,"status":"no_answer"}`}, nil
+			}
 			return bpssh.ExecResult{Stdout: `{"schema_version":2,"status":"ok","containers":[{"name":"shop","image":"shop","state":"running","status":"Up 3 days"}]}`}, nil
 		}}
 		e := newHomeEnvWith(t, config.Config{SecureCookies: true, FleetPollInterval: 24 * time.Hour}, dialer)
@@ -218,15 +223,25 @@ func TestContainersOfAStoppedGuest(t *testing.T) {
 				t.Errorf("%s doesn't show the container", path)
 			}
 		}
+		stopped := func() {
+			t.Helper()
+			if cs, problem := e.srv.machineContainers(h); len(cs) != 1 || !cs[0].Stale || problem != "" {
+				t.Errorf("in a stopped virtual machine: %+v, %q", cs, problem)
+			}
+		}
 		e.srv.ints.Live().ReplaceSuccess(demo.ID, demo.SiteID, store.SnapshotPayload{
 			Guests: []store.LiveGuest{{IntegrationID: demo.ID, NodeName: "pve-01", VMID: 101, Name: "apps-01", Status: "stopped"}},
 		})
-		if cs, _ := e.srv.machineContainers(h); len(cs) != 1 || !cs[0].Stale {
-			t.Errorf("in a stopped virtual machine: %+v", cs)
-		}
+		stopped()
 		if page := e.page(pages[0]); strings.Contains(page, "Up 3 days") || !strings.Contains(page, "ot seen lately") {
 			t.Error("the page of the machine shows a container that runs in a stopped virtual machine")
 		}
+		time.Sleep(6 * time.Minute) // Docker is asked again, and doesn't answer
+		synctest.Wait()
+		if _, problem := e.srv.fleet.Docker(h); problem == "" {
+			t.Error("Docker wasn't asked again")
+		}
+		stopped()
 
 		ch, stop, err := e.srv.broker.Subscribe()
 		if err != nil {

@@ -46,6 +46,7 @@ func (s *Server) machineContainers(h store.ManagedHost) ([]store.LiveContainer, 
 		for i := range cs {
 			cs[i].Stale = true
 		}
+		return cs, "" // the machine has a bigger problem, and says so itself
 	}
 	return cs, problem
 }
