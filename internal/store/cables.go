@@ -147,6 +147,18 @@ func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 		return 0, err
 	}
 
+	id, err := insertCableTx(ctx, tx, c)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit cable: %w", err)
+	}
+	return id, nil
+}
+
+// insertCableTx saves a cable that checkCableTx has approved.
+func insertCableTx(ctx context.Context, tx *sql.Tx, c Cable) (int64, error) {
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO cables (rack_id, port_a_id, port_a_side, port_b_id, port_b_side, cable_type, color, length_m, label, notes)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -155,11 +167,7 @@ func (s *Store) CreateCable(ctx context.Context, c Cable) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("insert cable: %w", err)
 	}
-	id, _ := res.LastInsertId()
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit cable: %w", err)
-	}
-	return id, nil
+	return res.LastInsertId()
 }
 
 // GetCableInRack returns a single patch cable with resolved device and port names scoped to rackID.

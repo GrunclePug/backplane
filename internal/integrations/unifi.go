@@ -675,6 +675,15 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 			return u.enrichFromClassic(ctx, client, cfg, cs, &snap)
 		}); err != nil {
 			snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("classic enrichment: %v", err))
+			// Without the last known outlets, a power supply on one that is off would look fine again.
+			if prev != nil {
+				for _, outlets := range prev.OutletsByDev {
+					for _, o := range outlets {
+						o.HasMetering, o.CanCycle, o.CanToggle = false, false, false // nobody knows what it does now
+						snap.Outlets = append(snap.Outlets, o)
+					}
+				}
+			}
 		} else {
 			snap.Capabilities = append(snap.Capabilities, "classic_enrichment", "locate", "sfp_dom", "lldp_links", "outlets", "port_overrides", "realtime_ws")
 		}
