@@ -503,7 +503,7 @@ type RackViewData struct {
 	Live              store.RackLiveState
 	Summary           store.RackSummary
 	Power             store.PowerMap
-	Require2FAOnFleet bool // before an outlet is switched
+	Require2FAOnFleet bool // before anything is sent to a device
 	TotalPorts        int
 	FreePorts         int
 	FreePortsBySpeed  []PortSpeedCount
@@ -580,7 +580,7 @@ type DeviceInspectorData struct {
 	LiveDevices       []store.LiveDevice
 	Integration       *store.Integration
 	FleetHost         *FleetRackSummaryData
-	Require2FAOnFleet bool // before a guest or an outlet is turned on or off
+	Require2FAOnFleet bool // before anything is sent to the device or its guests
 	ViewFace          string
 	ActiveTab         string // overview | ports | drives | devices | outlets | arcus | settings
 	WarmingUp         bool
@@ -590,16 +590,17 @@ type DeviceInspectorData struct {
 
 // PortInspectorData holds details for a clicked port (live client, SFP DOM, PoE & admin controls, cables).
 type PortInspectorData struct {
-	Rack           store.Rack
-	Device         store.Device
-	Port           store.DevicePort
-	LivePort       *store.LivePort
-	FrontCable     *store.Cable
-	RearCable      *store.Cable
-	ViewFace       string
-	CanPowerCycle  bool
-	CanTogglePoE   bool
-	CanToggleAdmin bool
+	Rack              store.Rack
+	Device            store.Device
+	Port              store.DevicePort
+	LivePort          *store.LivePort
+	FrontCable        *store.Cable
+	RearCable         *store.Cable
+	ViewFace          string
+	CanPowerCycle     bool
+	CanTogglePoE      bool
+	CanToggleAdmin    bool
+	Require2FAOnFleet bool // before any of these
 }
 
 // CableInspectorData holds details for editing or removing a clicked patch cable.
@@ -668,13 +669,14 @@ type ClientRowView struct {
 
 // ClientsViewData backs the unified Clients explorer page (/clients).
 type ClientsViewData struct {
-	Query         string
-	FilterType    string // all | wired | wireless | blocked
-	TotalCount    int
-	WiredCount    int
-	WirelessCount int
-	BlockedCount  int
-	Rows          []ClientRowView
+	Query             string
+	FilterType        string // all | wired | wireless | blocked
+	TotalCount        int
+	WiredCount        int
+	WirelessCount     int
+	BlockedCount      int
+	Rows              []ClientRowView
+	Require2FAOnFleet bool // before a client is reconnected or blocked
 }
 
 // CableOverlayItem is serialized into JSON for the SVG cable renderer.

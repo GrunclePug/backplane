@@ -73,6 +73,7 @@ func (s *Server) handleClientsPage(w http.ResponseWriter, r *http.Request) {
 	var data views.ClientsViewData
 	data.Query = query
 	data.FilterType = filterType
+	data.Require2FAOnFleet = currentSession(r).Effective2FAOnFleet()
 
 	for _, c := range clients {
 		data.TotalCount++
