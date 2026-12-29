@@ -1387,6 +1387,21 @@ func TestBrowser(t *testing.T) {
 			env.openLive(t, planPath)
 		})
 
+		t.Run("when a PNG of a rack is refused", func(t *testing.T) {
+			const png = `document.querySelector("#inspector-panel [data-picture-png]")`
+			open(t, planPath)
+			env.exec(t, `document.querySelector('button[hx-get*="/settings/inspector"]').click()`)
+			env.waitJS(t, png, "the button for a PNG")
+			env.lockUnnoticed(t)
+			env.exec(t, png+`.click()`)
+			env.waitJS(t, locked, "lock screen")
+			env.waitJS(t, `!`+png+`.disabled`, "the end of the request")
+			if got := eval[string](t, env, `document.getElementById("bp-toast")?.textContent ?? ""`); got != "" {
+				t.Errorf("the page also says %q", got)
+			}
+			env.unlock(t)
+		})
+
 		t.Run("again before the answer to the last unlock", func(t *testing.T) {
 			open(t, planPath)
 			other.openLive(t, planPath)

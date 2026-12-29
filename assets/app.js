@@ -313,8 +313,11 @@
 
   // downloadPNG draws the SVG that a form asks for at twice its size and saves it as a PNG.
   async function downloadPNG(form) {
-    const res = await fetch(`${form.action}?${new URLSearchParams(new FormData(form))}`);
-    if (!res.ok || res.redirected) throw new Error(`status ${res.status}`);
+    const res = await fetch(`${form.action}?${new URLSearchParams(new FormData(form))}`, {
+      headers: { "HX-Request": "true" }, // a refusal instead of the lock or sign-in page
+    });
+    if (isTurnedAway(res)) return;
+    if (!res.ok) throw new Error(`status ${res.status}`);
     const name = /filename="(.+)\.svg"/.exec(res.headers.get("Content-Disposition"))[1];
     const img = new Image();
     img.src = "data:image/svg+xml," + encodeURIComponent(await res.text());
