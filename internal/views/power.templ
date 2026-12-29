@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/grunclepug/backplane/internal/store"
 )
@@ -62,14 +63,26 @@ templ powerRows(data DeviceInspectorData, supplies []store.PowerSupply, face str
 					} else {
 						<div class="truncate text-xs text-mute tabular">
 							{ s.Outlet.Device.Name }, { s.Outlet.Port.Name }
-							if s.Off() {
+							if s.Off() && s.Live.LastSeen.IsZero() {
 								<span class="ml-1.5 text-warn">switched off</span>
-							} else if s.Silent {
+							} else if s.Silent && !s.Unread {
 								<span class="ml-1.5 text-warn">doesn't answer</span>
 							} else if s.Live != nil && s.Live.HasMetering {
 								<span class="ml-1.5">{ fmt.Sprintf("%.1f W", s.Live.PowerW) }</span>
 							}
 						</div>
+						if s.Live != nil && !s.Live.LastSeen.IsZero() {
+							<div class="text-xs text-warn">
+								if s.Off() {
+									Off
+								} else {
+									On
+								}
+								when { seenAgo(s.Live.LastSeen) }
+							</div>
+						} else if s.Unread {
+							<div class="text-xs text-warn">Nothing says whether it's on</div>
+						}
 					}
 				</div>
 				if s.CableID != 0 {
@@ -133,8 +146,11 @@ templ plugInForm(data DeviceInspectorData, supplies []store.PowerSupply, outlets
 }
 
 // outletRows lists the live outlets of a PDU with what is plugged in. Its confirmations name what loses power, so an
-// open list has to follow the rack.
-templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.PowerMap) {
+// open list has to follow the rack. Like those of a guest, they also ask for a 2FA code if changes to machines need one.
+templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.PowerMap, needCode bool) {
+	if seen := outletsSeen(outlets); !seen.IsZero() {
+		<p class="mb-3 text-warn">{ dev.Name } doesn't say now which outlets are on. It last did { Clock(seen, time.Now()) }.</p>
+	}
 	<div class="rows">
 		for _, o := range outlets {
 			<div class="row">
@@ -170,6 +186,7 @@ templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.Power
 							hx-target="#inspector-panel"
 							hx-swap="innerHTML"
 							hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s off and on again? %s", o.Index, o.Name, dev.Name, outletLoss(power, dev, o.Index, " for a moment")) }
+							data-confirm-totp={ strconv.FormatBool(needCode) }
 						>
 							<button type="submit" class="btn btn-small">Cycle</button>
 						</form>
@@ -181,6 +198,7 @@ templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.Power
 								hx-target="#inspector-panel"
 								hx-swap="innerHTML"
 								hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s off? %s", o.Index, o.Name, dev.Name, outletLoss(power, dev, o.Index, "")) }
+								data-confirm-totp={ strconv.FormatBool(needCode) }
 							>
 								<input type="hidden" name="state" value="off"/>
 								<button type="submit" class="btn btn-small btn-danger">Off</button>
@@ -191,6 +209,7 @@ templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.Power
 								hx-target="#inspector-panel"
 								hx-swap="innerHTML"
 								hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s on?", o.Index, o.Name, dev.Name) }
+								data-confirm-totp={ strconv.FormatBool(needCode) }
 							>
 								<input type="hidden" name="state" value="on"/>
 								<button type="submit" class="btn btn-small">On</button>
@@ -201,6 +220,14 @@ templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.Power
 			</div>
 		}
 	</div>
+}
+
+// outletsSeen is when all of these were last reported, if that wasn't just now. One that was switched since is newer.
+func outletsSeen(outlets []store.LiveOutlet) time.Time {
+	if len(outlets) == 0 {
+		return time.Time{}
+	}
+	return slices.MinFunc(outlets, func(x, y store.LiveOutlet) int { return x.LastSeen.Compare(y.LastSeen) }).LastSeen
 }
 
 func outletsID(deviceID int64) string {
@@ -223,7 +250,14 @@ func PowerRiskText(r store.PowerRisk) string {
 	if n := len(r.Off); n > 0 {
 		texts = append(texts, fmt.Sprintf("%s of %s %s switched off.", List(r.Off), r.Device.Name, Verb(n, "is on an outlet that is", "are on outlets that are")))
 	}
+	if n := len(r.WasOff); n > 0 {
+		texts = append(texts, fmt.Sprintf("%s of %s %s switched off, and nothing says now whether %s.", List(r.WasOff), r.Device.Name, Verb(n, "is on an outlet that was", "are on outlets that were"), Verb(n, "it still is", "they still are")))
+	}
 	for _, s := range r.Silent {
+		if s.Unread {
+			texts = append(texts, fmt.Sprintf("%s of %s is on %s, which doesn't say now whether that outlet is on.", s.Port.Name, r.Device.Name, s.Outlet.Device.Name))
+			continue
+		}
 		texts = append(texts, fmt.Sprintf("%s of %s is on %s, which doesn't answer.", s.Port.Name, r.Device.Name, s.Outlet.Device.Name))
 	}
 	return strings.Join(texts, " ")
@@ -256,8 +290,10 @@ func outletLoss(power store.PowerMap, dev store.Device, idx int, while string) s
 		return "What is plugged in loses power" + while + "."
 	}
 	var working, silent []string
+	unread := false
 	for _, s := range others {
 		if s.Silent {
+			unread = unread || s.Unread
 			silent = append(silent, fmt.Sprintf("%s is on %s", s.Port.Name, s.Outlet.Device.Name))
 		} else {
 			working = append(working, fmt.Sprintf("%s (%s, %s)", s.Port.Name, s.Outlet.Device.Name, s.Outlet.Port.Name))
@@ -266,6 +302,8 @@ func outletLoss(power store.PowerMap, dev store.Device, idx int, while string) s
 	switch {
 	case len(working) > 0:
 		return fmt.Sprintf("%s should keep running on %s.", plug.Device.Name, List(working))
+	case unread:
+		return fmt.Sprintf("%s may lose power%s: %s, and nothing says now whether %s on.", plug.Device.Name, while, List(silent), Verb(len(silent), "that outlet is", "those outlets are"))
 	case len(silent) > 0:
 		return fmt.Sprintf("%s may lose power%s: %s, which %s answer.", plug.Device.Name, while, List(silent), Verb(len(silent), "doesn't", "don't"))
 	}

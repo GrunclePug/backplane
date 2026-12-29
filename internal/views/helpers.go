@@ -2,6 +2,7 @@
 package views
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -270,6 +271,7 @@ type SuggestedCable struct {
 	CableType   string
 	Color       string
 	Source      string
+	Seen        time.Time // when the network last reported it, if that wasn't just now
 }
 
 // PortSpeedCount summarizes free port counts per speed tier for rack capacity planning.
@@ -501,6 +503,7 @@ type RackViewData struct {
 	Live              store.RackLiveState
 	Summary           store.RackSummary
 	Power             store.PowerMap
+	Require2FAOnFleet bool // before an outlet is switched
 	TotalPorts        int
 	FreePorts         int
 	FreePortsBySpeed  []PortSpeedCount
@@ -577,7 +580,7 @@ type DeviceInspectorData struct {
 	LiveDevices       []store.LiveDevice
 	Integration       *store.Integration
 	FleetHost         *FleetRackSummaryData
-	Require2FAOnFleet bool // before a guest is turned on or off
+	Require2FAOnFleet bool // before a guest or an outlet is turned on or off
 	ViewFace          string
 	ActiveTab         string // overview | ports | drives | devices | outlets | arcus | settings
 	WarmingUp         bool
@@ -797,6 +800,9 @@ func BuildPortHoverMeta(devName string, p store.DevicePort, lp *store.LivePort) 
 			if lp.LLDPNeighborPort != "" {
 				m.LLDPNeighbor += " (" + lp.LLDPNeighborPort + ")"
 			}
+			if !lp.NeighborSeen.IsZero() {
+				m.LLDPNeighbor += ", " + seenAgo(lp.NeighborSeen)
+			}
 		}
 		if lp.RxBps > 0 {
 			m.Rx = FormatBps(lp.RxBps)
@@ -805,6 +811,9 @@ func BuildPortHoverMeta(devName string, p store.DevicePort, lp *store.LivePort) 
 			m.Tx = FormatBps(lp.TxBps)
 		}
 		m.Client = lp.ConnectedClientName
+		if len(lp.ConnectedClients) == 1 && !clientSeen(lp.ConnectedClients[0]).IsZero() {
+			m.Client += ", " + seenAgo(clientSeen(lp.ConnectedClients[0]))
+		}
 		m.ClientIP = lp.ConnectedClientIP
 		m.ClientMAC = lp.ConnectedClientMAC
 		if len(lp.ConnectedClients) > 1 {
@@ -813,11 +822,19 @@ func BuildPortHoverMeta(devName string, p store.DevicePort, lp *store.LivePort) 
 				if c.IP != "" {
 					entry += " (" + c.IP + ")"
 				}
+				if !clientSeen(c).IsZero() {
+					entry += ", " + seenAgo(clientSeen(c))
+				}
 				m.Clients = append(m.Clients, entry)
 			}
 		}
 	}
 	return m
+}
+
+// clientSeen is when a client was last reported on its port, if that wasn't just now.
+func clientSeen(c store.LiveClient) time.Time {
+	return cmp.Or(c.PortSeen, c.LastSeen)
 }
 
 // PortMetaJSON produces compact JSON for the floating port hover card.

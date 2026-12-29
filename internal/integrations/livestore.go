@@ -309,6 +309,27 @@ func (ls *LiveStore) MarkFailure(integrationID, siteID int64, pollErr error) Int
 	for i := range snap.Guests {
 		snap.Guests[i].Stale = true
 	}
+	date := func(seen *time.Time) { *seen = cmp.Or(*seen, snap.LastSuccessAt) }
+	for i := range snap.Clients {
+		date(&snap.Clients[i].LastSeen)
+	}
+	for i := range snap.Links {
+		date(&snap.Links[i].LastSeen)
+	}
+	for _, outlets := range snap.OutletsByDev {
+		for i := range outlets {
+			date(&outlets[i].LastSeen)
+		}
+	}
+	for _, ports := range snap.PortsByDev {
+		for idx, p := range ports {
+			date(&p.NeighborSeen)
+			for i := range p.ConnectedClients {
+				date(&p.ConnectedClients[i].LastSeen)
+			}
+			ports[idx] = p
+		}
+	}
 	return cloneSnapshot(snap)
 }
 
@@ -474,10 +495,14 @@ func (ls *LiveStore) SetOutlet(integrationID int64, externalID string, idx int, 
 	}
 }
 
+// setRelay records that an outlet was just switched.
 func setRelay(outlets []store.LiveOutlet, idx int, on bool) {
 	for i := range outlets {
 		if outlets[i].Index == idx {
 			outlets[i].RelayState = on
+			if !outlets[i].LastSeen.IsZero() {
+				outlets[i].LastSeen = time.Now().UTC() // of an integration that didn't answer the last poll
+			}
 		}
 	}
 }

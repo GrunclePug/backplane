@@ -369,7 +369,11 @@ func (s *Server) handleOutletControl(w http.ResponseWriter, r *http.Request, act
 		http.Error(w, "outlet does not support on/off switching", http.StatusBadRequest)
 		return
 	}
-	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, fmt.Sprintf("%s:Outlet%d (%s)", dev.Name, outletIdx, target.Name), integrations.ActionRequest{
+	sess := currentSession(r)
+	if !s.verifyOptionalFleet2FA(w, r, sess, fmt.Sprintf("/racks/%d", dev.RackID)) {
+		return
+	}
+	res, actErr := s.ints.ExecuteAction(r.Context(), sess.Username, *dev.IntegrationID, fmt.Sprintf("%s:Outlet%d (%s)", dev.Name, outletIdx, target.Name), integrations.ActionRequest{
 		Action:     action,
 		ExternalID: dev.ExternalID,
 		OutletIdx:  outletIdx,

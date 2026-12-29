@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/grunclepug/backplane/internal/config"
 	"github.com/grunclepug/backplane/internal/store"
@@ -167,7 +168,11 @@ func describe(l *topoLink) string {
 	for _, p := range l.via {
 		s += " via " + end(p)
 	}
-	return fmt.Sprintf("%s: %s %d", s, l.state(), l.mbps)
+	s = fmt.Sprintf("%s: %s %d", s, l.state(), l.mbps)
+	if l.seen.IsZero() && !l.named.IsZero() {
+		s += " on old ports"
+	}
+	return s
 }
 
 func TestTopology(t *testing.T) {
@@ -215,6 +220,10 @@ func TestMergeLinks(t *testing.T) {
 	}
 	link := func(a string, portA int, b string, portB int, source string) store.DiscoveredLink {
 		return store.DiscoveredLink{DeviceAExtID: a, PortAIdx: portA, DeviceBExtID: b, PortBIdx: portB, SpeedMbps: 1000, Source: source}
+	}
+	old := func(l store.DiscoveredLink, hours int) store.DiscoveredLink {
+		l.LastSeen = time.Now().Add(-time.Duration(hours) * time.Hour)
+		return l
 	}
 	for _, tc := range []struct {
 		name    string
@@ -268,6 +277,14 @@ func TestMergeLinks(t *testing.T) {
 		{name: "a device that is off", links: []store.DiscoveredLink{link("sw", 0, "host", 0, "uplink")}, offline: "host", want: []string{"host 0 to sw 0: down 0"}},
 		{name: "a controller that doesn't answer", cables: []string{"sw2-nas2"}, links: []store.DiscoveredLink{link("sw", 1, "far-sw", 1, "uplink")}, clients: []string{"nas2"}, stale: true, want: []string{
 			"far-sw 1 to sw 1: unsure 0", "nas 2 to sw 2: unsure 0"}},
+		{name: "a link from before", links: []store.DiscoveredLink{old(link("sw", 1, "nas", 1, "lldp"), 1)}, want: []string{"nas 1 to sw 1: unsure 0"}},
+		{name: "a link from before that is still reported, but without its ports", links: []store.DiscoveredLink{old(link("sw", 1, "far-sw", 1, "uplink"), 1), link("far-sw", 0, "sw", 0, "uplink")}, want: []string{
+			"far-sw 1 to sw 1: live 1000 on old ports"}},
+		{name: "a link from before that is still reported, and its cable", cables: []string{"sw1-nas1"}, links: []store.DiscoveredLink{old(link("sw", 1, "nas", 1, "uplink"), 1), link("nas", 0, "sw", 0, "uplink")}, want: []string{
+			"nas 1 to sw 1: live 1000"}},
+		{name: "a link from before that is still reported with its ports", links: []store.DiscoveredLink{old(link("sw", 1, "nas", 1, "uplink"), 1), link("nas", 1, "sw", 1, "lldp")}, want: []string{"nas 1 to sw 1: undrawn 1000"}},
+		{name: "a link from before on a port with something else now", links: []store.DiscoveredLink{old(link("sw", 1, "nas", 1, "uplink"), 1), link("sw", 1, "far-sw", 0, "lldp")}, want: []string{"far-sw 0 to sw 1: live 1000"}},
+		{name: "links from before on one port", links: []store.DiscoveredLink{old(link("sw", 1, "nas", 1, "uplink"), 2), old(link("sw", 1, "far-sw", 1, "lldp"), 1)}, want: []string{"far-sw 1 to sw 1: unsure 0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _, _ := newConfiguredTestServer(t, config.Config{}, nil)

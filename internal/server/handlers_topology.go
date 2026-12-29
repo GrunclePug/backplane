@@ -324,7 +324,7 @@ func (l *topoLink) state() string {
 	switch {
 	case l.down:
 		return views.TopoDown
-	case !l.reported || l.stale:
+	case !l.reported || !l.seen.IsZero():
 		return views.TopoUnsure
 	case len(l.cables) == 0 && !l.shared && l.a.d.rack.ID > 0 && l.a.d.rack.RackID == l.b.d.rack.RackID:
 		return views.TopoUndrawn // cables can only be drawn inside a rack
@@ -336,7 +336,7 @@ func topoRow(l *topoLink) views.TopoLink {
 	row := views.TopoLink{
 		ID: fmt.Sprintf("link-%s.%d-%s.%d", topoID(l.a.d), l.a.number, topoID(l.b.d), l.b.number),
 		A:  topoRowEnd(l.a), B: topoRowEnd(l.b),
-		State: l.state(), Stale: l.stale, SpeedMbps: l.mbps, VLAN: l.vlan, Network: l.network,
+		State: l.state(), Seen: l.seen, PortsSeen: l.named, SpeedMbps: l.mbps, VLAN: l.vlan, Network: l.network,
 	}
 	for _, p := range l.via {
 		end := topoRowEnd(p)

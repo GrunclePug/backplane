@@ -141,17 +141,34 @@ func (m *Manager) ReloadIntegration(ctx context.Context, id int64) {
 	it, err := m.store.GetIntegration(ctx, id)
 	if err != nil || !it.Enabled {
 		m.stopWorker(id)
-		// The page shows the stored time once the live data is gone.
-		if snap, ok := m.live.Snapshot(id); ok && !snap.LastSuccessAt.IsZero() {
-			_ = m.store.SetIntegrationLastSync(ctx, id, snap.LastSuccessAt)
-		}
-		m.live.Delete(id)
+		m.dropLive(ctx, id)
 		if m.broker != nil {
 			m.broker.Publish("live", fmt.Sprintf("integration:%d", id))
 		}
 		return
 	}
-	m.stopWorker(id)
+	m.restartWorker(ctx, it)
+}
+
+// dropLive forgets what an integration reported. The page shows the stored time of its last sync from then on.
+func (m *Manager) dropLive(ctx context.Context, id int64) {
+	if snap, ok := m.live.Snapshot(id); ok && !snap.LastSuccessAt.IsZero() {
+		_ = m.store.SetIntegrationLastSync(ctx, id, snap.LastSuccessAt)
+	}
+	m.live.Delete(id)
+}
+
+// restartWorker polls an integration with the settings it has now. If those lead somewhere else, what was read
+// before says nothing about it. With a first local account, it also doesn't say what that account can read.
+func (m *Manager) restartWorker(ctx context.Context, it store.Integration) {
+	m.mu.Lock()
+	old := m.workers[it.ID]
+	m.mu.Unlock()
+	m.stopWorker(it.ID)
+	if old != nil && (old.cfg.Kind != it.Kind || old.cfg.BaseURL != it.BaseURL || old.cfg.SiteRef != it.SiteRef ||
+		hasUniFiLocalCreds(it) && !hasUniFiLocalCreds(old.cfg)) {
+		m.dropLive(ctx, it.ID)
+	}
 	m.startWorkerLockedCheck(it)
 }
 
@@ -186,8 +203,7 @@ func (m *Manager) ReconcileAll(ctx context.Context) {
 	m.live.RetainOnly(keepLive)
 
 	for _, it := range enabledByID {
-		m.stopWorker(it.ID)
-		m.startWorkerLockedCheck(it)
+		m.restartWorker(ctx, it)
 	}
 	if m.broker != nil {
 		m.broker.Publish("live", "reconciled")

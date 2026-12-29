@@ -24,7 +24,8 @@ type PowerSupply struct {
 	CableID int64 // 0 when it isn't plugged in, and Outlet is empty
 	Outlet  PowerPlug
 	Live    *LiveOutlet // nil when the outlet doesn't report its state
-	Silent  bool        // the PDU or UPS doesn't answer, so nobody knows whether the outlet has power
+	Silent  bool        // nobody knows whether the outlet has power now, because the PDU or UPS doesn't answer
+	Unread  bool        // it does answer, but not about its outlets, so Live is old or nil. Always Silent too.
 }
 
 // Off reports whether the supply is plugged into an outlet that is switched off.
@@ -42,6 +43,7 @@ type PowerMap struct {
 	cables  map[int64]Cable        // by the ids of both of their ports
 	live    map[int64]LiveOutlet   // by the id of their port
 	silent  map[int64]bool         // PDUs and UPSes that don't answer
+	unread  map[int64]bool         // those whose outlets couldn't be read yet
 }
 
 // NewPowerMap reads the power cables of a rack and what its PDUs and UPSes report.
@@ -54,12 +56,14 @@ func NewPowerMap(devices []Device, portsByDev map[int64][]DevicePort, cables []C
 		cables:  make(map[int64]Cable),
 		live:    make(map[int64]LiveOutlet),
 		silent:  make(map[int64]bool),
+		unread:  make(map[int64]bool),
 	}
 	for _, d := range devices {
 		// One that belongs to an integration but isn't in its live data doesn't answer either. Blueprints have none.
 		if d.GivesPower() && d.IntegrationID != nil && d.ExternalID != "" && live.Devices != nil {
 			ld, ok := live.Devices[d.ID]
 			m.silent[d.ID] = !ok || ld.Stale || !answers(ld.State)
+			m.unread[d.ID] = ld.OutletsUnread
 		}
 		for _, p := range portsByDev[d.ID] {
 			if NormalizePortKind(p.Kind) != "power" {
@@ -106,10 +110,14 @@ func (m PowerMap) Supplies(deviceID int64) []PowerSupply {
 			}
 			s.CableID = c.ID
 			s.Outlet = m.plugs[other]
+			s.Silent = m.silent[s.Outlet.Device.ID]
+			s.Unread = m.unread[s.Outlet.Device.ID]
 			if o, ok := m.live[other]; ok {
 				s.Live = &o
+				s.Unread = !o.LastSeen.IsZero()
 			}
-			s.Silent = m.silent[s.Outlet.Device.ID]
+			s.Unread = s.Unread && !s.Silent
+			s.Silent = s.Silent || s.Unread
 		}
 		out = append(out, s)
 	}
@@ -138,7 +146,8 @@ type PowerRisk struct {
 	Supplies  int
 	Unplugged []string      // the names of those that aren't plugged in
 	Off       []string      // the names of those on an outlet that is off
-	Silent    []PowerSupply // those on a PDU or UPS that doesn't answer
+	WasOff    []string      // the same, but it hasn't been read since
+	Silent    []PowerSupply // those on an outlet that may or may not have power
 	Source    *Device       // the PDU or UPS that all of them are on, when that is what's wrong
 }
 
@@ -151,18 +160,23 @@ func (m PowerMap) Risk(d Device) (PowerRisk, bool) {
 	}
 	risk := PowerRisk{Device: d, Supplies: len(supplies)}
 	sources := make(map[int64]bool)
-	powered := 0
+	powered, unread := 0, 0
 	for _, s := range supplies {
 		switch {
 		case s.CableID == 0:
 			risk.Unplugged = append(risk.Unplugged, s.Port.Name)
-		case s.Off():
+		case s.Off() && s.Live.LastSeen.IsZero():
 			risk.Off = append(risk.Off, s.Port.Name)
+		case s.Off():
+			risk.WasOff = append(risk.WasOff, s.Port.Name)
 		default:
 			sources[s.Outlet.Device.ID] = true
 			risk.Source = &s.Outlet.Device
 			if s.Silent {
 				risk.Silent = append(risk.Silent, s)
+				if s.Unread {
+					unread++
+				}
 			} else {
 				powered++
 			}
@@ -171,7 +185,9 @@ func (m PowerMap) Risk(d Device) (PowerRisk, bool) {
 	if len(sources) == 0 {
 		return PowerRisk{}, false
 	}
-	if len(risk.Unplugged)+len(risk.Off) > 0 || powered > 0 && len(risk.Silent) > 0 {
+	// While nothing answers for any of them, it's the integration that has a problem and not the device.
+	differ := len(risk.Silent) > 0 && powered > 0 || unread > 0 && unread < len(risk.Silent)
+	if len(risk.Unplugged)+len(risk.Off)+len(risk.WasOff) > 0 || differ {
 		risk.Source = nil
 		return risk, true
 	}
