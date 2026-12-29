@@ -3,6 +3,7 @@ package views
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/a-h/templ"
 
@@ -56,7 +57,8 @@ type TopoLink struct {
 	VLAN      string
 	Network   string
 	State     string
-	Stale     bool // it was reported by something that doesn't answer now
+	Seen      time.Time // when it was last reported, if that wasn't just now
+	PortsSeen time.Time // the same for its ports
 }
 
 // TopoEnd is one end of a link.
@@ -98,13 +100,18 @@ func (d TopologyData) url(path string) string {
 
 // says puts the state of a link in words.
 func (l TopoLink) says() string {
-	switch {
-	case l.State == TopoUnsure && l.Stale:
-		return "Seen before, but the integration doesn't answer now"
-	case l.State == TopoUnsure && l.SpeedMbps > 0:
+	if l.State == TopoUnsure && l.SpeedMbps > 0 {
 		return "Up, but not confirmed"
 	}
 	return topoLegend[l.State]
+}
+
+// age says how old the report of a link is, or that of its ports.
+func (l TopoLink) age() string {
+	if l.Seen.IsZero() && !l.PortsSeen.IsZero() {
+		return "Ports " + seenAgo(l.PortsSeen)
+	}
+	return Sentence(seenAgo(l.Seen))
 }
 
 func (l TopoLink) lamp() string {

@@ -80,6 +80,15 @@ func Clock(t, now time.Time) string {
 	return t.Format("2 Jan 15:04")
 }
 
+// seenAgo says how old something is that the latest poll couldn't ask for. It is empty for what was
+// just seen, which has no time.
+func seenAgo(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return "last seen " + Clock(t, time.Now())
+}
+
 // Minutes is a length of time, rounded to minutes.
 func Minutes(d time.Duration) string {
 	if d < time.Minute {

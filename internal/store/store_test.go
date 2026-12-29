@@ -182,6 +182,32 @@ func TestRackCollisionsShrinkAndOneCablePerPort(t *testing.T) {
 	}
 }
 
+// The address of a client that was seen earlier isn't free, but nothing is written down about it.
+func TestAddressOfAnEarlierClient(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := openTestStore(t)
+	sites, _ := st.ListSites(ctx)
+	netw, err := st.CreateNetwork(ctx, Network{SiteID: sites[0].ID, Name: "LAN", CIDR: "192.0.2.0/24", Gateway: "192.0.2.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients := []LiveClient{
+		{SiteID: sites[0].ID, Name: "laptop", IP: "192.0.2.2", MAC: "02:00:5e:00:00:10", UpdatedAt: time.Now()},
+		{SiteID: sites[0].ID, Name: "old", IP: "192.0.2.2", MAC: "02:00:5e:00:00:11", LastSeen: time.Now().Add(-time.Hour)},
+		{SiteID: sites[0].ID, Name: "older", IP: "192.0.2.3", MAC: "02:00:5e:00:00:12", LastSeen: time.Now().Add(-time.Hour)},
+	}
+	if ip, err := st.NextFreeIP(ctx, netw.ID, nil, clients, nil, nil, nil); err != nil || ip != "192.0.2.4" {
+		t.Errorf("next free = %s, %v", ip, err)
+	}
+	if _, err := st.ReconcileIPAM(ctx, nil, clients, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.ListIPAllocations(ctx, netw.ID); err != nil || len(got) != 1 || got[0].Hostname != "laptop" {
+		t.Errorf("saved %+v, %v; want only the laptop", got, err)
+	}
+}
+
 func TestIPAMSiteScopedSortingNextFreeAndConflicts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

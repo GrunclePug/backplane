@@ -389,13 +389,21 @@ templ clientTable(clients []store.LiveClient) {
 			<tbody>
 				for _, c := range clients {
 					<tr class="border-t border-line text-mute">
-						<td class="py-2 pl-4 pr-3 font-medium text-ink">{ c.Name }</td>
+						<td class="py-2 pl-4 pr-3 font-medium text-ink">
+							{ c.Name }
+							if !c.LastSeen.IsZero() {
+								<span class="font-normal text-mute">{ seenAgo(c.LastSeen) }</span>
+							}
+						</td>
 						<td class="px-3 text-ink">{ c.IP }</td>
 						<td class="px-3">{ c.MAC }</td>
 						<td class="px-3">{ Sentence(strings.ToLower(c.ConnectionType)) }</td>
 						<td class="px-3">
 							if c.UplinkPortIdx > 0 {
 								{ fmt.Sprintf("%s, port %d", c.UplinkDeviceID, c.UplinkPortIdx) }
+								if c.LastSeen.IsZero() {
+									{ seenAgo(c.PortSeen) }
+								}
 							}
 						</td>
 						<td class="pl-3 pr-4">{ c.VLAN }</td>

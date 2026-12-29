@@ -1,6 +1,7 @@
 package integrations
 
 import (
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -115,6 +116,15 @@ func TestStalePollDoesNotUndoASwitch(t *testing.T) {
 		}
 		if got := poll(true, false); got != [2]bool{true, false} {
 			t.Errorf("a poll says that the outlet didn't go on: %v", got)
+		}
+
+		// While polls fail, what is known about the outlet is as old as the switch.
+		live.MarkFailure(1, 1, errors.New("no answer"))
+		time.Sleep(time.Hour)
+		live.SetOutlet(1, "pdu", 1, false)
+		live.MarkFailure(1, 1, errors.New("no answer"))
+		if o := live.ListOutletsForDevice(1, "pdu"); !o[0].LastSeen.Equal(time.Now()) || !o[1].LastSeen.Equal(time.Now().Add(-time.Hour)) {
+			t.Errorf("switched between failed polls: %+v", o)
 		}
 	})
 }

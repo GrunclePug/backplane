@@ -291,6 +291,7 @@ type pretender struct {
 	mu          sync.Mutex
 	polls, asks int
 	firmware    string // of nas-01 in the poll
+	down        bool   // polls fail
 	answer      func(ctx context.Context, cfg store.Integration) ([]System, error)
 }
 
@@ -298,6 +299,9 @@ func (p *pretender) Poll(context.Context, *http.Client, store.Integration, *Inte
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.polls++
+	if p.down {
+		return store.SnapshotPayload{}, errors.New("no route to host")
+	}
 	return store.SnapshotPayload{Devices: []store.LiveDevice{{ExternalID: "nas-01", Name: "nas-01", Firmware: p.firmware}}}, nil
 }
 
@@ -609,6 +613,48 @@ func TestHandshakeEndsWhenCancelled(t *testing.T) {
 	if _, err := dialWS(ctx, srv.URL, true, true); err == nil || time.Since(begin) > 20*time.Second {
 		t.Errorf("err = %v after %s", err, time.Since(begin))
 	}
+}
+
+// What was read at the old address says nothing about the system at the new one.
+func TestNewAddressDropsLiveData(t *testing.T) {
+	p := &pretender{answer: answers(nas)}
+	inUpdatesLab(t, p, func(l *updatesLab) {
+		for _, step := range []struct {
+			name     string
+			change   func()
+			imported bool
+			keeps    bool
+		}{
+			{"another name", func() { l.it.Name = "NAS" }, false, true},
+			{"an import with the same settings", func() {}, true, true},
+			{"another address", func() { l.it.BaseURL = "https://nas-02.example" }, false, false},
+			{"an import with another address", func() { l.it.BaseURL = "https://nas-03.example" }, true, false},
+			{"another UniFi site", func() { l.it.SiteRef = "garage" }, false, false},
+			{"a first local account", func() { l.it.LocalUsername, l.it.LocalPassword = "local", "p" }, false, false},
+			{"another local account", func() { l.it.LocalPassword = "q" }, false, true},
+		} {
+			p.set(func() { p.down = false })
+			l.after(time.Hour)
+			before, _ := l.m.Live().Snapshot(l.it.ID)
+			p.set(func() { p.down = true })
+			step.change()
+			if err := l.st.UpdateIntegration(l.t.Context(), l.it); err != nil {
+				t.Fatal(err)
+			}
+			if step.imported {
+				l.m.ReconcileAll(l.t.Context())
+			} else {
+				l.m.ReloadIntegration(l.t.Context(), l.it.ID)
+			}
+			synctest.Wait()
+			if got := l.m.Live().ListDevices(l.it.ID); len(before.Devices) != 1 || (len(got) == 1) != step.keeps {
+				t.Errorf("after %s: %d devices, before %d", step.name, len(got), len(before.Devices))
+			}
+			if it, err := l.st.GetIntegration(l.t.Context(), l.it.ID); err != nil || !step.keeps && (it.LastSyncAt == nil || !it.LastSyncAt.Equal(before.LastSuccessAt)) {
+				t.Errorf("after %s: last sync %v, want %v (%v)", step.name, it.LastSyncAt, before.LastSuccessAt, err)
+			}
+		}
+	})
 }
 
 func TestNewSettingsDropUpdateAnswers(t *testing.T) {

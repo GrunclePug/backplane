@@ -10,8 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/views"
 )
 
 func TestRackShowsItsMeasuredLoad(t *testing.T) {
@@ -224,10 +226,16 @@ func TestOutletOnASilentPDUIsNoBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.ints.Live().ReplaceSuccess(it.ID, sites[0].ID, store.SnapshotPayload{
-		Devices: []store.LiveDevice{{ExternalID: "pdu-02", Name: "pdu-02", State: "offline"}},
-		Outlets: []store.LiveOutlet{{DeviceExternalID: "pdu-02", Index: 1, RelayState: true}},
-	})
+	report := func(state string, outlets ...store.LiveOutlet) {
+		srv.ints.Live().ReplaceSuccess(it.ID, sites[0].ID, store.SnapshotPayload{
+			Devices: []store.LiveDevice{{ExternalID: "pdu-02", Name: "pdu-02", State: state, OutletsUnread: len(outlets) == 0}},
+			Outlets: outlets,
+		})
+	}
+	outlet := func(on bool, seen time.Time) store.LiveOutlet {
+		return store.LiveOutlet{DeviceExternalID: "pdu-02", Index: 1, RelayState: on, LastSeen: seen}
+	}
+	report("offline", outlet(true, time.Time{}))
 	pdu, err := st.CreateDevice(ctx, store.Device{
 		RackID: 1, Name: "pdu-02", Category: "pdu", UPosition: 12, UHeight: 1, IntegrationID: &it.ID, ExternalID: "pdu-02",
 	}, []store.TemplatePort{{Idx: 1, Name: "Outlet 1", Kind: "power"}})
@@ -239,21 +247,105 @@ func TestOutletOnASilentPDUIsNoBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for path, want := range map[string]string{
-		fmt.Sprintf("/racks/1/devices/%d/inspector", byName["pdu-01"].ID):     "off? compute-01 may lose power: PSU 2 is on pdu-02, which doesn't answer.",
-		fmt.Sprintf("/racks/1/devices/%d/inspector", byName["compute-01"].ID): "PSU 2 of compute-01 is on pdu-02, which doesn't answer.",
-	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.AddCookie(cookie)
-		rec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, req)
-		page := html.UnescapeString(rec.Body.String())
-		if !strings.Contains(page, want) {
-			t.Errorf("%s: missing %q", path, want)
+	inspector := func(name string) string { return fmt.Sprintf("/racks/1/devices/%d/inspector", byName[name].ID) }
+	check := func(pages map[string]string) {
+		t.Helper()
+		for path, want := range pages {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.AddCookie(cookie)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			page := strings.Join(strings.Fields(html.UnescapeString(rec.Body.String())), " ")
+			if !strings.Contains(page, want) {
+				t.Errorf("%s: missing %q", path, want)
+			}
+			if strings.Contains(page, "Fed by") {
+				t.Errorf("%s: counts a silent PDU as a feed", path)
+			}
 		}
-		if strings.Contains(page, "Fed by") {
-			t.Errorf("%s: counts a silent PDU as a feed", path)
-		}
+	}
+	check(map[string]string{
+		inspector("pdu-01"):     "off? compute-01 may lose power: PSU 2 is on pdu-02, which doesn't answer.",
+		inspector("compute-01"): "PSU 2 of compute-01 is on pdu-02, which doesn't answer.",
+	})
+
+	// It is there, but its outlets are from an earlier poll. That one was on then says nothing about now.
+	now := time.Now()
+	seen := now.Add(-50 * time.Hour)
+	report("online", outlet(true, seen))
+	byName["pdu-02"] = pdu
+	check(map[string]string{
+		inspector("pdu-01"):     "off? compute-01 may lose power: PSU 2 is on pdu-02, and nothing says now whether that outlet is on.",
+		inspector("compute-01"): "PSU 2 of compute-01 is on pdu-02, which doesn't say now whether that outlet is on.",
+		inspector("pdu-02"):     "pdu-02 doesn't say now which outlets are on. It last did " + views.Clock(seen, now) + ".",
+	})
+	check(map[string]string{inspector("compute-01"): "On when last seen " + views.Clock(seen, now)})
+	report("online", outlet(true, now.Add(-time.Hour)), store.LiveOutlet{DeviceExternalID: "pdu-02", Index: 2, LastSeen: seen})
+	check(map[string]string{inspector("pdu-02"): "It last did " + views.Clock(seen, now) + "."}) // outlet 1 was switched since
+	report("online", outlet(false, seen))
+	check(map[string]string{inspector("compute-01"): "PSU 2 of compute-01 is on an outlet that was switched off, and nothing says now whether it still is."})
+	check(map[string]string{inspector("compute-01"): "pdu-02, Outlet 1 </div><div class=\"text-xs text-warn\">Off when last seen " + views.Clock(seen, now)})
+
+	// Nobody has read the outlets yet, so nobody knows either.
+	report("online")
+	check(map[string]string{
+		inspector("pdu-01"):     "off? compute-01 may lose power: PSU 2 is on pdu-02, and nothing says now whether that outlet is on.",
+		inspector("compute-01"): "PSU 2 of compute-01 is on pdu-02, which doesn't say now whether that outlet is on.",
+	})
+	check(map[string]string{inspector("compute-01"): "Nothing says whether it's on"})
+}
+
+// The buttons of an outlet follow the switch for changes to machines, like those of a virtual machine.
+func TestOutlet2FA(t *testing.T) {
+	for _, asks := range []bool{false, true} {
+		t.Run(fmt.Sprintf("switch %t", asks), func(t *testing.T) {
+			e := newHomeEnv(t, true, nil)
+			e.demoLab()
+			devices, err := e.st.ListAllDevices(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			pdu := devices[slices.IndexFunc(devices, func(d store.Device) bool { return d.ExternalID == "demo-pdu-01" })]
+			code := e.enable2FA()
+			if !asks {
+				if err := e.st.UpdateAuthPolicies(t.Context(), e.userID, store.AuthPolicyUpdate{TOTPOnLogin: true, TOTPOnUnlock: true, TOTPOnSensitive: true, IdleLockMinutes: 15}, code()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			outlets := fmt.Sprintf(`hx-post="/actions/devices/%d/outlets/`, pdu.ID)
+			for _, path := range []string{fmt.Sprintf("/racks/%d/devices/%d/inspector", pdu.RackID, pdu.ID), fmt.Sprintf("/racks/%d/fragment?face=front", pdu.RackID)} {
+				forms := strings.Split(e.page(path), outlets)[1:]
+				if len(forms) == 0 {
+					t.Errorf("%s has no outlets", path)
+				}
+				for _, form := range forms {
+					if tag, _, _ := strings.Cut(form, ">"); !strings.Contains(tag, fmt.Sprintf(`data-confirm-totp="%t"`, asks)) {
+						t.Errorf("%s: a button doesn't say %t: %s", path, asks, tag)
+					}
+				}
+			}
+			for action, path := range map[string]string{"power_cycle_outlet": "power-cycle", "toggle_outlet": "toggle"} {
+				path = fmt.Sprintf("/actions/devices/%d/outlets/10/%s", pdu.ID, path)
+				form := url.Values{"state": {"off"}}
+				if asks {
+					for _, wrong := range []string{"", "000000"} {
+						form.Set("totp_code", wrong)
+						rec := e.do(http.MethodPost, path, form, "HX-Request")
+						if told := rec.Header().Get("HX-Trigger"); rec.Code != http.StatusNoContent || !strings.Contains(told, "2FA") || !strings.Contains(told, `"isError":true`) {
+							t.Errorf("%s with code %q: %d %s", path, wrong, rec.Code, told)
+						}
+					}
+					if n := e.audited(action); n != 0 {
+						t.Errorf("%s: %d went out without a code", path, n)
+					}
+					form.Set("totp_code", code())
+				}
+				e.do(http.MethodPost, path, form, "HX-Request")
+				if n := e.audited(action); n != 1 {
+					t.Errorf("%s: %d went out, want 1", path, n)
+				}
+			}
+		})
 	}
 }
 

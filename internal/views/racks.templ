@@ -588,7 +588,7 @@ templ RackStudioFragment(data RackViewData) {
 	for _, d := range data.Devices {
 		if outlets := data.Live.Outlets[d.ID]; len(outlets) > 0 {
 			<div id={ outletsID(d.ID) } hx-swap-oob="innerMorph">
-				@outletRows(d, outlets, data.Power)
+				@outletRows(d, outlets, data.Power, data.Require2FAOnFleet)
 			</div>
 		}
 	}
@@ -1494,6 +1494,9 @@ templ RackOverviewInspector(data RackViewData) {
 								<span class="min-w-0 leading-snug">
 									<span class="block truncate">{ sg.DeviceAName } <span class="text-mute">{ sg.PortAName }</span></span>
 									<span class="block truncate">{ sg.DeviceBName } <span class="text-mute">{ sg.PortBName }</span></span>
+									if !sg.Seen.IsZero() {
+										<span class="block text-xs text-mute">{ Sentence(seenAgo(sg.Seen)) }</span>
+									}
 								</span>
 								<form
 									method="POST"
@@ -2660,7 +2663,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 		if showOutletsTab {
 			<div id="bp-dev-panel-outlets" role="tabpanel" data-inspector-panel="outlets" hidden?={ activeTab != "outlets" } class="space-y-2.5">
 				<div id={ outletsID(data.Device.ID) }>
-					@outletRows(data.Device, data.Outlets, data.Power)
+					@outletRows(data.Device, data.Outlets, data.Power, data.Require2FAOnFleet)
 				</div>
 			</div>
 		}
@@ -2829,6 +2832,9 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 								if data.LivePort.LLDPNeighborPort != "" {
 									<span class="text-mute">{ data.LivePort.LLDPNeighborPort }</span>
 								}
+								if !data.LivePort.NeighborSeen.IsZero() {
+									<span class="block text-mute">{ Sentence(seenAgo(data.LivePort.NeighborSeen)) }</span>
+								}
 							</dd>
 						}
 						if data.LivePort.TxBps > 0 || data.LivePort.RxBps > 0 {
@@ -2852,6 +2858,9 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 							<dd>
 								for _, c := range data.LivePort.ConnectedClients {
 									<span class="block">{ c.Name } <span class="text-mute">{ c.IP }</span></span>
+									if seen := clientSeen(c); !seen.IsZero() {
+										<span class="block text-mute">{ Sentence(seenAgo(seen)) }</span>
+									}
 								}
 							</dd>
 						} else if data.LivePort.ConnectedClientName != "" {
@@ -2861,6 +2870,11 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 								<span class="block text-mute">{ data.LivePort.ConnectedClientIP }</span>
 								if data.LivePort.ConnectedClientMAC != "" {
 									<span class="block text-mute">{ data.LivePort.ConnectedClientMAC }</span>
+								}
+								for _, c := range data.LivePort.ConnectedClients {
+									if seen := clientSeen(c); !seen.IsZero() {
+										<span class="block text-mute">{ Sentence(seenAgo(seen)) }</span>
+									}
 								}
 							</dd>
 						}
