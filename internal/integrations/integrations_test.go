@@ -680,6 +680,10 @@ func TestUniFiClassicEnrichmentOutletsSFPLLDPAndActions(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/auth/login":
+			if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), "changed since") {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			http.SetCookie(w, &http.Cookie{Name: "TOKEN", Value: "test-session"})
 			w.Header().Set("X-Csrf-Token", "csrf-123")
 			w.WriteHeader(http.StatusOK)
@@ -870,6 +874,18 @@ func TestUniFiClassicEnrichmentOutletsSFPLLDPAndActions(t *testing.T) {
 		Action: "reconnect_client", ClientID: "22222222-2222-2222-2222-222222222222", MAC: "aa:bb:cc:00:00:10",
 	}); err != nil || gotClientAction != "RECONNECT" {
 		t.Fatalf("reconnect_client failed: action=%q err=%v", gotClientAction, err)
+	}
+
+	// The last known outlets stay when the local login stops working, but not what they measured.
+	_, prev := NewLiveStore().ReplaceSuccess(cfg.ID, cfg.SiteID, snap)
+	lockedOut := cfg
+	lockedOut.LocalPassword = "changed since"
+	old, err := u.Poll(context.Background(), srv.Client(), lockedOut, &prev)
+	if err != nil || len(old.PartialErrors) != 1 {
+		t.Fatalf("poll without the local login: %v, %q", err, old.PartialErrors)
+	}
+	if len(old.Outlets) != 1 || !old.Outlets[0].RelayState || old.Outlets[0].HasMetering {
+		t.Fatalf("outlets without the local login = %+v", old.Outlets)
 	}
 
 	// Verify v1-only (no local creds) does NOT advertise "locate" and rejects locate_device cleanly.

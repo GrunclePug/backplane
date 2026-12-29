@@ -43,7 +43,7 @@ type IntegrationSnapshot struct {
 type LiveStore struct {
 	mu    sync.RWMutex
 	snaps map[int64]*IntegrationSnapshot
-	off   map[outletKey]time.Time // outlets that were just switched off, and until when they count as off
+	off   map[outletKey]time.Time // outlets that were just switched off or cycled, and until when they count as off
 }
 
 type outletKey struct {
@@ -52,9 +52,9 @@ type outletKey struct {
 	idx           int
 }
 
-// outletOffHold is how long an outlet that was switched off counts as off, whatever a poll says. A poll can have read
-// the old state just before the switch, and a controller can take a few seconds to report the new one. An outlet that
-// was switched on isn't held, because nothing may count on it when a poll says it is off.
+// outletOffHold is how long an outlet that was switched off or cycled counts as off, whatever a poll says. A poll can
+// have read the old state just before the switch, and a controller can take a few seconds to do it and to report it. An
+// outlet that was switched on isn't held, because nothing may count on it when a poll says it is off.
 const outletOffHold = 20 * time.Second
 
 // NewLiveStore constructs an empty in-memory telemetry store.

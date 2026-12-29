@@ -70,13 +70,16 @@ func TestSwitchedOutletShowsBeforeTheNextPoll(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.workers[it.ID] = &integrationWorker{trigger: make(chan struct{}, 1)} // never polls
-	for _, on := range []bool{false, true} {
-		if _, err := m.ExecuteAction(t.Context(), "admin", it.ID, "pdu-01", ActionRequest{Action: "toggle_outlet", ExternalID: "demo-pdu-01", OutletIdx: 9, Enable: on}); err != nil {
+	for _, tc := range []struct {
+		action string
+		on     bool
+	}{{"toggle_outlet", false}, {"toggle_outlet", true}, {"power_cycle_outlet", false}} {
+		if _, err := m.ExecuteAction(t.Context(), "admin", it.ID, "pdu-01", ActionRequest{Action: tc.action, ExternalID: "demo-pdu-01", OutletIdx: 9, Enable: tc.on}); err != nil {
 			t.Fatal(err)
 		}
 		for _, o := range m.Live().ListOutletsForDevice(it.ID, "demo-pdu-01") {
-			if want := on || o.Index != 9; o.RelayState != want {
-				t.Errorf("outlet %d is on: %v, want %v", o.Index, o.RelayState, want)
+			if want := tc.on || o.Index != 9; o.RelayState != want {
+				t.Errorf("after %s %v, outlet %d is on: %v, want %v", tc.action, tc.on, o.Index, o.RelayState, want)
 			}
 		}
 	}

@@ -59,7 +59,7 @@ func NewPowerMap(devices []Device, portsByDev map[int64][]DevicePort, cables []C
 		// One that belongs to an integration but isn't in its live data doesn't answer either. Blueprints have none.
 		if d.GivesPower() && d.IntegrationID != nil && d.ExternalID != "" && live.Devices != nil {
 			ld, ok := live.Devices[d.ID]
-			m.silent[d.ID] = !ok || ld.Stale || ld.State == "offline"
+			m.silent[d.ID] = !ok || ld.Stale || !answers(ld.State)
 		}
 		for _, p := range portsByDev[d.ID] {
 			if NormalizePortKind(p.Kind) != "power" {
@@ -85,6 +85,12 @@ func NewPowerMap(devices []Device, portsByDev map[int64][]DevicePort, cables []C
 		}
 	}
 	return m
+}
+
+// answers reports whether a PDU or UPS in this state is known to be there. UniFi has more states than Backplane knows,
+// such as one for a lost connection, and nothing may count on a device in one of those.
+func answers(state string) bool {
+	return state == "online" || state == "degraded" || state == "adopting" // which is also what an update looks like
 }
 
 // Supplies lists the power ports of a device and where they are plugged in. For a PDU or UPS those are its outlets,

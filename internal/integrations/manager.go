@@ -636,8 +636,9 @@ func (m *Manager) ExecuteAction(ctx context.Context, actor string, integrationID
 		status = "ok"
 	}
 	_ = m.store.UpdateAudit(ctx, auditID, status, res.Message)
-	if req.Action == "toggle_outlet" && status == "ok" {
-		m.live.SetOutlet(it.ID, req.ExternalID, req.OutletIdx, req.Enable)
+	// A power cycle is only accepted by now: the outlet still goes off, and comes back when the controller gets to it.
+	if (req.Action == "toggle_outlet" || req.Action == "power_cycle_outlet") && status == "ok" {
+		m.live.SetOutlet(it.ID, req.ExternalID, req.OutletIdx, req.Action == "toggle_outlet" && req.Enable)
 	}
 
 	// Refresh live state asynchronously if worker is running, or synchronously if not (e.g. unit tests).

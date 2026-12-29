@@ -94,6 +94,12 @@ func testPower(off string, plugs ...string) (PowerMap, map[string]Device) {
 		if name == off {
 			live.Devices[id] = LiveDevice{State: "offline"}
 		}
+		if name+" is lost" == off {
+			live.Devices[id] = LiveDevice{State: "connection_interrupted"}
+		}
+		if name+" updates" == off {
+			live.Devices[id] = LiveDevice{State: "adopting"}
+		}
 		if "no "+name == off {
 			delete(live.Devices, id)
 		}
@@ -109,7 +115,7 @@ func TestPowerRisks(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		plugs []string
-		off   string // an outlet that is off
+		off   string // an outlet that is off, or what is wrong with a PDU
 		want  string // device, unplugged, off, silent, source
 	}{
 		{"nothing plugged in", []string{"pve.1", "pve.2"}, "", ""},
@@ -123,6 +129,8 @@ func TestPowerRisks(t *testing.T) {
 		{"the only plug is off", []string{"pve.1>a.2", "pve.2"}, "a.2", ""},
 		{"one PDU doesn't answer", []string{"pve.1>a.2", "pve.2>b.2"}, "b", "pve [] [] [pve.2] "},
 		{"one PDU isn't in the live data", []string{"pve.1>a.2", "pve.2>b.2"}, "no b", "pve [] [] [pve.2] "},
+		{"one PDU is in a state that nobody knows", []string{"pve.1>a.2", "pve.2>b.2"}, "b is lost", "pve [] [] [pve.2] "},
+		{"one PDU updates its firmware", []string{"pve.1>a.2", "pve.2>b.2"}, "b updates", ""},
 		{"the only PDU doesn't answer", []string{"pve.1>b.2", "pve.2>b.3"}, "b", "pve [] [] [pve.1 pve.2] b"},
 		{"the PDU of the only plug doesn't answer", []string{"pve.1>b.2", "pve.2"}, "b", "pve [pve.2] [] [pve.1] "},
 		{"PDUs aren't checked", []string{"a.1>ups.1", "b.1>ups.2"}, "", ""},
@@ -152,7 +160,7 @@ func TestPluggedInto(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		plugs []string
-		off   string // an outlet that is off
+		off   string // an outlet that is off, or what is wrong with a PDU
 		want  string // what is plugged into a.2 > its other power supplies
 	}{
 		{"nothing is known", nil, "", "nothing"},
@@ -164,6 +172,7 @@ func TestPluggedInto(t *testing.T) {
 		{"the other one is off", []string{"pve.1>a.2", "pve.2>b.2", "pve.3>ups.1"}, "b.2", "pve.1 > pve.3"},
 		{"the PDU of the other one doesn't answer", []string{"pve.1>a.2", "pve.2>b.2"}, "b", "pve.1 > pve.2?"},
 		{"the PDU of the other one isn't in the live data", []string{"pve.1>a.2", "pve.2>b.2"}, "no b", "pve.1 > pve.2?"},
+		{"the PDU of the other one is in a state that nobody knows", []string{"pve.1>a.2", "pve.2>b.2"}, "b is lost", "pve.1 > pve.2?"},
 		{"a cable between two PDUs has no direction", []string{"b.1>a.2"}, "", "nothing"},
 		{"a cable between two devices is no outlet", []string{"sw.1>pve.1", "pve.2>a.2"}, "", "pve.2 >"},
 	} {
