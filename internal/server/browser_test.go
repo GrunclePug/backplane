@@ -1434,7 +1434,7 @@ func TestBrowser(t *testing.T) {
 			// The browser may take this page out of its cache.
 			env.openLive(t, "/racks/1")
 			env.lock(t)
-			env.exec(t, `history.back()`)
+			env.exec(t, `setTimeout(() => history.back())`)
 			env.waitJS(t, `location.pathname === "/lock" || (location.pathname === "`+planPath+`" && `+locked+`)`, "lock screen after going back")
 			env.openLive(t, planPath)
 		})
@@ -1898,7 +1898,7 @@ func TestBrowser(t *testing.T) {
 			env.exec(t, signOut)
 			env.waitJS(t, signIn, "sign-in page")
 			start := time.Now()
-			env.exec(t, `history.back()`)
+			env.exec(t, `setTimeout(() => history.back())`)
 			env.waitJS(t, `!(`+signIn+`)`, "page from before")
 			env.waitJS(t, signIn, "sign-in page again")
 			if d := time.Since(start); d > 15*time.Second {
