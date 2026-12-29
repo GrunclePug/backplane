@@ -87,6 +87,8 @@ func checkRestartTx(ctx context.Context, tx *sql.Tx, host ManagedHost, job Fleet
 	}
 	meta := parseTendSnapshotMeta(snap.TendJSON)
 	switch {
+	case !snap.Reachable:
+		return fmt.Errorf("%w: host %s can't be reached", ErrConflict, host.Name)
 	case snap.TendProxmox:
 		return fmt.Errorf("%w: host %s is Proxmox VE, which is never restarted", ErrConflict, host.Name)
 	case snap.TendVersion == "" || meta.ConfigError != "" || !meta.RebootAllowed:

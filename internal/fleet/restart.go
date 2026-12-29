@@ -38,8 +38,8 @@ type TendRebootReport struct {
 	Busy          []struct {
 		Name   string `json:"name"`
 		Reason string `json:"reason"`
-	} `json:"busy"`
-	Error string `json:"error"`
+	} `json:"busy,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // BuildTendRebootCmd builds the remote command that restarts a machine if it is free.
@@ -240,7 +240,11 @@ func (c *Coordinator) resumeRestarts(hosts []store.ManagedHostWithStatus) {
 				return
 			}
 			c.logger.Info("still waiting for a host to be back", "host", h.Host.Name)
-			c.awaitRestart(*job, true)
+			asked, until := *job.StartedAt, time.Now().Add(c.restart.resumed)
+			if full := asked.Add(c.restart.back); full.After(until) {
+				until = full
+			}
+			c.awaitRestart(*job, asked, until)
 			c.publishFleet(fmt.Sprintf("host:%d:job:%d:done", job.HostID, job.ID))
 		})
 	}
@@ -249,20 +253,20 @@ func (c *Coordinator) resumeRestarts(hosts []store.ManagedHostWithStatus) {
 // execTendReboot asks a host to restart and waits until it is back. Only a clear no ends the job
 // without waiting: after a lost connection or an answer that makes no sense, the host may be restarting.
 func (c *Coordinator) execTendReboot(ctx context.Context, host store.ManagedHost, job store.FleetJob, handle *runningHandle) {
-	end := func(status, reason string, res bpssh.ExecResult) {
-		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
-			Status: status, ErrorText: reason, PlanJSON: CapJobLog(res.Stdout), StderrLog: CapJobLog(res.Stderr),
-		})
+	// tend's answer is kept, because it says whether a refusal passes by itself.
+	cancel := func(reason string, rep TendRebootReport) {
+		answer, _ := json.Marshal(rep)
+		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{Status: "cancelled", ErrorText: reason, PlanJSON: string(answer)})
 	}
 	tendBin, _, _ := c.hostTendContext(ctx, host.ID)
 	cmd, err := BuildTendRebootCmd(tendBin)
 	if err != nil {
-		end("cancelled", err.Error(), bpssh.ExecResult{})
+		cancel(err.Error(), TendRebootReport{})
 		return
 	}
 	auditID, err := c.store.RecordAudit(ctx, job.Actor, "fleet_tend_reboot", "managed_host", host.Name, "bin="+tendBin, "running")
 	if err != nil {
-		end("cancelled", "failed to record audit intent before dispatch: "+err.Error(), bpssh.ExecResult{})
+		cancel("failed to record audit intent before dispatch: "+err.Error(), TendRebootReport{})
 		return
 	}
 	giveUp := time.AfterFunc(c.restart.answer, func() { handle.triggerDetach() })
@@ -271,14 +275,14 @@ func (c *Coordinator) execTendReboot(ctx context.Context, host store.ManagedHost
 	handle.setDetach(nil)
 
 	rep, parseErr := ParseTendReboot(res.Stdout)
+	if parseErr != nil && (res.ExitCode == 126 || res.ExitCode == 127) { // the key may not do this, or tend is gone
+		rep, parseErr = TendRebootReport{SchemaVersion: 2, Status: "blocked", Error: capRunes(StripControlChars(formatSSHError(runErr, res)), 200)}, nil
+	}
 	reason := ""
-	switch {
-	case errors.Is(runErr, bpssh.ErrNotConnected):
+	if errors.Is(runErr, bpssh.ErrNotConnected) {
 		reason = "it couldn't be reached: " + formatSSHError(runErr, res)
-	case parseErr == nil:
+	} else if parseErr == nil {
 		reason = rep.refusal()
-	case runErr != nil && (res.ExitCode == 126 || res.ExitCode == 127): // the key may not do this, or tend has moved
-		reason = "tend couldn't be asked: " + formatSSHError(runErr, res)
 	}
 	if reason != "" {
 		_ = c.store.UpdateAudit(ctx, auditID, "cancelled", reason)
@@ -288,7 +292,7 @@ func (c *Coordinator) execTendReboot(ctx context.Context, host store.ManagedHost
 			// Otherwise a host that needs no restart any more would be asked all night.
 			c.refreshSnapshotQuietly(ctx, host)
 		}
-		end("cancelled", reason, res)
+		cancel(reason, rep)
 		return
 	}
 	detail := "restarting"
@@ -296,18 +300,14 @@ func (c *Coordinator) execTendReboot(ctx context.Context, host store.ManagedHost
 		detail = "no clear answer, so it may be restarting"
 	}
 	_ = c.store.UpdateAudit(ctx, auditID, "ok", detail)
-	c.awaitRestart(job, false)
+	c.awaitRestart(job, time.Now(), time.Now().Add(c.restart.back))
 }
 
-// awaitRestart checks a host until it is back, and ends the job with the result. When Backplane stops,
-// the job stays as it is, and resumeRestarts takes it up again later.
-func (c *Coordinator) awaitRestart(job store.FleetJob, resumed bool) {
+// awaitRestart checks a host that was asked to restart until it is back, and ends the job with the
+// result. It gives up at until. When Backplane stops, the job stays as it is, and resumeRestarts takes
+// it up again later.
+func (c *Coordinator) awaitRestart(job store.FleetJob, asked, until time.Time) {
 	ctx := c.bgCtx
-	asked := *job.StartedAt
-	until := asked.Add(c.restart.back)
-	if after := time.Now().Add(c.restart.resumed); resumed && after.After(until) {
-		until = after
-	}
 	end := func(comp store.FleetJobCompletion) {
 		comp.ErrorText, comp.BumpMutationSeq = comp.RestartProblem, true
 		if comp.Status == "failed" {
@@ -332,11 +332,11 @@ func (c *Coordinator) awaitRestart(job store.FleetJob, resumed bool) {
 			}
 			continue
 		}
+		took := time.Since(asked) // a check that began in time counts, however long it takes
 		due, err := c.checkRestarted(ctx, host)
 		if ctx.Err() != nil {
 			return
 		}
-		took := time.Since(asked)
 		switch {
 		case err == nil && !due && took <= c.restart.back:
 			end(store.FleetJobCompletion{Status: "succeeded"})
@@ -351,7 +351,7 @@ func (c *Coordinator) awaitRestart(job store.FleetJob, resumed bool) {
 			c.markUnreachable(host, err.Error(), !errors.Is(err, bpssh.ErrNoAnswer))
 			end(store.FleetJobCompletion{
 				Status:         "failed",
-				RestartProblem: fmt.Sprintf("It isn't back after %d minutes: %s.", int(took.Minutes()), strings.TrimSuffix(capRunes(err.Error(), 300), ".")),
+				RestartProblem: fmt.Sprintf("It isn't back after %d minutes: %s.", int(time.Since(asked).Minutes()), strings.TrimSuffix(capRunes(err.Error(), 300), ".")),
 			})
 			return
 		}
