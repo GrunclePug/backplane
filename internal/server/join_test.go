@@ -412,6 +412,43 @@ func TestJoinOneRequestPerCode(t *testing.T) {
 	}
 }
 
+// The owner says that a machine is a laptop while Backplane signs in to connect it again.
+func TestJoinKeepsAnEdit(t *testing.T) {
+	e := newJoinEnv(t)
+	m := e.machine()
+	m.hold = make(chan struct{}, 1)
+	m.hold <- struct{}{} // for the first time
+	h := e.join(m, "nas")
+	code := e.codeWith(h.ID, url.Values{"nights": {"1"}})
+	type answer struct {
+		status int
+		text   string
+	}
+	done := make(chan answer)
+	go func() {
+		status, text := e.curl("/join", m.form(code, "nas"))
+		done <- answer{status, text}
+	}()
+	for m.signIns.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	h, err := e.st.GetManagedHost(t.Context(), h.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Tags = "work-laptop"
+	if h, err = e.st.UpdateManagedHost(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	close(m.hold)
+	if a := <-done; a.status != http.StatusConflict || !strings.Contains(a.text, "its settings have changed in the meantime") {
+		t.Errorf("%d %s", a.status, a.text)
+	}
+	if h, err = e.st.GetManagedHost(t.Context(), h.ID); err != nil || h.Tags != "work-laptop" || h.AutoRestart || h.AutoUpdateSince != nil {
+		t.Errorf("the machine is %+v, %v", h, err)
+	}
+}
+
 func TestJoinKnownMachine(t *testing.T) {
 	e := newJoinEnv(t)
 	nas, pc, old := e.machine(), e.machine(), e.machine()

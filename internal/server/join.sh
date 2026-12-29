@@ -132,6 +132,8 @@ read_nights() {
 	changed= # by set_nights
 	aside=
 	[ "$(sed -n 2p "$tmp/answer")" = 'It restarts at night.' ] || return 0
+	[ -e "$reboot_file" ] || [ ! -L "$reboot_file" ] ||
+		die "$reboot_file is a link to a file that isn't there. Correct or remove it, then run this again."
 	nights=yes
 	sed 1,2d "$tmp/answer" >"$tmp/reboot.toml"
 }

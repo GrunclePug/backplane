@@ -354,7 +354,8 @@ func (s *Store) SaveHostKey(ctx context.Context, hostID, expectedConfigVersion i
 }
 
 // ReconnectManagedHost points a host at the address, port, user, host key and tags in h, after a
-// sign-in has worked with them. Unlike an edited address, this keeps its switches.
+// sign-in has worked with them. Unlike an edited address, this keeps its switches. If the host was edited since
+// h was read, nothing changes.
 func (s *Store) ReconnectManagedHost(ctx context.Context, h ManagedHost) (ManagedHost, error) {
 	if err := ValidateManagedHostFields(h.Name, h.Address, h.SSHUser, h.SSHPort); err != nil {
 		return ManagedHost{}, err
@@ -370,8 +371,8 @@ func (s *Store) ReconnectManagedHost(ctx context.Context, h ManagedHost) (Manage
 	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE managed_hosts SET address = ?, ssh_port = ?, ssh_user = ?, host_key = ?, tags = ?, config_version = config_version + 1, updated_at = CURRENT_TIMESTAMP
-		 WHERE id = ?`,
-		h.Address, h.SSHPort, h.SSHUser, h.HostKey, normalizeTags(h.Tags), h.ID)
+		 WHERE id = ? AND config_version = ?`,
+		h.Address, h.SSHPort, h.SSHUser, h.HostKey, normalizeTags(h.Tags), h.ID, h.ConfigVersion)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return ManagedHost{}, fmt.Errorf("%w: another machine has this SSH target", ErrConflict)
@@ -379,7 +380,7 @@ func (s *Store) ReconnectManagedHost(ctx context.Context, h ManagedHost) (Manage
 		return ManagedHost{}, fmt.Errorf("reconnect host %d: %w", h.ID, err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ManagedHost{}, ErrNotFound
+		return ManagedHost{}, fmt.Errorf("%w: its settings have changed in the meantime", ErrConflict)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM managed_host_snapshots WHERE host_id = ?`, h.ID); err != nil {
 		return ManagedHost{}, fmt.Errorf("clear snapshot of host %d: %w", h.ID, err)

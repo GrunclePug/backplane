@@ -286,7 +286,7 @@ func (s *Server) join(ctx context.Context, jc joinCode, form url.Values, save bo
 		action, verb = "fleet_reconnect_host", "Connected %s again."
 		// The address on record stays if it works, because it may be a name.
 		reported := m.Address
-		m.ID, m.Name, m.Address = old.ID, old.Name, old.Address
+		m.ID, m.Name, m.Address, m.ConfigVersion = old.ID, old.Name, old.Address, old.ConfigVersion
 		if err = s.fleet.SignIn(ctx, m); err != nil && m.Address != reported {
 			m.Address = reported
 			err = s.fleet.SignIn(ctx, m)
