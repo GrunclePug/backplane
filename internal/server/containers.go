@@ -7,6 +7,7 @@ import (
 
 	"github.com/grunclepug/backplane/internal/integrations"
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/views"
 )
 
 // allContainers lists the containers that integrations report and those of the machines.
@@ -30,11 +31,23 @@ func (s *Server) machines(ctx context.Context) []store.ManagedHost {
 
 func (s *Server) withMachines(cs []store.LiveContainer, hosts []store.ManagedHost) []store.LiveContainer {
 	for _, h := range hosts {
-		onHost, _ := s.fleet.Docker(h)
+		onHost, _ := s.machineContainers(h)
 		cs = append(cs, onHost...)
 	}
 	integrations.SortContainers(cs)
 	return cs
+}
+
+// machineContainers returns the containers of a machine, and why the list isn't current if it should be.
+// Those of a virtual machine that is known not to run aren't current, though nobody could ask it since.
+func (s *Server) machineContainers(h store.ManagedHost) ([]store.LiveContainer, string) {
+	cs, problem := s.fleet.Docker(h)
+	if views.GuestDown(s.liveGuest(h)) != "" {
+		for i := range cs {
+			cs[i].Stale = true
+		}
+	}
+	return cs, problem
 }
 
 // machinesOn finds the machines of a device, as placeHome does: the one linked to it, or else the one
