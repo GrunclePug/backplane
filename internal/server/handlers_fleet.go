@@ -71,13 +71,11 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 	if latestPreview != nil && latestPreviewPlan != nil {
 		action := latestPreview.Action
 		target := latestPreview.TargetRef
-		force := latestPreview.ForceFlag
 		if latestPreview.Kind == "merge_plan" {
 			action = "apply"
 			target = ""
-			force = false
 		}
-		if cmd, err := fleet.BuildCopyableSSHCommand(host, action, target, latestPreviewPlan.PlanHash, force, latestPreviewPlan.RequiresInteractive); err == nil {
+		if cmd, err := fleet.BuildCopyableSSHCommand(host, action, target, latestPreviewPlan.PlanHash, latestPreviewPlan.RequiresInteractive); err == nil {
 			applySSH = cmd
 		}
 	}
@@ -401,8 +399,7 @@ func (s *Server) handleFleetPreviewHost(w http.ResponseWriter, r *http.Request) 
 		action = "apply"
 	}
 	target := strings.TrimSpace(r.FormValue("target"))
-	force := r.FormValue("force") == "1"
-	job, err := s.fleet.EnqueuePreview(r.Context(), hostID, sess.Username, action, target, force)
+	job, err := s.fleet.EnqueuePreview(r.Context(), hostID, sess.Username, action, target)
 	if err != nil {
 		fleetActionReply(w, r, dest, "err", err.Error())
 		return

@@ -310,7 +310,7 @@ func (s *Server) apiCheckMachine(r *http.Request) (any, error) {
 // on or off are left to the machine's page.
 func (s *Server) apiPreviewMachine(r *http.Request) (any, error) {
 	return s.startAPIJob(r, "preview", func(ctx context.Context, id int64, actor string) (store.FleetJob, error) {
-		return s.fleet.EnqueuePreview(ctx, id, actor, "apply", "", false)
+		return s.fleet.EnqueuePreview(ctx, id, actor, "apply", "")
 	})
 }
 

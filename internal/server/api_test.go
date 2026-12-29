@@ -238,14 +238,14 @@ func TestAPIStartsFewJobs(t *testing.T) {
 		t.Errorf("a preview right after the last one = %+v", again)
 	}
 	// The machine's page keeps showing what its owner asked for.
-	mine, err := e.srv.fleet.EnqueuePreview(t.Context(), a.ID, "admin", "apply", "", false)
+	mine, err := e.srv.fleet.EnqueuePreview(t.Context(), a.ID, "admin", "apply", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := e.waitJob(t, token, mine.ID); got.StartedBy != "user" {
 		t.Errorf("job of the owner = %+v", got)
 	}
-	theirs, err := e.srv.fleet.EnqueuePreview(t.Context(), a.ID, "api:script", "apply", "", false)
+	theirs, err := e.srv.fleet.EnqueuePreview(t.Context(), a.ID, "api:script", "apply", "")
 	if err != nil {
 		t.Fatal(err)
 	}

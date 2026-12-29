@@ -127,7 +127,7 @@ func (c *Coordinator) askDocker(ctx context.Context, h store.ManagedHost, tendBi
 	var res bpssh.ExecResult
 	cmd, err := BuildTendContainersCmd(tendBin)
 	if err == nil {
-		res, err = c.dialer.Run(ctx, sshTarget(h), cmd, opts)
+		_, res, err = c.runTend(ctx, h, cmd, opts)
 	}
 	<-c.readSem
 	if ctx.Err() != nil {

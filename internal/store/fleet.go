@@ -1054,22 +1054,20 @@ func (s *Store) ClaimPreviewForApply(
 
 	action := preview.Action
 	targetRef := preview.TargetRef
-	forceFlag := preview.ForceFlag
 	if preview.Kind == "merge_plan" {
 		action = "apply"
 		targetRef = ""
-		forceFlag = false
 	} else if action == "" {
 		action = "apply"
 	}
 	insRes, err := tx.ExecContext(ctx,
 		`INSERT INTO fleet_jobs (
 			host_id, kind, actor, session_token_hash, status,
-			action, target_ref, force_flag, preview_job_id,
+			action, target_ref, preview_job_id,
 			host_config_version, host_mutation_seq, expected_plan_hash, dot_commit_before
-		) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
 		host.ID, action, actor, sessionTokenHash,
-		action, targetRef, boolToInt(forceFlag), preview.ID,
+		action, targetRef, preview.ID,
 		host.ConfigVersion, host.MutationSeq, preview.ResultPlanHash, snap.DotCommit,
 	)
 	if err != nil {
@@ -1282,6 +1280,9 @@ func (s *Store) CreateMergePlanJob(
 	if err != nil || !snap.DotTracked || strings.TrimSpace(snap.DotRepoRoot) == "" || strings.TrimSpace(snap.StateDir) == "" {
 		return FleetJob{}, fmt.Errorf("%w: check the machine first", ErrConflict)
 	}
+	if snap.TendVersion != "" {
+		return FleetJob{}, fmt.Errorf("%w: %s gets its dotfiles with an update", ErrConflict, host.Name)
+	}
 	if snap.DotDirty {
 		return FleetJob{}, fmt.Errorf("%w: host %s has uncommitted local changes in dot", ErrConflict, host.Name)
 	}
@@ -1383,6 +1384,9 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 	case "merge_plan":
 		if snapErr != nil || !snap.DotTracked || strings.TrimSpace(snap.DotRepoRoot) == "" || strings.TrimSpace(snap.StateDir) == "" {
 			return failTx(fmt.Errorf("%w: host snapshot missing tracked dot_repo_root or state_dir", ErrConflict))
+		}
+		if snap.TendVersion != "" {
+			return failTx(fmt.Errorf("%w: %s gets its dotfiles with an update", ErrConflict, host.Name))
 		}
 		if snap.DotDirty {
 			return failTx(fmt.Errorf("%w: host %s has uncommitted local changes in dot", ErrConflict, host.Name))

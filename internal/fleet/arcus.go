@@ -220,19 +220,14 @@ func BuildStatusArgs(probeSudo bool) string {
 }
 
 // ValidateActionTarget validates an arcus action and its target operand.
-func ValidateActionTarget(action, target string, force bool) error {
+func ValidateActionTarget(action, target string) error {
 	switch action {
 	case "apply":
 		if target != "" {
 			return errors.New("apply takes no target")
 		}
 		return nil
-	case "on":
-		if force {
-			return errors.New("on does not accept -f")
-		}
-		return store.ValidateArcusTargetRef(target)
-	case "off":
+	case "on", "off":
 		return store.ValidateArcusTargetRef(target)
 	case "rollback":
 		return store.ValidateHexSHA(target, 40)
@@ -242,14 +237,11 @@ func ValidateActionTarget(action, target string, force bool) error {
 }
 
 // BuildPreviewArgs returns the validated arcus arguments for a dry-run JSON preview.
-func BuildPreviewArgs(action, target string, force bool) (string, error) {
-	if err := ValidateActionTarget(action, target, force); err != nil {
+func BuildPreviewArgs(action, target string) (string, error) {
+	if err := ValidateActionTarget(action, target); err != nil {
 		return "", err
 	}
 	parts := []string{action, "-n", "-json"}
-	if force && action != "on" {
-		parts = append(parts, "-f")
-	}
 	if target != "" {
 		parts = append(parts, "--", bpssh.ShellQuote(target))
 	}
@@ -257,17 +249,14 @@ func BuildPreviewArgs(action, target string, force bool) (string, error) {
 }
 
 // BuildApplyArgs returns the validated arcus arguments for a preview-bound non-interactive mutation.
-func BuildApplyArgs(action, target, planHash string, force bool) (string, error) {
-	if err := ValidateActionTarget(action, target, force); err != nil {
+func BuildApplyArgs(action, target, planHash string) (string, error) {
+	if err := ValidateActionTarget(action, target); err != nil {
 		return "", err
 	}
 	if err := store.ValidateHexSHA(planHash, 64); err != nil {
 		return "", fmt.Errorf("invalid plan_hash: %w", err)
 	}
 	parts := []string{action, "-non-interactive", "-plan-hash", bpssh.ShellQuote(planHash)}
-	if force && action != "on" {
-		parts = append(parts, "-f")
-	}
 	if target != "" {
 		parts = append(parts, "--", bpssh.ShellQuote(target))
 	}
@@ -277,11 +266,11 @@ func BuildApplyArgs(action, target, planHash string, force bool) (string, error)
 // BuildCopyableSSHCommand constructs a validated, POSIX-quoted `ssh -t` command for local manual execution.
 // When requiresInteractive is true (AUR / own-build), `-plan-hash` is omitted so interactive arcus
 // performs full SrcInfo planning and prompts locally without a reduced-preview hash mismatch.
-func BuildCopyableSSHCommand(host store.ManagedHost, action, target, planHash string, force, requiresInteractive bool) (string, error) {
+func BuildCopyableSSHCommand(host store.ManagedHost, action, target, planHash string, requiresInteractive bool) (string, error) {
 	if err := store.ValidateManagedHostFields(host.Name, host.Address, host.SSHUser, host.SSHPort); err != nil {
 		return "", err
 	}
-	if err := ValidateActionTarget(action, target, force); err != nil {
+	if err := ValidateActionTarget(action, target); err != nil {
 		return "", err
 	}
 	remote := []string{"arcus", action}
@@ -290,9 +279,6 @@ func BuildCopyableSSHCommand(host store.ManagedHost, action, target, planHash st
 			return "", err
 		}
 		remote = append(remote, "-plan-hash", planHash)
-	}
-	if force && action != "on" {
-		remote = append(remote, "-f")
 	}
 	if target != "" {
 		remote = append(remote, "--", target)

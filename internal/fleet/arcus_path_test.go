@@ -116,7 +116,7 @@ func (h *arcusHost) check(probeSudo bool, want ...string) {
 
 func (h *arcusHost) preview(want ...string) store.FleetJob {
 	h.t.Helper()
-	job, err := h.c.EnqueuePreview(h.t.Context(), h.host.ID, "admin", "apply", "", false)
+	job, err := h.c.EnqueuePreview(h.t.Context(), h.host.ID, "admin", "apply", "")
 	return h.did(job, err, "succeeded", want...)
 }
 

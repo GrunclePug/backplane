@@ -106,28 +106,26 @@ func (c *Coordinator) askTend(ctx context.Context, host store.ManagedHost, probe
 	if snap, err := c.store.GetManagedHostSnapshot(ctx, host.ID); err == nil {
 		cachedBin = snap.TendBin
 	}
-	for _, bin := range TendProbeOrderFor(cachedBin) {
-		cmd, err := BuildTendCheckCmd(bin, probeSudo, a.unknownJob.RunID)
-		if err != nil {
-			return a, err
-		}
-		a.res, err = c.dialer.Run(ctx, sshTarget(host), cmd, c.readOpts())
-		if isNotInstalledErr(a.res, err) {
-			continue
-		}
-		if err == nil && a.res.StdoutTruncated {
-			err = errors.New("tend check stdout exceeded 4 MiB limit")
-		}
-		if err == nil {
-			a.chk, err = ParseTendCheck(a.res.Stdout)
-		}
-		if err != nil {
-			return a, err
-		}
-		a.bin = bin
-		return a, nil
+	cmd, err := BuildTendCheckCmd(TendProbeOrderFor(cachedBin)[0], probeSudo, a.unknownJob.RunID)
+	if err != nil {
+		return a, err
 	}
-	return a, ctx.Err()
+	var bin string
+	bin, a.res, err = c.runTend(ctx, host, cmd, c.readOpts())
+	if bin == "" {
+		return a, ctx.Err()
+	}
+	if err == nil && a.res.StdoutTruncated {
+		err = errors.New("tend check stdout exceeded 4 MiB limit")
+	}
+	if err == nil {
+		a.chk, err = ParseTendCheck(a.res.Stdout)
+	}
+	if err != nil {
+		return a, err
+	}
+	a.bin = bin
+	return a, nil
 }
 
 // storeTend stores the answer of tend and reports whether its state is now known.
@@ -509,7 +507,7 @@ func (c *Coordinator) FetchAURDiff(ctx context.Context, hostID int64, pkgbase, c
 	}
 	defer func() { <-hostSem }()
 
-	res, runErr := c.dialer.Run(ctx, sshTarget(host), cmd, c.readOpts())
+	_, res, runErr := c.runTend(ctx, host, cmd, c.readOpts())
 	if runErr != nil || res.StdoutTruncated {
 		if res.StdoutTruncated {
 			return TendAURDiffReport{}, errors.New("tend diff-aur output exceeded 4 MiB limit")
@@ -579,7 +577,7 @@ func (c *Coordinator) FetchOrRunAURAdvise(ctx context.Context, hostID int64, pkg
 		KeepaliveEvery: c.keepaliveEvery,
 		KeepaliveStall: c.keepaliveStall,
 	}
-	res, runErr := c.dialer.Run(advCtx, sshTarget(host), cmd, opts)
+	_, res, runErr := c.runTend(advCtx, host, cmd, opts)
 	if runErr != nil || res.StdoutTruncated {
 		if res.StdoutTruncated {
 			return store.AURAICacheEntry{}, false, errors.New("tend advise-aur output exceeded 4 MiB limit")
@@ -664,7 +662,7 @@ func (c *Coordinator) execTendRun(ctx context.Context, host store.ManagedHost, j
 		}
 	}
 
-	res, runErr := c.dialer.Run(ctx, sshTarget(host), cmd, opts)
+	_, res, runErr := c.runTend(ctx, host, cmd, opts)
 	handle.setDetach(nil)
 
 	parsed, parseErr := ParseTendRun(res.Stdout)
@@ -800,7 +798,7 @@ func (c *Coordinator) execTendApproveAUR(ctx context.Context, host store.Managed
 		return
 	}
 
-	res, runErr := c.dialer.Run(ctx, sshTarget(host), cmd, c.mutOpts(handle))
+	_, res, runErr := c.runTend(ctx, host, cmd, c.mutOpts(handle))
 	handle.setDetach(nil)
 
 	parsed, parseErr := ParseTendAURApprove(res.Stdout)
@@ -920,7 +918,7 @@ func (c *Coordinator) execTendRestartService(ctx context.Context, host store.Man
 		})
 		return
 	}
-	res, runErr := c.dialer.Run(ctx, sshTarget(host), cmd, c.mutOpts(handle))
+	_, res, runErr := c.runTend(ctx, host, cmd, c.mutOpts(handle))
 	handle.setDetach(nil)
 
 	parsed, parseErr := ParseTendRestart(res.Stdout)
