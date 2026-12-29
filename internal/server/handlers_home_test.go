@@ -259,6 +259,31 @@ func TestNightlySwitch(t *testing.T) {
 	})
 }
 
+// While a check asks tend, nobody knows whether tend is busy. That is no fault, whoever asked for the
+// check, and whatever waits behind it.
+func TestRefreshBehindACheckOfAToken(t *testing.T) {
+	t.Parallel()
+	e := newHomeEnv(t, true, nil)
+	pc := e.add(box(1, "pc", packages(2)))
+	if err := e.st.MarkManagedHostTendUnknown(t.Context(), pc.ID, pc.ConfigVersion); err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range []store.FleetJob{{Actor: "api:script", Status: "running"}, {Actor: "admin", Status: "queued"}} {
+		j.HostID, j.Kind = pc.ID, "status"
+		if _, err := e.st.CreateFleetJob(t.Context(), j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"/", fmt.Sprintf("/machines/%d", pc.ID)} {
+		if page := e.do(http.MethodGet, path, nil).Body.String(); strings.Contains(page, "answer the last check") {
+			t.Errorf("%s says that tend didn't answer", path)
+		}
+	}
+	if got := e.post("/fleet/update", url.Values{"host_ids": {fmt.Sprint(pc.ID)}}); got != "ok: Updating pc" {
+		t.Errorf("update = %q", got)
+	}
+}
+
 func TestUpdateClick(t *testing.T) {
 	t.Parallel()
 	e := newHomeEnv(t, true, nil)

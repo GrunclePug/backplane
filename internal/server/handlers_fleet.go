@@ -41,7 +41,6 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 	}
 
 	recentJobs, _ := s.store.ListFleetJobs(ctx, host.ID, 25)
-	activeJob := store.MainJob(recentJobs)
 	var latestPreview *store.FleetJob
 	var latestPreviewPlan *fleet.ArcusPreview
 	var latestResiduals []string
@@ -89,9 +88,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		Snapshot:      snapPtr,
 		LatestPreview: latestPreview,
 	}
-	if activeJob != nil {
-		item.SetActiveJob(*activeJob)
-	}
+	item.SetActiveJob(recentJobs)
 	verdict := fleet.EvaluateHost(item, approvedAUR, s.fleet.LiveStageForHost(host.ID))
 
 	return &views.FleetHostViewData{
@@ -100,7 +97,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		Status:              statusPtr,
 		TendCheck:           tendCheckPtr,
 		Verdict:             verdict,
-		ActiveJob:           activeJob,
+		ActiveJob:           item.ActiveJob,
 		LatestPreview:       latestPreview,
 		LatestPreviewPlan:   latestPreviewPlan,
 		RecentJobs:          recentJobs,
@@ -127,16 +124,12 @@ func (s *Server) buildFleetRackSummary(ctx context.Context, hostID int64) (*view
 		sc := snap
 		snapPtr = &sc
 	}
-	var activeJob *store.FleetJob
+	item := store.ManagedHostWithStatus{Host: host, Snapshot: snapPtr}
 	if jobs, err := s.store.ListFleetJobs(ctx, host.ID, 5); err == nil {
-		activeJob = store.MainJob(jobs)
+		item.SetActiveJob(jobs)
 	}
 	approvedAUR, _ := s.store.ListApprovedAURCommits(ctx)
-	verdict := fleet.EvaluateHost(store.ManagedHostWithStatus{
-		Host:      host,
-		Snapshot:  snapPtr,
-		ActiveJob: activeJob,
-	}, approvedAUR, s.fleet.LiveStageForHost(host.ID))
+	verdict := fleet.EvaluateHost(item, approvedAUR, s.fleet.LiveStageForHost(host.ID))
 	return &views.FleetRackSummaryData{
 		Host:     host,
 		Snapshot: snapPtr,

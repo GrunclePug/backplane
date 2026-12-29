@@ -839,9 +839,7 @@ func (s *Store) ListManagedHostsWithStatus(ctx context.Context) ([]ManagedHostWi
 			sc := snap
 			item.Snapshot = &sc
 		}
-		if aj := MainJob(activeByHost[h.ID]); aj != nil {
-			item.SetActiveJob(*aj)
-		}
+		item.SetActiveJob(activeByHost[h.ID])
 		if pj, ok := previewsByHost[h.ID]; ok {
 			pc := pj
 			item.LatestPreview = &pc
