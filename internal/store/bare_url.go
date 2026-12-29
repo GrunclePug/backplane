@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -156,7 +157,8 @@ func Repeats(text string, secrets ...string) bool {
 }
 
 // AddressParts are the parts of an address that can be its key, for Repeats: the pieces of its path, the
-// values of its query, and its sign-in, both as they are written and decoded.
+// values of its query, both as they are written and decoded, and its sign-in. Pieces such as "api" and
+// "v1" are too short for a key, and a reason that has nothing to do with them often holds them as well.
 func AddressParts(u *url.URL) []string {
 	parts := strings.Split(u.EscapedPath()+"/"+u.Path, "/")
 	for pair := range strings.SplitSeq(u.RawQuery, "&") {
@@ -167,6 +169,7 @@ func AddressParts(u *url.URL) []string {
 			parts = append(parts, plain)
 		}
 	}
+	parts = slices.DeleteFunc(parts, func(p string) bool { return len(p) < 4 })
 	if u.User != nil {
 		name := u.User.Username()
 		password, _ := u.User.Password()

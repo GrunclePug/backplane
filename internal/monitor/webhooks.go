@@ -134,10 +134,10 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		err = store.WithoutURL(err)
-		// An answer that isn't HTTP is quoted in the error.
-		if reason, quoted, ok := strings.Cut(err.Error(), `"`); ok && repeatsAny(quoted, parts) {
-			return fmt.Errorf("%s(%s)", reason, hiddenAnswer)
+		// Go names the host, which a bad redirect can add the path to, and quotes an answer that isn't HTTP.
+		err = store.SafeReason(h.URL, store.WithoutURL(err))
+		if repeatsAny(strings.ReplaceAll(err.Error(), req.URL.Hostname(), ""), parts) {
+			return errors.New(noDetails)
 		}
 		return err
 	}
@@ -148,7 +148,7 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 	}
 	err = fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
 	if text := strings.TrimSpace(string(raw)); repeatsAny(text, parts) {
-		err = fmt.Errorf("%w: %s", err, hiddenAnswer)
+		err = fmt.Errorf("%w: %s", err, noDetails)
 	} else if text != "" {
 		err = fmt.Errorf("%w: %s", err, truncateRunes(text, 160))
 	}
@@ -159,7 +159,7 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 	return err
 }
 
-const hiddenAnswer = "the answer isn't shown, because it repeats a part of the webhook's address"
+const noDetails = "no details, because they repeat a part of the webhook's address"
 
 // repeatsAny reports whether text holds one of parts, also if it is written for HTML.
 func repeatsAny(text string, parts []string) bool {

@@ -3,6 +3,7 @@ package monitor
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"html"
 	"io"
@@ -223,7 +224,7 @@ func TestWebhookErrorHidesItsAddress(t *testing.T) {
 		})
 	}
 	plain := func(text string) func(*http.Request) string { return func(*http.Request) string { return text } }
-	const hidden = "the answer isn't shown, because it repeats a part of the webhook's address"
+	const hidden = "no details, because they repeat a part of the webhook's address"
 
 	for _, tc := range []struct {
 		name   string
@@ -238,7 +239,7 @@ func TestWebhookErrorHidesItsAddress(t *testing.T) {
 		{"a short topic", says(403, func(r *http.Request) string { return "no access to " + r.URL.Path[1:] }), "/tüb&1", "webhook returned HTTP 403: " + hidden},
 		{"a short topic as it was sent", says(403, func(r *http.Request) string { return "no access to " + r.RequestURI }), "/tüb&1", "webhook returned HTTP 403: " + hidden},
 		{"a short topic in HTML", says(403, func(r *http.Request) string { return "no access to " + html.EscapeString(r.URL.Path[1:]) }), "/tüb&1", "webhook returned HTTP 403: " + hidden},
-		{"a value of the query", says(401, func(r *http.Request) string { return "wrong token " + r.URL.Query().Get("token") }), "/message?token=a%2Fb", "webhook returned HTTP 401: " + hidden},
+		{"a value of the query", says(401, func(r *http.Request) string { return "wrong token " + r.URL.Query().Get("token") }), "/message?token=k7%2Fq2", "webhook returned HTTP 401: " + hidden},
 		{"a query that is only a key", says(401, func(r *http.Request) string { return "wrong token " + r.URL.RawQuery }), "/message?" + token, "webhook returned HTTP 401: " + hidden},
 		{"the sign-in", says(401, func(r *http.Request) string { return r.Header.Get("Authorization") }), "/", "webhook returned HTTP 401: " + hidden},
 		{"the password", says(401, func(r *http.Request) string { _, password, _ := r.BasicAuth(); return password }), "/", "webhook returned HTTP 401: " + hidden},
@@ -251,14 +252,14 @@ func TestWebhookErrorHidesItsAddress(t *testing.T) {
 		}), "/short", "webhook returned HTTP 404: " + hidden},
 		{"an answer that isn't HTTP", func(t *testing.T) string {
 			return rawServer(t, func(line string) string { return line + "\r\n\r\n" })
-		}, path,
-			"net/http: HTTP/1.x transport connection broken: malformed HTTP status code (" + hidden + ")"},
+		}, path, hidden},
 		{"nobody there", func(*testing.T) string { return "http://127.0.0.1:1" }, path, "dial tcp 127.0.0.1:1: connect: connection refused"},
 
 		// What the receiver has to say itself stays.
 		{"Discord doesn't know it", says(404, plain(`{"message": "Unknown Webhook", "code": 10015}`)), path, `webhook returned HTTP 404: {"message": "Unknown Webhook", "code": 10015}`},
 		{"Discord doesn't know its token", says(401, plain(`{"message": "Invalid Webhook Token", "code": 50027}`)), path, `webhook returned HTTP 401: {"message": "Invalid Webhook Token", "code": 50027}`},
 		{"Discord has enough", says(429, plain(`{"message": "You are being rate limited.", "retry_after": 0.529, "global": false}`)), path, `webhook returned HTTP 429: {"message": "You are being rate limited.", "retry_after": 0.529, "global": false}`},
+		{"a short word that is in the path", says(401, plain("Invalid api key, v1 needs 1")), "/api/v1/" + token + "?up=1", "webhook returned HTTP 401: Invalid api key, v1 needs 1"},
 		{"ntfy refuses it", says(403, plain(`{"code":40301,"http":403,"error":"forbidden","link":"https://ntfy.sh/docs/publish/#authentication"}`)), "/rack-7h2k", `webhook returned HTTP 403: {"code":40301,"http":403,"error":"forbidden","link":"https://ntfy.sh/docs/publish/#authentication"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,13 +320,45 @@ func TestTextAfterTheAnswerIsNotLogged(t *testing.T) {
 	log.SetOutput(&out)
 	defer log.SetOutput(os.Stderr)
 	_, r, _ := newAlertEnv(t)
-	hook := rawServer(t, func(line string) string { return "HTTP/1.1 204 No Content\r\n\r\nCannot " + line })
-	if err := r.TestWebhook(t.Context(), store.AlertWebhook{Name: "chat", Kind: "generic", URL: hook + "/hooks/secret-token"}); err != nil {
+	hook := rawServer(t, func(line string) string {
+		status := "204 No Content"
+		if strings.Contains(line, "/first/") {
+			status = "307 Temporary Redirect\r\nLocation: /then/secret-token\r\nContent-Length: 0"
+		}
+		return "HTTP/1.1 " + status + "\r\n\r\nCannot " + line
+	})
+	if err := r.TestWebhook(t.Context(), store.AlertWebhook{Name: "chat", Kind: "generic", URL: hook + "/first/secret-token"}); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(100 * time.Millisecond)
 	if got := out.String(); got != "" {
 		t.Fatalf("logged %q", got)
+	}
+}
+
+// The reason why a host isn't found names it, and a part of the key can end up in its name.
+func TestUnknownHostHidesTheKey(t *testing.T) {
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://ntfy.example"+r.URL.Path[1:]) // a "/" is missing
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer hook.Close()
+	_, r, _ := newAlertEnv(t)
+	r.client.Transport = &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == hook.Listener.Addr().String() {
+			return new(net.Dialer).DialContext(ctx, network, addr)
+		}
+		host, _, _ := net.SplitHostPort(addr)
+		return nil, &net.OpError{Op: "dial", Net: network, Err: &net.DNSError{Err: "no such host", Name: host}}
+	}}
+	for address, want := range map[string]string{
+		hook.URL + "/rack-7h2k":                   "no details, because they repeat a part of the webhook's address",
+		"https://c2VjcmV0/a2V5@ntfy.example/rack": "no details, because the address may hold a password. In a password, write / as %2F and @ as %40",
+		"https://rack.example/rack":               "dial tcp: lookup rack.example: no such host",
+	} {
+		if err := r.TestWebhook(t.Context(), store.AlertWebhook{Name: "chat", Kind: "generic", URL: address}); err == nil || err.Error() != want {
+			t.Errorf("%s: %v, want %s", address, err, want)
+		}
 	}
 }
 
