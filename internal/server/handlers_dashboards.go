@@ -580,7 +580,7 @@ func (s *Server) resolveWidget(ctx context.Context, w store.DashboardWidget) vie
 
 	case "containers":
 		if cfg.DeviceID == 0 {
-			out.Containers = s.ints.Live().ListContainers()
+			out.Containers = s.allContainers(ctx)
 			return out
 		}
 		dev, err := s.store.GetDevice(ctx, cfg.DeviceID)
@@ -589,7 +589,7 @@ func (s *Server) resolveWidget(ctx context.Context, w store.DashboardWidget) vie
 			return out
 		}
 		if !s.isRackBlueprint(ctx, dev.RackID) {
-			out.Containers = s.ints.Live().LoadRackLiveState([]store.Device{dev}, nil).Containers[dev.ID]
+			out.Containers = s.containersOn(ctx, dev, s.ints.Live().LoadRackLiveState([]store.Device{dev}, nil))
 		}
 
 	case "power_outlets":

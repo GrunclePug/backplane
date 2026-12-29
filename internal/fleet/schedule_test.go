@@ -40,7 +40,10 @@ type machine struct {
 
 	checkTakes, runTakes time.Duration
 
+	docker *bpssh.ExecResult // the answer about its containers, nil without Docker
+
 	checks, runs, runsDone []time.Time
+	dockerAsked            []time.Time
 	cmds                   []string
 }
 
@@ -177,6 +180,8 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 		m.runs, m.cmds = append(m.runs, time.Now()), append(m.cmds, cmd)
 	case strings.HasPrefix(cmd, ArcusBinaryLocal+" status"):
 		m.checks = append(m.checks, time.Now())
+	case cmd == dockerCmd:
+		m.dockerAsked = append(m.dockerAsked, time.Now())
 	}
 	l.mu.Unlock()
 
@@ -191,6 +196,15 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 		return bpssh.ExecResult{Stdout: string(b)}, err
 	}
 	switch {
+	case cmd == dockerCmd:
+		answer := bpssh.ExecResult{ExitCode: 127}
+		if see.docker != nil {
+			answer = *see.docker
+		}
+		if answer.ExitCode != 0 {
+			return answer, fmt.Errorf("exit status %d", answer.ExitCode)
+		}
+		return answer, nil
 	case isRun:
 		time.Sleep(see.runTakes)
 		l.mu.Lock()
