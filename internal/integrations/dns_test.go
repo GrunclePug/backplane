@@ -1,6 +1,7 @@
 package integrations
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -57,6 +58,31 @@ func TestLocalNames(t *testing.T) {
 	}
 	if leases := ls.ListLeases(2); len(leases) != 0 {
 		t.Errorf("leases of the other site = %+v", leases)
+	}
+}
+
+// Two servers are often kept the same. While one is down, its records can only be older.
+func TestLocalNamesOfSilentServer(t *testing.T) {
+	records := func(ip string) store.SnapshotPayload {
+		return store.SnapshotPayload{DNSRecords: []store.LiveDNSRecord{{Name: "nas", Type: "A", Value: ip}}}
+	}
+	ls := NewLiveStore()
+	ls.ReplaceSuccess(1, 1, records("192.0.2.10"))
+	ls.ReplaceSuccess(2, 1, records("192.0.2.10"))
+	ls.MarkFailure(2, 1, errors.New("no answer"))
+	ls.ReplaceSuccess(1, 1, records("192.0.2.40"))
+	addrs := func() (out []string) {
+		for _, n := range ls.LocalNames(1) {
+			out = append(out, n.Addrs...)
+		}
+		return out
+	}
+	if got := addrs(); !slices.Equal(got, []string{"192.0.2.40"}) {
+		t.Errorf("one is down: %v", got)
+	}
+	ls.MarkFailure(1, 1, errors.New("no answer"))
+	if got := addrs(); len(got) != 2 {
+		t.Errorf("both are down: %v, want what was known last", got)
 	}
 }
 

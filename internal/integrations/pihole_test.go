@@ -293,6 +293,22 @@ func TestPiholeRedirectedLogin(t *testing.T) {
 	}
 }
 
+// Every Pi-hole calls itself pi.hole, so with two of them that name can lead to the other one.
+func TestPiholeRedirectToItsOwnName(t *testing.T) {
+	for to, want := range map[string]string{
+		"https://pi.hole": "https://127.0.0.1", "https://pi.hole:8443": "https://127.0.0.1:8443", "https://dns.example.com": "https://dns.example.com",
+	} {
+		redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, to+r.URL.Path, http.StatusPermanentRedirect)
+		}))
+		defer redirect.Close()
+		_, err := (&PiholeProvider{}).Poll(t.Context(), redirect.Client(), store.Integration{BaseURL: redirect.URL, APIKey: "x"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "leads to "+want+", so") {
+			t.Errorf("redirected to %s: %v, want %s", to, err, want)
+		}
+	}
+}
+
 func TestPiholeWithoutLeasesIsPartial(t *testing.T) {
 	f := newFakePihole(t)
 	f.leases = ""

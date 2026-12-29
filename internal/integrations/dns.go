@@ -38,15 +38,25 @@ func dnsName(s string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
 }
 
-// LocalNames returns the names that the DNS servers of a site answer by themselves.
+// LocalNames returns the names that the DNS servers of a site answer by themselves. One that went
+// silent only counts while no other answers: its records may have changed on the others since.
 func (ls *LiveStore) LocalNames(siteID int64) []LocalName {
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
-	var out []LocalName
+	var out, silent []LocalName
 	for _, snap := range ls.snaps {
-		if snap.SiteID == siteID {
-			out = append(out, resolveNames(snap.DNSRecords, activeLeases(snap))...)
+		if snap.SiteID != siteID {
+			continue
 		}
+		names := resolveNames(snap.DNSRecords, activeLeases(snap))
+		if snap.Failures > 0 {
+			silent = append(silent, names...)
+		} else {
+			out = append(out, names...)
+		}
+	}
+	if len(out) == 0 {
+		return silent
 	}
 	return out
 }

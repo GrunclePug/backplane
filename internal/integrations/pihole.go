@@ -301,7 +301,14 @@ func piholeDo(ctx context.Context, client *http.Client, method, root, path, sid 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if to, err := resp.Location(); err == nil && resp.StatusCode/100 == 3 {
-		return fmt.Errorf("the address leads to %s, so use that one", shorten(to.Scheme+"://"+to.Host+strings.TrimSuffix(to.Path, path)))
+		host := to.Host
+		if to.Hostname() == "pi.hole" { // what every Pi-hole calls itself, so it may lead to another one
+			host = strings.TrimSuffix(req.URL.Host, ":"+req.URL.Port())
+			if port := to.Port(); port != "" {
+				host += ":" + port
+			}
+		}
+		return fmt.Errorf("the address leads to %s, so use that one", shorten(to.Scheme+"://"+host+strings.TrimSuffix(to.Path, path)))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
