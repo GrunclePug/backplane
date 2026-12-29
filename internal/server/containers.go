@@ -38,17 +38,21 @@ func (s *Server) withMachines(cs []store.LiveContainer, hosts []store.ManagedHos
 }
 
 // machinesOn finds the machines of a device, as placeHome does: the one linked to it, or else the one
-// of the same name, and those that run as its guests.
+// of the same name, and those that run as its guests. A name only counts where nothing is linked.
 func machinesOn(d store.Device, guests []store.LiveGuest, hosts []store.ManagedHost) []store.ManagedHost {
 	linked := slices.ContainsFunc(hosts, func(h store.ManagedHost) bool { return h.DeviceID != nil && *h.DeviceID == d.ID })
 	var out []store.ManagedHost
 	for _, h := range hosts {
 		isGuest := slices.ContainsFunc(guests, func(g store.LiveGuest) bool {
-			return g.Status == "running" && strings.EqualFold(g.Name, h.Name) // a stopped one may be a copy on another node
+			if h.Guest != nil {
+				return g.Ref() == *h.Guest
+			}
+			taken := slices.ContainsFunc(hosts, func(h store.ManagedHost) bool { return h.Guest != nil && *h.Guest == g.Ref() })
+			return !taken && g.Status == "running" && strings.EqualFold(g.Name, h.Name) // a stopped one may be a copy on another node
 		})
 		switch {
 		case h.DeviceID != nil && *h.DeviceID == d.ID,
-			h.DeviceID == nil && (isGuest || !linked && strings.EqualFold(h.Name, d.Name)):
+			h.DeviceID == nil && (isGuest || !linked && h.Guest == nil && strings.EqualFold(h.Name, d.Name)):
 			out = append(out, h)
 		}
 	}

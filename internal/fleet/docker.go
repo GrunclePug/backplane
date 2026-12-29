@@ -73,12 +73,19 @@ func (c *Coordinator) Docker(h store.ManagedHost) (containers []store.LiveContai
 func (c *Coordinator) pollDocker(now time.Time, hosts []store.ManagedHostWithStatus) {
 	var news []int64
 	c.mu.Lock()
-	maps.DeleteFunc(c.docker, func(id int64, _ dockerHost) bool {
-		return !slices.ContainsFunc(hosts, func(h store.ManagedHostWithStatus) bool { return h.Host.ID == id })
+	maps.DeleteFunc(c.docker, func(id int64, d dockerHost) bool {
+		gone := !slices.ContainsFunc(hosts, func(h store.ManagedHostWithStatus) bool { return h.Host.ID == id })
+		if gone && len(d.containers) > 0 {
+			news = append(news, id)
+		}
+		return gone
 	})
 	for _, h := range hosts {
 		d := c.docker[h.Host.ID]
 		if target := sshTarget(h.Host); d.target != target {
+			if len(d.containers) > 0 {
+				news = append(news, h.Host.ID)
+			}
 			d = dockerHost{target: target}
 		}
 		switch {
@@ -187,6 +194,9 @@ func readContainers(res bpssh.ExecResult, err error) (TendContainersReport, []st
 			return TendContainersReport{}, nil, errors.New(formatSSHError(err, res))
 		}
 		return TendContainersReport{}, nil, fmt.Errorf("unexpected answer from tend: %w", jsonErr)
+	}
+	if !supportedTendSchema(rep.SchemaVersion) || rep.Status == "ok" && (err != nil || rep.Containers == nil) {
+		return TendContainersReport{}, nil, errors.New("unexpected answer from tend")
 	}
 	switch rep.Status {
 	case "not_installed", "not_running", "not_allowed", "no_answer":

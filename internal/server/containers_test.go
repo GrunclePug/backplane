@@ -194,7 +194,8 @@ func TestContainersOfAMachine(t *testing.T) {
 
 func TestMachinesOn(t *testing.T) {
 	one, two := int64(1), int64(2)
-	hosts := []store.ManagedHost{{Name: "linked", DeviceID: &one}, {Name: "Tower"}, {Name: "elsewhere", DeviceID: &two}, {Name: "apps"}}
+	hosts := []store.ManagedHost{{Name: "linked", DeviceID: &one}, {Name: "Tower"}, {Name: "elsewhere", DeviceID: &two}, {Name: "apps"},
+		{Name: "vm", Guest: &store.GuestRef{IntegrationID: 1, VMID: 100}}, {Name: "web"}}
 	guests := []store.LiveGuest{{Name: "Apps", Status: "running"}, {Name: "elsewhere", Status: "running"}}
 	for _, tt := range []struct {
 		name   string
@@ -207,6 +208,9 @@ func TestMachinesOn(t *testing.T) {
 		{"the name of a machine linked to another device", store.Device{ID: 3, Name: "elsewhere"}, nil, ""},
 		{"guests", store.Device{ID: 3, Name: "node"}, guests, "apps"},
 		{"guests of a linked machine", store.Device{ID: 1, Name: "node"}, guests, "linked apps"},
+		{"a linked guest of another name", store.Device{ID: 3, Name: "node"}, []store.LiveGuest{{IntegrationID: 1, VMID: 100, Name: "web", Status: "running"}}, "vm"},
+		{"a guest of the same name in another cluster", store.Device{ID: 3, Name: "node"}, []store.LiveGuest{{IntegrationID: 2, VMID: 100, Name: "vm", Status: "running"}}, ""},
+		{"a device named like a machine that is a guest", store.Device{ID: 3, Name: "vm"}, nil, ""},
 		{"a stopped copy", store.Device{ID: 3, Name: "node"}, []store.LiveGuest{{Name: "apps", Status: "stopped"}}, ""},
 	} {
 		var got []string

@@ -156,6 +156,12 @@ func TestDockerTrouble(t *testing.T) {
 			"; The containers can't be read: exit status 126: tend gate: this SSH key may not run that command"},
 		{"an answer from the future", says("asleep"), false,
 			"web stale; The containers can't be read: unexpected answer from tend", "; The containers can't be read: unexpected answer from tend"},
+		{"no list in the answer", says("ok"), false,
+			"web stale; The containers can't be read: unexpected answer from tend", "; The containers can't be read: unexpected answer from tend"},
+		{"an answer of another kind", &bpssh.ExecResult{Stdout: strings.Replace(oneContainer, `"schema_version":2`, `"schema_version":3`, 1)}, false,
+			"web stale; The containers can't be read: unexpected answer from tend", "; The containers can't be read: unexpected answer from tend"},
+		{"fine, but it failed", &bpssh.ExecResult{ExitCode: 1, Stdout: oneContainer}, false,
+			"web stale; The containers can't be read: unexpected answer from tend", "; The containers can't be read: unexpected answer from tend"},
 		{"no permission", refusedByRule, false, refused, refused},
 		{"machine is off", up, true, "web stale", ""},
 		{"no list", &bpssh.ExecResult{Stdout: "Welcome!"}, false,
@@ -262,6 +268,13 @@ func TestDockerNews(t *testing.T) {
 		l.at(4 * time.Minute)
 		if got := news(); got != "live fleet " {
 			t.Errorf("a sick container is announced as %q", got)
+		}
+		if err := l.st.DeleteManagedHost(t.Context(), m.id); err != nil {
+			t.Fatal(err)
+		}
+		l.at(6 * time.Minute)
+		if got := news(); got != "live fleet " {
+			t.Errorf("the end of a machine is announced as %q", got)
 		}
 	})
 }
