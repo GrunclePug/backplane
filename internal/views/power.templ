@@ -148,8 +148,8 @@ templ plugInForm(data DeviceInspectorData, supplies []store.PowerSupply, outlets
 // outletRows lists the live outlets of a PDU with what is plugged in. Its confirmations name what loses power, so an
 // open list has to follow the rack. Like those of a guest, they also ask for a 2FA code if changes to machines need one.
 templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.PowerMap, needCode bool) {
-	if len(outlets) > 0 && !outlets[0].LastSeen.IsZero() {
-		<p class="mb-3 text-warn">{ dev.Name } doesn't say now which outlets are on. It last did { Clock(outlets[0].LastSeen, time.Now()) }.</p>
+	if seen := outletsSeen(outlets); !seen.IsZero() {
+		<p class="mb-3 text-warn">{ dev.Name } doesn't say now which outlets are on. It last did { Clock(seen, time.Now()) }.</p>
 	}
 	<div class="rows">
 		for _, o := range outlets {
@@ -220,6 +220,14 @@ templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.Power
 			</div>
 		}
 	</div>
+}
+
+// outletsSeen is when all of these were last reported, if that wasn't just now. One that was switched since is newer.
+func outletsSeen(outlets []store.LiveOutlet) time.Time {
+	if len(outlets) == 0 {
+		return time.Time{}
+	}
+	return slices.MinFunc(outlets, func(x, y store.LiveOutlet) int { return x.LastSeen.Compare(y.LastSeen) }).LastSeen
 }
 
 func outletsID(deviceID int64) string {

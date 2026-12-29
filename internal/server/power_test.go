@@ -280,6 +280,8 @@ func TestOutletOnASilentPDUIsNoBackup(t *testing.T) {
 		inspector("pdu-02"):     "pdu-02 doesn't say now which outlets are on. It last did " + views.Clock(seen, now) + ".",
 	})
 	check(map[string]string{inspector("compute-01"): "On when last seen " + views.Clock(seen, now)})
+	report("online", outlet(true, now.Add(-time.Hour)), store.LiveOutlet{DeviceExternalID: "pdu-02", Index: 2, LastSeen: seen})
+	check(map[string]string{inspector("pdu-02"): "It last did " + views.Clock(seen, now) + "."}) // outlet 1 was switched since
 	report("online", outlet(false, seen))
 	check(map[string]string{inspector("compute-01"): "PSU 2 of compute-01 is on an outlet that was switched off, and nothing says now whether it still is."})
 	check(map[string]string{inspector("compute-01"): "pdu-02, Outlet 1 </div><div class=\"text-xs text-warn\">Off when last seen " + views.Clock(seen, now)})
