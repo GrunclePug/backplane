@@ -902,6 +902,34 @@ func TestBrowser(t *testing.T) {
 			t.Errorf("picture = %q, want %q", got, want)
 		}
 
+		// The PNG is drawn in the browser, so catch the file on its way to the download.
+		env.exec(t, `(() => {
+			const create = URL.createObjectURL, click = HTMLAnchorElement.prototype.click;
+			let file;
+			URL.createObjectURL = (blob) => create.call(URL, file = blob);
+			HTMLAnchorElement.prototype.click = async function () {
+				click.call(this);
+				const bitmap = await createImageBitmap(file);
+				const canvas = document.createElement("canvas");
+				canvas.width = bitmap.width;
+				canvas.height = bitmap.height;
+				const ctx = canvas.getContext("2d");
+				ctx.drawImage(bitmap, 0, 0);
+				const pixels = new Uint32Array(ctx.getImageData(0, 0, bitmap.width, bitmap.height).data.buffer);
+				window.__png = [this.download, file.type, bitmap.width + "x" + bitmap.height, new Set(pixels).size > 20 ? "drawn" : "empty"].join(" ");
+			};
+			const button = document.querySelector("#inspector-panel [data-picture-png]");
+			button.focus();
+			button.click();
+		})()`)
+		env.waitJS(t, `window.__png && !document.querySelector("#inspector-panel [data-picture-png]").disabled`, "the PNG")
+		if got, want := eval[string](t, env, `window.__png`), "core-rack-01-split.png image/png 2960x2328 drawn"; got != want {
+			t.Errorf("PNG = %q, want %q", got, want)
+		}
+		if !eval[bool](t, env, `document.activeElement?.matches("[data-picture-png]")`) {
+			t.Error("the button lost the focus")
+		}
+
 		// A download looks like leaving the page to the browser, but the page stays and must stay live.
 		env.exec(t, `(() => {
 			window.__left = 0;
@@ -1492,9 +1520,24 @@ func TestBrowser(t *testing.T) {
 			// The browser may take this page out of its cache.
 			env.openLive(t, "/racks/1")
 			env.lock(t)
-			env.exec(t, `history.back()`)
+			env.exec(t, `setTimeout(() => history.back())`)
 			env.waitJS(t, `location.pathname === "/lock" || (location.pathname === "`+planPath+`" && `+locked+`)`, "lock screen after going back")
 			env.openLive(t, planPath)
+		})
+
+		t.Run("when a PNG of a rack is refused", func(t *testing.T) {
+			const png = `document.querySelector("#inspector-panel [data-picture-png]")`
+			open(t, planPath)
+			env.exec(t, `document.querySelector('button[hx-get*="/settings/inspector"]').click()`)
+			env.waitJS(t, png, "the button for a PNG")
+			env.lockUnnoticed(t)
+			env.exec(t, png+`.click()`)
+			env.waitJS(t, locked, "lock screen")
+			env.waitJS(t, `!`+png+`.disabled`, "the end of the request")
+			if got := eval[string](t, env, `document.getElementById("bp-toast")?.textContent ?? ""`); got != "" {
+				t.Errorf("the page also says %q", got)
+			}
+			env.unlock(t)
 		})
 
 		t.Run("again before the answer to the last unlock", func(t *testing.T) {
@@ -1941,7 +1984,7 @@ func TestBrowser(t *testing.T) {
 			env.exec(t, signOut)
 			env.waitJS(t, signIn, "sign-in page")
 			start := time.Now()
-			env.exec(t, `history.back()`)
+			env.exec(t, `setTimeout(() => history.back())`)
 			env.waitJS(t, `!(`+signIn+`)`, "page from before")
 			env.waitJS(t, signIn, "sign-in page again")
 			if d := time.Since(start); d > 15*time.Second {

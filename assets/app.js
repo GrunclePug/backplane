@@ -297,8 +297,44 @@
           }
         })
         .catch((err) => showToast(err.message || "No free IP found", true));
+      return;
+    }
+
+    const pngBtn = e.target.closest("[data-picture-png]");
+    if (pngBtn) {
+      const focused = document.activeElement === pngBtn;
+      pngBtn.disabled = true; // which also takes the focus away
+      downloadPNG(pngBtn.form)
+        .catch(() => showToast("The PNG couldn't be made. Try again, or reload the page.", true))
+        .finally(() => {
+          pngBtn.disabled = false;
+          if (focused && document.activeElement === document.body) pngBtn.focus();
+        });
     }
   });
+
+  // downloadPNG draws the SVG that a form asks for at twice its size and saves it as a PNG.
+  async function downloadPNG(form) {
+    const res = await fetch(`${form.action}?${new URLSearchParams(new FormData(form))}`, {
+      headers: { "HX-Request": "true" }, // a refusal instead of the lock or sign-in page
+    });
+    if (isTurnedAway(res)) return;
+    if (!res.ok) throw new Error(`status ${res.status}`);
+    const name = /filename="(.+)\.svg"/.exec(res.headers.get("Content-Disposition"))[1];
+    const img = new Image();
+    img.src = "data:image/svg+xml," + encodeURIComponent(await res.text());
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth * 2;
+    canvas.height = img.naturalHeight * 2;
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(png);
+    link.download = `${name}.png`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
 
   // --- Floating Live Port Hover Card ---
   let activeHoverPort = null;
