@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/log"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
@@ -901,6 +902,34 @@ func TestBrowser(t *testing.T) {
 			t.Errorf("picture = %q, want %q", got, want)
 		}
 
+		// The PNG is drawn in the browser, so catch the file on its way to the download.
+		env.exec(t, `(() => {
+			const create = URL.createObjectURL, click = HTMLAnchorElement.prototype.click;
+			let file;
+			URL.createObjectURL = (blob) => create.call(URL, file = blob);
+			HTMLAnchorElement.prototype.click = async function () {
+				click.call(this);
+				const bitmap = await createImageBitmap(file);
+				const canvas = document.createElement("canvas");
+				canvas.width = bitmap.width;
+				canvas.height = bitmap.height;
+				const ctx = canvas.getContext("2d");
+				ctx.drawImage(bitmap, 0, 0);
+				const pixels = new Uint32Array(ctx.getImageData(0, 0, bitmap.width, bitmap.height).data.buffer);
+				window.__png = [this.download, file.type, bitmap.width + "x" + bitmap.height, new Set(pixels).size > 20 ? "drawn" : "empty"].join(" ");
+			};
+			const button = document.querySelector("#inspector-panel [data-picture-png]");
+			button.focus();
+			button.click();
+		})()`)
+		env.waitJS(t, `window.__png && !document.querySelector("#inspector-panel [data-picture-png]").disabled`, "the PNG")
+		if got, want := eval[string](t, env, `window.__png`), "core-rack-01-split.png image/png 2960x2328 drawn"; got != want {
+			t.Errorf("PNG = %q, want %q", got, want)
+		}
+		if !eval[bool](t, env, `document.activeElement?.matches("[data-picture-png]")`) {
+			t.Error("the button lost the focus")
+		}
+
 		// A download looks like leaving the page to the browser, but the page stays and must stay live.
 		env.exec(t, `(() => {
 			window.__left = 0;
@@ -916,6 +945,40 @@ func TestBrowser(t *testing.T) {
 		before := eval[int](t, env, `window.__swaps`)
 		env.broker.Publish("live", "")
 		env.waitJS(t, fmt.Sprintf(`window.__swaps > %d`, before), "a live refresh after the download")
+	})
+
+	t.Run("the network map lights up the way to the gateway and leads to the rack", func(t *testing.T) {
+		// Without a window, a page only gets focus events when it's told that it has the focus.
+		if _, err := chromedp.Call(env.ctx, emulation.SetFocusEmulationEnabled, emulation.SetFocusEmulationEnabledParams{Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		env.open(t, "/topology")
+		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
+		lit := `[...document.querySelectorAll(".topo-node[data-ui-lit] .unit-name")].map((n) => n.textContent.trim()).join()`
+		env.exec(t, `(() => {
+			window.__swaps = 0;
+			document.addEventListener("htmx:after:swap", (e) => { if (e.detail?.ctx?.target?.id === "topology-live") window.__swaps++; });
+			window.__node = [...document.querySelectorAll(".topo-node")].find((n) => n.textContent.includes("nas-01"));
+			window.__node.focus();
+		})()`)
+		want := "gw-core-01,sw-agg-10g,nas-01"
+		if got := eval[string](t, env, lit); got != want {
+			t.Errorf("lit up %q, want %q", got, want)
+		}
+		env.broker.Publish("live", "")
+		env.waitJS(t, `window.__swaps > 0`, "map refreshed")
+		if got := eval[string](t, env, lit); got != want || !eval[bool](t, env, `document.activeElement === window.__node`) {
+			t.Errorf("after a refresh %q is lit up, want %q with the focus still on it", got, want)
+		}
+		env.exec(t, `window.__node.blur()`)
+		if eval[bool](t, env, `document.getElementById("topo").hasAttribute("data-ui-trace") || !!document.querySelector("[data-ui-lit]")`) {
+			t.Error("the map stays lit up")
+		}
+		env.exec(t, `window.__node.click()`)
+		env.waitJS(t, `location.pathname === "/racks/1" && document.querySelector("#inspector-panel")?.textContent.includes("nas-01")`, "the device is open in its rack")
+		if problems := env.takeProblems(); len(problems) > 0 {
+			t.Errorf("browser console/CSP problems:\n%s", strings.Join(problems, "\n"))
+		}
 	})
 
 	t.Run("a refresh leaves what is open on the home page alone", func(t *testing.T) {
@@ -1146,6 +1209,7 @@ func TestBrowser(t *testing.T) {
 			"unifi":   "kind name base_url api_key local_username local_password",
 			"proxmox": "kind name base_url username api_key",
 			"snmp":    "kind name base_url username api_key " + snmp,
+			"pihole":  "kind name base_url api_key",
 			"demo":    "kind name",
 		} {
 			if got := eval[string](t, env, fmt.Sprintf(`(() => {
@@ -1156,6 +1220,22 @@ func TestBrowser(t *testing.T) {
 			})()`, kind)); got != want {
 				t.Errorf("%s asks for %q, want %q", kind, got, want)
 			}
+		}
+	})
+
+	t.Run("a connected Pi-hole says what contradicts the list of addresses", func(t *testing.T) {
+		pihole := newPihole(t)
+		env.open(t, "/integrations")
+		env.exec(t, fmt.Sprintf(`(() => {
+			const form = document.querySelector("form.connect");
+			const fill = { kind: "pihole", name: "Pi-hole", base_url: %q, api_key: "PIHOLE_APP_PASSWORD" };
+			for (const [name, value] of Object.entries(fill)) form.elements[name].value = value;
+			form.requestSubmit();
+		})()`, pihole.URL))
+		env.waitJS(t, `document.body.innerText.includes("Connected, with 4 DNS records and 1 DHCP lease.")`, "the connected Pi-hole")
+		env.open(t, "/ipam")
+		if got := eval[string](t, env, `[...document.querySelectorAll("[data-note]")].map((n) => n.dataset.note).join(" ")`); got != "lease moved unlisted" {
+			t.Errorf("notes about the addresses = %q", got)
 		}
 	})
 
@@ -1199,7 +1279,7 @@ func TestBrowser(t *testing.T) {
 	})
 
 	t.Run("pages load without console or CSP errors and fit the window", func(t *testing.T) {
-		for _, p := range []string{"/racks", "/racks/1?face=rear", "/racks/1?face=split", "/dashboards", "/dashboards/1", "/probes", "/ipam", "/clients", "/integrations", "/templates", "/backups", "/audit", "/account", "/settings", fmt.Sprintf("/machines/%d", studio.ID), "/"} {
+		for _, p := range []string{"/racks", "/topology", "/racks/1?face=rear", "/racks/1?face=split", "/dashboards", "/dashboards/1", "/probes", "/ipam", "/clients", "/integrations", "/templates", "/backups", "/audit", "/account", "/settings", fmt.Sprintf("/machines/%d", studio.ID), "/"} {
 			env.open(t, p)
 			want, _, _ := strings.Cut(p, "?")
 			if got := eval[string](t, env, `location.pathname`); got != want {
@@ -1457,9 +1537,24 @@ func TestBrowser(t *testing.T) {
 			// The browser may take this page out of its cache.
 			env.openLive(t, "/racks/1")
 			env.lock(t)
-			env.exec(t, `history.back()`)
+			env.exec(t, `setTimeout(() => history.back())`)
 			env.waitJS(t, `location.pathname === "/lock" || (location.pathname === "`+planPath+`" && `+locked+`)`, "lock screen after going back")
 			env.openLive(t, planPath)
+		})
+
+		t.Run("when a PNG of a rack is refused", func(t *testing.T) {
+			const png = `document.querySelector("#inspector-panel [data-picture-png]")`
+			open(t, planPath)
+			env.exec(t, `document.querySelector('button[hx-get*="/settings/inspector"]').click()`)
+			env.waitJS(t, png, "the button for a PNG")
+			env.lockUnnoticed(t)
+			env.exec(t, png+`.click()`)
+			env.waitJS(t, locked, "lock screen")
+			env.waitJS(t, `!`+png+`.disabled`, "the end of the request")
+			if got := eval[string](t, env, `document.getElementById("bp-toast")?.textContent ?? ""`); got != "" {
+				t.Errorf("the page also says %q", got)
+			}
+			env.unlock(t)
 		})
 
 		t.Run("again before the answer to the last unlock", func(t *testing.T) {
@@ -1906,7 +2001,7 @@ func TestBrowser(t *testing.T) {
 			env.exec(t, signOut)
 			env.waitJS(t, signIn, "sign-in page")
 			start := time.Now()
-			env.exec(t, `history.back()`)
+			env.exec(t, `setTimeout(() => history.back())`)
 			env.waitJS(t, `!(`+signIn+`)`, "page from before")
 			env.waitJS(t, signIn, "sign-in page again")
 			if d := time.Since(start); d > 15*time.Second {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -18,6 +19,8 @@ type netEnv struct {
 	st   *store.Store
 	site int64
 	u    int
+
+	devices map[string]store.Device // the last one mounted under each name
 }
 
 func newNetEnv(t *testing.T) *netEnv {
@@ -27,7 +30,7 @@ func newNetEnv(t *testing.T) *netEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &netEnv{T: t, srv: srv, st: st, site: site.ID}
+	return &netEnv{T: t, srv: srv, st: st, site: site.ID, devices: map[string]store.Device{}}
 }
 
 func (e *netEnv) rack(name string) store.Rack {
@@ -52,7 +55,7 @@ func (e *netEnv) integration(name, kind string) int64 {
 func (e *netEnv) mount(rack store.Rack, d store.Device, ports ...string) store.Device {
 	e.Helper()
 	e.u++
-	d.RackID, d.UPosition, d.UHeight, d.Face = rack.ID, e.u, 1, "front"
+	d.RackID, d.UPosition, d.UHeight, d.Face = rack.ID, e.u, 1, cmp.Or(d.Face, "front")
 	var tmpl []store.TemplatePort
 	for i, name := range ports {
 		tmpl = append(tmpl, store.TemplatePort{Idx: i + 1, Name: name, Kind: "rj45", SpeedMbps: 1000})
@@ -61,6 +64,7 @@ func (e *netEnv) mount(rack store.Rack, d store.Device, ports ...string) store.D
 	if err != nil {
 		e.Fatal(err)
 	}
+	e.devices[d.Name] = d
 	return d
 }
 

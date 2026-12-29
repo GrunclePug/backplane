@@ -29,6 +29,8 @@ type IntegrationSnapshot struct {
 	Clients       []store.LiveClient
 	Guests        []store.LiveGuest
 	Pools         []store.LivePool
+	DNSRecords    []store.LiveDNSRecord
+	Leases        []store.LiveLease
 	Alerts        []store.LiveAlert
 	LastAttemptAt time.Time
 	LastSuccessAt time.Time
@@ -161,6 +163,20 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 		pools[i] = pl
 	}
 
+	dnsRecords := make([]store.LiveDNSRecord, len(payload.DNSRecords))
+	for i, r := range payload.DNSRecords {
+		r.IntegrationID = integrationID
+		r.SiteID = siteID
+		dnsRecords[i] = r
+	}
+
+	leases := make([]store.LiveLease, len(payload.Leases))
+	for i, l := range payload.Leases {
+		l.IntegrationID = integrationID
+		l.SiteID = siteID
+		leases[i] = l
+	}
+
 	radiosByDev := make(map[string][]store.LiveRadio)
 	for _, r := range payload.Radios {
 		r.IntegrationID = integrationID
@@ -230,6 +246,8 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 		Clients:       clients,
 		Guests:        guests,
 		Pools:         pools,
+		DNSRecords:    dnsRecords,
+		Leases:        leases,
 		Alerts:        slices.Clone(payload.Alerts),
 		LastAttemptAt: now,
 		LastSuccessAt: now,
@@ -349,13 +367,7 @@ func (ls *LiveStore) ListDevices(integrationID int64) []store.LiveDevice {
 		}
 	}
 	slices.SortFunc(out, func(a, b store.LiveDevice) int {
-		if a.IntegrationID != b.IntegrationID {
-			if a.IntegrationID < b.IntegrationID {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.Name, b.Name)
+		return cmp.Or(cmp.Compare(a.IntegrationID, b.IntegrationID), strings.Compare(a.Name, b.Name), strings.Compare(a.ExternalID, b.ExternalID))
 	})
 	return out
 }
@@ -709,6 +721,8 @@ func cloneSnapshot(src *IntegrationSnapshot) IntegrationSnapshot {
 		Clients:       slices.Clone(src.Clients),
 		Guests:        slices.Clone(src.Guests),
 		Pools:         slices.Clone(src.Pools),
+		DNSRecords:    slices.Clone(src.DNSRecords),
+		Leases:        slices.Clone(src.Leases),
 		Alerts:        slices.Clone(src.Alerts),
 		LastAttemptAt: src.LastAttemptAt,
 		LastSuccessAt: src.LastSuccessAt,

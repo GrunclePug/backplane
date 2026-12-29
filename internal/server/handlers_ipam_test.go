@@ -55,6 +55,14 @@ func TestNextFreeIPSkipsAddressesInUse(t *testing.T) {
 		t.Errorf("next free address = %s, want 192.0.2.13: a connected machine has .9", got)
 	}
 
+	srv.ints.Live().ReplaceSuccess(98, siteID, store.SnapshotPayload{
+		Leases:     []store.LiveLease{{IP: "192.0.2.13"}},
+		DNSRecords: []store.LiveDNSRecord{{Name: "cam", Type: "A", Value: "192.0.2.14"}, {Name: "eye", Type: "CNAME", Value: "cam"}},
+	})
+	if got := nextIP(nets[0].ID); got != "192.0.2.15" {
+		t.Errorf("next free address = %s, want 192.0.2.15: DHCP gave out .13 and DNS leads to .14", got)
+	}
+
 	// Another site can use the same range for other machines.
 	site, err := st.CreateSite(ctx, "Branch", "branch", "")
 	if err != nil {

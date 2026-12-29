@@ -79,7 +79,8 @@ func (e *jsonRPCError) Error() string {
 	return fmt.Sprintf("jsonrpc error %d: %s", e.Code, e.Message)
 }
 
-func truenasRPCCall(ctx context.Context, ws *wsConn, id int, method string, params any, out any) error {
+// truenasRPCCall calls method. The secrets are those in params: a refusal that repeats one isn't shown.
+func truenasRPCCall(ctx context.Context, ws *wsConn, id int, method string, params any, out any, secrets ...string) error {
 	if params == nil {
 		params = []any{}
 	}
@@ -115,6 +116,14 @@ func truenasRPCCall(ctx context.Context, ws *wsConn, id int, method string, para
 			continue
 		}
 		if resp.Error != nil {
+			var data struct {
+				Reason string `json:"reason"`
+			}
+			_ = json.Unmarshal(resp.Error.Data, &data)
+			// Only what may be shown: the traceback next to the reason always holds params.
+			if repeats(resp.Error.Message+data.Reason, secrets...) {
+				resp.Error.Message, resp.Error.Data = hiddenAnswer, nil
+			}
 			return fmt.Errorf("truenas %s: %w", method, resp.Error)
 		}
 		if out != nil && len(resp.Result) > 0 && string(resp.Result) != "null" {
@@ -566,7 +575,7 @@ func authenticateTrueNAS(ctx context.Context, ws *wsConn, reqID *int, username, 
 				"api_key":   apiKey,
 			},
 		}
-		err := truenasRPCCall(ctx, ws, *reqID, "auth.login_ex", params, &res)
+		err := truenasRPCCall(ctx, ws, *reqID, "auth.login_ex", params, &res, apiKey)
 		if err == nil {
 			if strings.EqualFold(res.ResponseType, "SUCCESS") || res.ResponseType == "" {
 				return nil
@@ -582,7 +591,7 @@ func authenticateTrueNAS(ctx context.Context, ws *wsConn, reqID *int, username, 
 	}
 
 	var ok bool
-	if err := truenasRPCCall(ctx, ws, *reqID, "auth.login_with_api_key", []any{apiKey}, &ok); err != nil {
+	if err := truenasRPCCall(ctx, ws, *reqID, "auth.login_with_api_key", []any{apiKey}, &ok, apiKey); err != nil {
 		return err
 	}
 	if !ok {

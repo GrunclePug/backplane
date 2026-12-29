@@ -197,11 +197,7 @@ func serveTrueNAS(rw *bufio.ReadWriter, reply func(method string) string) {
 		if json.Unmarshal(data, &req) != nil {
 			return
 		}
-		answer := `"result":true`
-		if req.Method != "auth.login_with_api_key" {
-			answer = reply(req.Method)
-		}
-		if answer != "" {
+		if answer := reply(req.Method); answer != "" {
 			_ = writeServerWSFrame(rw.Writer, true, wsOpText, fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%d,%s}`, req.ID, answer))
 			_ = rw.Flush()
 		}
@@ -234,7 +230,10 @@ func TestTrueNASUpdates(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			srv := fakeTrueNAS(t, func(method string) string {
-				if method == "system.info" {
+				switch method {
+				case "auth.login_with_api_key":
+					return `"result":true`
+				case "system.info":
 					return tt.info
 				}
 				return tt.status
@@ -271,7 +270,13 @@ func TestTrueNASUpdates(t *testing.T) {
 
 	t.Run("stopping the integration ends a question", func(t *testing.T) {
 		asked := make(chan struct{})
-		srv := fakeTrueNAS(t, func(string) string { close(asked); return "" })
+		srv := fakeTrueNAS(t, func(method string) string {
+			if method == "auth.login_with_api_key" {
+				return `"result":true`
+			}
+			close(asked)
+			return ""
+		})
 		ctx, cancel := context.WithCancel(t.Context())
 		go func() { <-asked; cancel() }()
 		start := time.Now()

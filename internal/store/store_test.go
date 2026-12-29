@@ -217,7 +217,7 @@ func TestIPAMSiteScopedSortingNextFreeAndConflicts(t *testing.T) {
 	}
 
 	// NextFreeIP skips gateway (.1) and allocated (.2) -> returns .3.
-	nextIP, err := st.NextFreeIP(ctx, netA.ID, nil, nil, nil)
+	nextIP, err := st.NextFreeIP(ctx, netA.ID, nil, nil, nil, nil, nil)
 	if err != nil || nextIP != "192.0.2.3" {
 		t.Fatalf("expected next free IP 192.0.2.3, got %q err=%v", nextIP, err)
 	}

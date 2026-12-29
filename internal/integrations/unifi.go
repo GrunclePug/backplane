@@ -116,11 +116,7 @@ func (u *UniFiProvider) doJSON(ctx context.Context, client *http.Client, cfg sto
 		return resp.StatusCode, fmt.Errorf("read unifi response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(raw))
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
-		return resp.StatusCode, fmt.Errorf("unifi %s %s returned %d: %s", method, path, resp.StatusCode, msg)
+		return resp.StatusCode, fmt.Errorf("unifi %s %s returned %d: %s", method, path, resp.StatusCode, refusal(resp, raw))
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -498,6 +494,7 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 		dev          store.LiveDevice
 		ports        []store.LivePort
 		radios       []store.LiveRadio
+		uplink       string // ID of the device it is connected through
 		partialError string
 	}
 	results := make([]devFetchResult, len(devices))
@@ -521,6 +518,16 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 			_, detErr := u.doJSON(ctx, client, cfg, apiBase, http.MethodGet, "/sites/"+escSite+"/devices/"+escDev, nil, &detail)
 			if detErr != nil {
 				errs = append(errs, fmt.Sprintf("device %s detail: %v", d.Name, detErr))
+			}
+			uplink := ""
+			if detErr == nil && detail.Uplink != nil {
+				uplink = detail.Uplink.DeviceID
+			} else if detErr != nil && prev != nil {
+				for _, lk := range prev.Links {
+					if lk.DeviceAExtID == d.ID && lk.Source == "uplink" && lk.PortAIdx == 0 {
+						uplink = lk.DeviceBExtID
+					}
+				}
 			}
 
 			var stats unifiStats
@@ -651,6 +658,7 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 				},
 				ports:        ports,
 				radios:       radios,
+				uplink:       uplink,
 				partialError: partialMsg,
 			}
 		}(i, d)
@@ -664,6 +672,12 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 		snap.Devices = append(snap.Devices, r.dev)
 		snap.Ports = append(snap.Ports, r.ports...)
 		snap.Radios = append(snap.Radios, r.radios...)
+		if r.uplink != "" {
+			// The API names the device but not the ports. Those come with a local account, below.
+			snap.Links = append(snap.Links, store.DiscoveredLink{
+				IntegrationID: cfg.ID, DeviceAExtID: r.dev.ExternalID, DeviceBExtID: r.uplink, Source: "uplink",
+			})
+		}
 		if r.partialError != "" {
 			snap.PartialErrors = append(snap.PartialErrors, r.partialError)
 		}
@@ -854,10 +868,7 @@ func (cs *classicSession) do(ctx context.Context, client *http.Client, method, r
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(raw))
-		if len(msg) > 160 {
-			msg = msg[:160]
-		}
+		msg := refusal(resp, raw)
 		if resp.StatusCode == http.StatusUnauthorized {
 			return fmt.Errorf("classic %s %s returned %w: %s", method, relPath, errUnauthorized, msg)
 		}

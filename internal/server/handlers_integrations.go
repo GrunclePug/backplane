@@ -69,6 +69,8 @@ func (s *Server) handleIntegrationsPage(w http.ResponseWriter, r *http.Request) 
 			PartialErrors: snap.PartialErrors,
 			Capabilities:  snap.Capabilities,
 			DeviceCount:   len(snap.Devices),
+			DNSRecords:    len(snap.DNSRecords),
+			Leases:        len(snap.Leases),
 		}
 		if !snap.LastSuccessAt.IsZero() {
 			t := snap.LastSuccessAt
@@ -210,6 +212,9 @@ func (s *Server) handleTestIntegration(w http.ResponseWriter, r *http.Request) {
 	msg := fmt.Sprintf("%s answers, with %s, %s, %s, %s and %s.", it.Name, views.Plural(len(snap.Devices), "device"),
 		views.Plural(len(snap.Ports), "port"), views.Plural(len(snap.Guests), "guest"),
 		views.Plural(len(snap.Containers), "container"), views.Plural(len(snap.Pools), "pool"))
+	if it.Kind == "pihole" {
+		msg = fmt.Sprintf("%s answers, with %s and %s.", it.Name, views.Plural(len(snap.DNSRecords), "DNS record"), views.Plural(len(snap.Leases), "DHCP lease"))
+	}
 	if len(snap.PartialErrors) > 0 {
 		msg += fmt.Sprintf(" Some of it is missing: %s", snap.PartialErrors[0])
 	}

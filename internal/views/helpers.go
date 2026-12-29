@@ -487,33 +487,34 @@ func IsResizableDevice(dev store.Device) bool {
 
 // RackViewData holds everything needed to render the interactive rack workspace.
 type RackViewData struct {
-	Rack             store.Rack
-	AllRacks         []store.Rack
-	Face             string // front | rear | split
-	Devices          []store.Device
-	ChildrenByParent map[int64][]store.Device
-	Rows             []RackRow
-	RearRows         []RackRow
-	PortsByDev       map[int64][]store.DevicePort
-	DrivesByDev      map[int64][]store.DeviceDrive
-	Cables           []store.Cable
-	SuggestedCables  []SuggestedCable
-	Live             store.RackLiveState
-	Summary          store.RackSummary
-	Power            store.PowerMap
-	TotalPorts       int
-	FreePorts        int
-	FreePortsBySpeed []PortSpeedCount
-	Templates        []store.DeviceTemplate
-	Integrations     []store.Integration
-	LiveDevices      []store.LiveDevice
-	HighlightPortID  int64
-	OverviewTab      string // overview | cables
-	ActionResult     string
-	ActionError      string
-	WarmingUp        bool
-	ReadOnly         bool
-	Compact          bool
+	Rack              store.Rack
+	AllRacks          []store.Rack
+	Face              string // front | rear | split
+	Devices           []store.Device
+	ChildrenByParent  map[int64][]store.Device
+	Rows              []RackRow
+	RearRows          []RackRow
+	PortsByDev        map[int64][]store.DevicePort
+	DrivesByDev       map[int64][]store.DeviceDrive
+	Cables            []store.Cable
+	SuggestedCables   []SuggestedCable
+	Live              store.RackLiveState
+	Summary           store.RackSummary
+	Power             store.PowerMap
+	TotalPorts        int
+	FreePorts         int
+	FreePortsBySpeed  []PortSpeedCount
+	Templates         []store.DeviceTemplate
+	Integrations      []store.Integration
+	LiveDevices       []store.LiveDevice
+	HighlightPortID   int64
+	HighlightDeviceID int64
+	OverviewTab       string // overview | cables
+	ActionResult      string
+	ActionError       string
+	WarmingUp         bool
+	ReadOnly          bool
+	Compact           bool
 }
 
 // RackSettingsData backs the right-hand Rack Settings inspector drawer.
@@ -534,6 +535,8 @@ type IntegrationStatusView struct {
 	PartialErrors []string
 	Capabilities  []string
 	DeviceCount   int
+	DNSRecords    int
+	Leases        int
 }
 
 // SlotPickerData backs the quick-mount inspector opened when clicking an empty U slot.
@@ -569,6 +572,7 @@ type DeviceInspectorData struct {
 	Containers        []store.LiveContainer
 	Pools             []store.LivePool
 	Probes            []store.Probe
+	DNSNames          []string // that lead to the device's address
 	Integrations      []store.Integration
 	LiveDevices       []store.LiveDevice
 	Integration       *store.Integration
