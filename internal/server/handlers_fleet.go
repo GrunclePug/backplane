@@ -159,7 +159,7 @@ func (s *Server) checkNow(r *http.Request, h store.ManagedHost) {
 	if !s.fleet.Configured() || !h.Enabled {
 		return
 	}
-	if _, err := s.fleet.EnqueueRefresh(r.Context(), h.ID, currentSession(r).Username, "", h.AllowRemoteApply); err != nil {
+	if _, err := s.fleet.EnqueueRefresh(r.Context(), h.ID, currentSession(r).Username, h.AllowRemoteApply); err != nil {
 		s.logger.Warn("check machine after a settings change", "host", h.Name, "err", err)
 	}
 }
@@ -322,7 +322,7 @@ func (s *Server) handleFleetCheckHost(w http.ResponseWriter, r *http.Request) {
 		fleetActionReply(w, r, dest, "err", err.Error())
 		return
 	}
-	if _, err := s.fleet.EnqueueRefresh(r.Context(), hostID, sess.Username, "", host.AllowRemoteApply); err != nil {
+	if _, err := s.fleet.EnqueueRefresh(r.Context(), hostID, sess.Username, host.AllowRemoteApply); err != nil {
 		fleetActionReply(w, r, dest, "err", err.Error())
 		return
 	}
@@ -347,7 +347,7 @@ func (s *Server) handleFleetPreviewHost(w http.ResponseWriter, r *http.Request) 
 	}
 	target := strings.TrimSpace(r.FormValue("target"))
 	force := r.FormValue("force") == "1"
-	job, err := s.fleet.EnqueuePreview(r.Context(), hostID, sess.Username, "", action, target, force)
+	job, err := s.fleet.EnqueuePreview(r.Context(), hostID, sess.Username, action, target, force)
 	if err != nil {
 		fleetActionReply(w, r, dest, "err", err.Error())
 		return
@@ -371,7 +371,7 @@ func (s *Server) handleFleetMergePlanHost(w http.ResponseWriter, r *http.Request
 		return
 	}
 	pinnedSHA := strings.TrimSpace(r.FormValue("pinned_sha"))
-	job, err := s.fleet.EnqueueMergePlan(r.Context(), hostID, sess.Username, sess.TokenHash, "", pinnedSHA)
+	job, err := s.fleet.EnqueueMergePlan(r.Context(), hostID, sess.Username, sess.TokenHash, pinnedSHA)
 	if err != nil {
 		if fleetErrStatus(err) == http.StatusForbidden {
 			http.Error(w, err.Error(), http.StatusForbidden)
@@ -399,7 +399,7 @@ func (s *Server) handleFleetApplyJob(w http.ResponseWriter, r *http.Request) {
 	if !s.verifyOptionalFleet2FA(w, r, sess, errDest) {
 		return
 	}
-	job, err := s.fleet.EnqueueApplyPreview(r.Context(), previewJobID, sess.Username, sess.TokenHash, "")
+	job, err := s.fleet.EnqueueApplyPreview(r.Context(), previewJobID, sess.Username, sess.TokenHash)
 	if err != nil {
 		if fleetErrStatus(err) == http.StatusForbidden {
 			http.Error(w, err.Error(), http.StatusForbidden)

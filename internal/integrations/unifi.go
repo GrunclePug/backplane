@@ -1258,16 +1258,19 @@ func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Clie
 		}
 
 		// LLDP neighbors + discovered inter-device links.
+		neighboursAt := map[int][]lldpNeighbour{}
 		for _, ll := range cd.LLDPTable {
 			pos, found := portIdxPos[portKey{extID, ll.LocalPortIdx}]
 			if found {
-				snap.Ports[pos].LLDPNeighborName = strings.TrimSpace(ll.SysName)
-				snap.Ports[pos].LLDPNeighborMAC = strings.ToLower(strings.TrimSpace(ll.ChassisID))
-				portLabel := strings.TrimSpace(ll.PortDesc)
-				if portLabel == "" {
-					portLabel = strings.TrimSpace(ll.PortID)
-				}
-				snap.Ports[pos].LLDPNeighborPort = portLabel
+				on := append(neighboursAt[ll.LocalPortIdx], lldpNeighbour{
+					name: strings.TrimSpace(ll.SysName),
+					mac:  strings.ToLower(strings.TrimSpace(ll.ChassisID)),
+					port: lldpPortName(ll.PortID, ll.PortDesc),
+				})
+				neighboursAt[ll.LocalPortIdx] = on
+				n := theNeighbour(on)
+				p := &snap.Ports[pos]
+				p.LLDPNeighborName, p.LLDPNeighborMAC, p.LLDPNeighborPort = n.name, n.mac, n.port
 			}
 			if remoteExt, ok := devExtByMAC[strings.ToLower(strings.TrimSpace(ll.ChassisID))]; ok {
 				if remotePort := parsePortIndexHint(ll.PortID, ll.PortDesc); remotePort > 0 {

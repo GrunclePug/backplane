@@ -91,10 +91,10 @@ func TestSuggestedCableTypes(t *testing.T) {
 		{"qsfp28", "sfp28", "dac"}, // as an import may spell it
 		{"rj45", "Power", ""},
 	} {
-		got := srv.computeSuggestedRackCables(devs, map[int64][]store.DevicePort{
+		got := srv.computeSuggestedRackCables(srv.netDevicesOf(devs, map[int64][]store.DevicePort{
 			1: {{ID: 1, PortIdx: lk.PortAIdx, Kind: tc.kindA}},
 			2: {{ID: 2, PortIdx: lk.PortBIdx, Kind: tc.kindB}},
-		}, nil)
+		}), 0, nil)
 		if tc.want == "" && len(got) == 0 {
 			continue
 		}

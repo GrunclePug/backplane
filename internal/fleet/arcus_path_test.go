@@ -110,19 +110,19 @@ func (h *arcusHost) did(job store.FleetJob, err error, status string, want ...st
 
 func (h *arcusHost) check(probeSudo bool, want ...string) {
 	h.t.Helper()
-	job, err := h.c.EnqueueRefresh(h.t.Context(), h.host.ID, "admin", "", probeSudo)
+	job, err := h.c.EnqueueRefresh(h.t.Context(), h.host.ID, "admin", probeSudo)
 	h.did(job, err, "succeeded", want...)
 }
 
 func (h *arcusHost) preview(want ...string) store.FleetJob {
 	h.t.Helper()
-	job, err := h.c.EnqueuePreview(h.t.Context(), h.host.ID, "admin", "", "apply", "", false)
+	job, err := h.c.EnqueuePreview(h.t.Context(), h.host.ID, "admin", "apply", "", false)
 	return h.did(job, err, "succeeded", want...)
 }
 
 func (h *arcusHost) apply(preview store.FleetJob, status string, want ...string) {
 	h.t.Helper()
-	job, err := h.c.EnqueueApplyPreview(h.t.Context(), preview.ID, "admin", h.sess.TokenHash, "")
+	job, err := h.c.EnqueueApplyPreview(h.t.Context(), preview.ID, "admin", h.sess.TokenHash)
 	h.did(job, err, status, want...)
 }
 

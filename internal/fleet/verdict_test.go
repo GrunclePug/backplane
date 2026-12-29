@@ -106,6 +106,16 @@ func TestEvaluateHostVerdictsAndEligibility(t *testing.T) {
 	}
 }
 
+// A report that doesn't say whether tend is busy may not count as free.
+func TestTendCheckWithoutLockState(t *testing.T) {
+	for in, want := range map[string]bool{`,"lock_held":true`: true, `,"lock_held":false`: false, ``: true, `,"lock_held":null`: true} {
+		rep, err := ParseTendCheck(`{"schema_version":2,"tend_version":"0.6.0","packages_count":3` + in + `}`)
+		if err != nil || rep.LockHeld != want || rep.PackagesCount != 3 {
+			t.Errorf("%q: held %v, %d packages, %v; want held %v", in, rep.LockHeld, rep.PackagesCount, err, want)
+		}
+	}
+}
+
 func TestParseTendStageMarkerAndResiduals(t *testing.T) {
 	if st, ok := ParseTendStageMarker("==> [packages]"); !ok || st != "packages" {
 		t.Fatalf("ParseTendStageMarker packages = %q %v", st, ok)

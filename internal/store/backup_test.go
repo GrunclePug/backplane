@@ -224,9 +224,9 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 				t.Fatalf("create rear cable to hosted modem for backup: %v", err)
 			}
 		}
-		if _, err := src.CreateDeviceDrive(ctx, srcRacks[0].ID, srcModem.ID, DeviceDrive{
+		if _, err := src.CreateDeviceDrivesBatch(ctx, srcRacks[0].ID, srcModem.ID, DeviceDrive{
 			Name: "nvme0n1", DriveType: "nvme", Model: "WD SN810", Interface: "NVMe", SizeBytes: 512_000_000_000, Source: "auto",
-		}); err != nil {
+		}, 1); err != nil {
 			t.Fatalf("create drive for backup roundtrip: %v", err)
 		}
 	}
