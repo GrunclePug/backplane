@@ -223,6 +223,7 @@ func TestMergeLinks(t *testing.T) {
 		clients []string // "nas1" is the NAS on port 1 of the switch
 		offline string
 		stale   bool
+		ordered bool // the reports say too little to give the same in any order
 		want    []string
 	}{
 		{name: "through a panel", cables: []string{"panel1r-nas1", "sw1-panel1"}, want: []string{"nas 1 to sw 1 via panel 1: unsure 0"}},
@@ -240,11 +241,20 @@ func TestMergeLinks(t *testing.T) {
 		{name: "a link that is reported with and without ports, and one without", cables: []string{"sw1-panel1", "sw2-panel2"}, links: []store.DiscoveredLink{
 			link("sw", 0, "far-sw", 0, "uplink"), link("sw", 1, "far-sw", 1, "uplink"), link("nvr", 0, "sw", 0, "uplink")}, want: []string{
 			"far-sw 1 to sw 1 via panel 1: live 1000", "nvr 0 to sw 2 via panel 2: live 1000"}},
+		{name: "a link that is first reported without its ports and speed", cables: []string{"sw1-nas1"}, links: []store.DiscoveredLink{
+			{DeviceAExtID: "sw", DeviceBExtID: "nas", Source: "uplink"}, link("sw", 1, "nas", 1, "uplink")}, want: []string{"nas 1 to sw 1: live 1000"}},
 		{name: "a port that the rack doesn't have", cables: []string{"sw1-nas4"}, links: []store.DiscoveredLink{link("sw", 1, "nas", 9, "lldp")}, want: []string{"nas 4 to sw 1: live 1000"}},
+		{name: "a port that the rack doesn't have, next to one that it has", cables: []string{"sw2-panel1"}, links: []store.DiscoveredLink{link("nas", 3, "sw", 9, "lldp"), link("far-sw", 3, "sw", 2, "lldp")}, want: []string{
+			"far-sw 3 to sw 2 via panel 1: live 1000", "nas 3 to sw 9: undrawn 1000"}},
+		{name: "a second link on ports that the rack doesn't have", cables: []string{"sw1-nas1"}, links: []store.DiscoveredLink{link("sw", 9, "nas", 9, "lldp"), link("sw", 1, "nas", 1, "lldp")}, want: []string{"nas 1 to sw 1: live 1000", "nas 9 to sw 9: undrawn 1000"}},
+		{name: "two links to a device outside the racks, and one cable that each could be", cables: []string{"sw1-panel1"}, links: []store.DiscoveredLink{link("sw", 0, "host", 1, "uplink"), link("sw", 0, "host", 2, "uplink")}, want: []string{
+			"host 1 to sw 0: live 1000", "host 2 to sw 0: live 1000", "panel 1 to sw 1: unsure 0"}},
+		{name: "links that say less and less about their ports, and one cable", cables: []string{"sw1-panel1"}, links: []store.DiscoveredLink{link("nvr", 1, "sw", 0, "lldp"), link("far-sw", 0, "sw", 0, "uplink")}, want: []string{
+			"far-sw 0 to sw 0: live 1000", "nvr 1 to sw 0: live 1000", "panel 1 to sw 1: unsure 0"}},
 		{name: "two links on ports that the rack doesn't have", links: []store.DiscoveredLink{link("sw", 8, "nas", 8, "lldp"), link("sw", 9, "nas", 9, "lldp")}, want: []string{"nas 8 to sw 8: undrawn 1000", "nas 9 to sw 9: undrawn 1000"}},
 		{name: "a link without ports over one cable", cables: []string{"sw1-nas1"}, links: []store.DiscoveredLink{link("sw", 0, "nas", 0, "uplink")}, want: []string{"nas 1 to sw 1: live 1000"}},
 		{name: "a link without ports over two cables", cables: []string{"sw1-nas1", "sw2-nas2"}, links: []store.DiscoveredLink{link("sw", 0, "nas", 0, "uplink")}, want: []string{"nas 1 to sw 1: live 1000", "nas 2 to sw 2: live 1000"}},
-		{name: "two links that each say only one port", links: []store.DiscoveredLink{link("sw", 1, "far-sw", 0, "lldp"), link("sw", 2, "far-sw", 0, "lldp"), link("sw", 0, "far-sw", 3, "lldp")}, want: []string{
+		{name: "two links that each say only one port", ordered: true, links: []store.DiscoveredLink{link("sw", 1, "far-sw", 0, "lldp"), link("sw", 2, "far-sw", 0, "lldp"), link("sw", 0, "far-sw", 3, "lldp")}, want: []string{
 			"far-sw 0 to sw 1: live 1000", "far-sw 0 to sw 2: live 1000"}},
 		{name: "a cable drawn to the wrong port", cables: []string{"sw2-nas1"}, links: []store.DiscoveredLink{link("sw", 3, "nas", 1, "lldp")}, want: []string{"nas 1 to sw 2: unsure 0", "nas 1 to sw 3: undrawn 1000"}},
 		{name: "a client on its cable", cables: []string{"sw1-nas2"}, clients: []string{"nas1", "nas1"}, want: []string{"nas 2 to sw 1: live 0"}},
@@ -314,13 +324,23 @@ func TestMergeLinks(t *testing.T) {
 				cable.PortBID, cable.PortBSide = socket(c[cut+1:])
 				cables = append(cables, cable)
 			}
-			var got []string
-			for _, l := range srv.buildTopology(n, cables).links {
-				got = append(got, describe(l))
-			}
-			slices.Sort(got)
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("links = %q\n want %q", got, tc.want)
+			for _, order := range []string{"as reported", "the other way round"} {
+				var got []string
+				for _, l := range srv.buildTopology(n, cables).links {
+					got = append(got, describe(l))
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("%s, links = %q\n want %q", order, got, tc.want)
+				}
+				if tc.ordered {
+					break
+				}
+				slices.Reverse(payload.Links)
+				live.ReplaceSuccess(one, 1, payload)
+				if tc.stale {
+					live.MarkFailure(one, 1, errors.New("no answer"))
+				}
 			}
 		})
 	}

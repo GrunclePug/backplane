@@ -18,6 +18,7 @@ type topology struct {
 
 type topoLink struct {
 	a, b     netPort
+	asA, asB int       // the ports as a report calls them, which can be numbers that the rack doesn't have
 	via      []netPort // the patch panels in between
 	cables   []store.Cable
 	reported bool // the network reports this link
@@ -114,7 +115,18 @@ func (d *netDevice) expectsLink() bool {
 	return false
 }
 
-func knownPorts(l netLink) int { return min(l.a.number, 1) + min(l.b.number, 1) }
+// certainty is how much a report says about its ports: whether it names them, then whether the rack has them.
+func (l netLink) certainty() (n int) {
+	for _, p := range []netPort{l.a, l.b} {
+		if p.number > 0 {
+			n += 3
+		}
+		if p.inRack() {
+			n++
+		}
+	}
+	return n
+}
 
 // cableRuns follows each cable through the patch panels to the devices at its ends.
 func cableRuns(n *netDevices, cables []store.Cable) []*topoLink {
@@ -179,17 +191,58 @@ func cableRuns(n *netDevices, cables []store.Cable) []*topoLink {
 }
 
 // mergeReports marks the cables that the reported links run over, and adds the links that no cable is
-// drawn for. Those with a port on both sides come first: they say which of several cables they are.
+// drawn for. The most certain ones come first: they say which of several cables they are.
 func mergeReports(links []*topoLink, reports []netLink) []*topoLink {
-	for known := 2; known >= 0; known-- {
-		reports = slices.DeleteFunc(reports, func(r netLink) bool { return confirm(links, r) })
-		for _, r := range reports {
-			if knownPorts(r) == known && !confirm(links, r) {
-				links = addReport(links, r, reports)
-			}
+	slices.SortStableFunc(reports, func(x, y netLink) int { return cmp.Compare(y.certainty(), x.certainty()) })
+	reports = slices.DeleteFunc(reports, func(r netLink) bool { return confirm(links, r) })
+	for i, r := range reports {
+		if !confirm(links, r) { // or one before it was the same link
+			links = addReport(links, r, reports[i+1:])
 		}
 	}
 	return links
+}
+
+// confirm marks the links that a report is about, if there are any.
+func confirm(links []*topoLink, r netLink) bool {
+	var over []*topoLink
+	for _, l := range links {
+		if l.canBe(r) {
+			l.report(r)
+			over = append(over, l)
+		}
+	}
+	if len(over) == 1 {
+		over[0].name(r)
+	}
+	return len(over) > 0
+}
+
+// canBe reports whether r can be about this link.
+func (l *topoLink) canBe(r netLink) bool {
+	r = l.along(r)
+	return l.a.d == r.a.d && l.b.d == r.b.d && samePort(l.a, l.asA, r.a) && samePort(l.b, l.asB, r.b)
+}
+
+// along turns a report between the same devices the way that this link goes.
+func (l *topoLink) along(r netLink) netLink {
+	if l.a.d != r.a.d {
+		r.a, r.b = r.b, r.a
+	}
+	return r
+}
+
+// samePort reports whether an end of a link can be this port, as far as both are known. An end that
+// no report has named yet can also be a port with a number that the rack doesn't have, because an outlet
+// has it for example.
+func samePort(end netPort, as int, p netPort) bool {
+	return end.number == 0 || p.number == 0 || p.number == end.number || p.number == as || as == 0 && !p.inRack()
+}
+
+// inRack reports whether the rack has a network port of this number.
+func (p netPort) inRack() bool {
+	_, ok := p.d.rackPort(p.number)
+	return ok
 }
 
 func (l *topoLink) report(r netLink) {
@@ -202,50 +255,27 @@ func (l *topoLink) report(r netLink) {
 	}
 }
 
-// confirm marks the links that a report is about, if there are any.
-func confirm(links []*topoLink, r netLink) bool {
-	var over []*topoLink
-	for _, l := range links {
-		if l.a.d == r.b.d && l.b.d == r.a.d {
-			l.flip()
-		}
-		if l.a.d == r.a.d && l.b.d == r.b.d && samePort(l.a, r.a) && samePort(l.b, r.b) {
-			over = append(over, l)
-			l.report(r)
-		}
-	}
-	if len(over) == 1 {
-		over[0].a.number, over[0].b.number = cmp.Or(over[0].a.number, r.a.number), cmp.Or(over[0].b.number, r.b.number)
-	}
-	return len(over) > 0
+// name takes over the ports that a report names.
+func (l *topoLink) name(r netLink) {
+	r = l.along(r)
+	l.a.number, l.b.number = cmp.Or(l.a.number, r.a.number), cmp.Or(l.b.number, r.b.number)
+	l.asA, l.asB = cmp.Or(l.asA, r.a.number), cmp.Or(l.asB, r.b.number)
 }
 
 // addReport adds a link that no cable is drawn for from end to end. A cable that ends at a patch panel
-// goes on behind it, and this says to where. A device without a known port must have no other such link
-// in reports, or it could just as well be that one.
-func addReport(links []*topoLink, r netLink, reports []netLink) []*topoLink {
-	run := func(end, peer netPort) *topoLink {
-		if !end.inRack() && slices.ContainsFunc(reports, func(o netLink) bool {
-			if o.b.d == end.d {
-				o.a, o.b = o.b, o.a
-			}
-			return o.a.d == end.d && !o.a.inRack() && (o.b.d != peer.d || !samePort(o.b, peer))
-		}) {
-			return nil
-		}
-		return openRun(links, end)
-	}
+// goes on behind it, and this says to where. later are the reports that come after it.
+func addReport(links []*topoLink, r netLink, later []netLink) []*topoLink {
 	to := r.b
-	near, far := run(r.a, r.b), run(r.b, r.a)
-	switch {
-	case near == nil && far == nil:
-		l := &topoLink{a: r.a, b: r.b}
-		l.report(r)
-		return append(links, l)
-	case near == nil:
+	near, far := freeRun(links, r.a, r.b, later), freeRun(links, r.b, r.a, later)
+	if near == nil {
 		near, far, to = far, nil, r.a
 	}
-	near.via, near.b = append(near.via, near.b), to
+	if near == nil {
+		near = &topoLink{a: r.a, b: r.b}
+		links = append(links, near)
+	} else {
+		near.via, near.b = append(near.via, near.b), to
+	}
 	if far != nil {
 		far.flip()
 		near.via = append(append(near.via, far.a), far.via...)
@@ -254,19 +284,34 @@ func addReport(links []*topoLink, r netLink, reports []netLink) []*topoLink {
 		links = slices.DeleteFunc(links, func(l *topoLink) bool { return l == far })
 	}
 	near.report(r)
+	near.name(r)
 	return links
 }
 
-// inRack reports whether the rack has a network port of this number.
-func (p netPort) inRack() bool {
-	_, ok := p.d.rackPort(p.number)
-	return ok
-}
-
-// samePort reports whether two ports of a device can be the same one, as far as they are known. A number
-// that the rack doesn't have, because an outlet has it for example, can be any port there.
-func samePort(x, y netPort) bool {
-	return x.number == y.number || x.number == 0 || y.number == 0 || x.inRack() != y.inRack()
+// freeRun finds the cable to a patch panel that a link from end to peer runs over. Without the port, no
+// other link of the device may be left that could be the one on that cable.
+func freeRun(links []*topoLink, end, peer netPort, later []netLink) *topoLink {
+	run := openRun(links, end)
+	if run == nil || run.a.number == end.number {
+		return run
+	}
+	rival := func(o netLink) bool {
+		if o.b.d == end.d {
+			o.a, o.b = o.b, o.a
+		}
+		return o.a.d == end.d && samePort(run.a, run.asA, o.a) && (o.b.d != peer.d || !samePort(o.b, o.b.number, peer))
+	}
+	for _, l := range links {
+		if len(l.cables) == 0 && rival(netLink{a: l.a, b: l.b}) {
+			return nil
+		}
+	}
+	for _, o := range later {
+		if rival(o) && !slices.ContainsFunc(links, func(l *topoLink) bool { return len(l.cables) > 0 && l.canBe(o) }) {
+			return nil
+		}
+	}
+	return run
 }
 
 // openRun finds the cable that leaves this port and ends at a patch panel, and turns it to start
@@ -277,7 +322,7 @@ func openRun(links []*topoLink, end netPort) *topoLink {
 		if l.b.d == end.d && l.a.d.passive() {
 			l.flip()
 		}
-		if l.a.d == end.d && l.b.d.passive() && samePort(l.a, end) {
+		if l.a.d == end.d && l.b.d.passive() && samePort(l.a, l.asA, end) {
 			if found != nil {
 				return nil
 			}
@@ -289,6 +334,7 @@ func openRun(links []*topoLink, end netPort) *topoLink {
 
 func (l *topoLink) flip() {
 	l.a, l.b = l.b, l.a
+	l.asA, l.asB = l.asB, l.asA
 	slices.Reverse(l.via)
 	slices.Reverse(l.cables)
 }
