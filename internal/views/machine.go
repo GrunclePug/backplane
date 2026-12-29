@@ -226,6 +226,11 @@ func (d FleetHostViewData) state() (lamp, text string) {
 		return "busy", jobDoing(*d.ActiveJob, v) + "."
 	case h.NeedsReconcile:
 		return "bad", "Contact was lost during the last change."
+	case d.Guest != nil && GuestDown(d.Guest.Live) != "":
+		if h.AutoUpdateSince != nil { // it should be on
+			return "bad", Sentence(GuestDown(d.Guest.Live)) + "."
+		}
+		return "off", Sentence(GuestDown(d.Guest.Live)) + "."
 	case s == nil && d.ActiveJob != nil:
 		return "busy", "Checking it for the first time."
 	case s == nil:

@@ -563,6 +563,7 @@ type DeviceInspectorData struct {
 	Outlets           []store.LiveOutlet
 	Radios            []store.LiveRadio
 	Guests            []store.LiveGuest
+	GuestMachines     map[int]*FleetRackSummaryData // the machines linked to them, by VMID
 	Containers        []store.LiveContainer
 	Pools             []store.LivePool
 	Probes            []store.Probe
@@ -570,6 +571,7 @@ type DeviceInspectorData struct {
 	LiveDevices       []store.LiveDevice
 	Integration       *store.Integration
 	FleetHost         *FleetRackSummaryData
+	Require2FAOnFleet bool // before a guest is turned on or off
 	ViewFace          string
 	ActiveTab         string // overview | ports | drives | devices | outlets | arcus | settings
 	WarmingUp         bool
