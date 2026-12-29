@@ -134,11 +134,7 @@ func (p *ProxmoxProvider) doJSON(ctx context.Context, client *http.Client, cfg s
 		return resp.StatusCode, fmt.Errorf("read proxmox response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(raw))
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
-		return resp.StatusCode, fmt.Errorf("proxmox %s %s returned %d: %s", method, path, resp.StatusCode, msg)
+		return resp.StatusCode, fmt.Errorf("proxmox %s %s returned %d: %s", method, path, resp.StatusCode, refusal(resp, raw))
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {

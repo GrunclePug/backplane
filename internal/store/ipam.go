@@ -264,9 +264,9 @@ func (s *Store) DeleteIPAllocation(ctx context.Context, id int64) error {
 
 // NextFreeIP returns the lowest usable address of a network, IPv4 or IPv6, that nobody has. Besides
 // the addresses in the list, the gateway and the DNS servers, it passes over those of devices in a
-// rack and of everything live at the network's site, and over those of connected machines, which
-// have no site.
-func (s *Store) NextFreeIP(ctx context.Context, networkID int64, liveDevs []LiveDevice, liveClients []LiveClient, liveGuests []LiveGuest) (string, error) {
+// rack and of everything live at the network's site, over those that DHCP gave out or DNS leads to
+// there, and over those of connected machines, which have no site.
+func (s *Store) NextFreeIP(ctx context.Context, networkID int64, liveDevs []LiveDevice, liveClients []LiveClient, liveGuests []LiveGuest, leases []LiveLease, records []LiveDNSRecord) (string, error) {
 	netw, err := s.GetNetwork(ctx, networkID)
 	if err != nil {
 		return "", err
@@ -301,6 +301,12 @@ func (s *Store) NextFreeIP(ctx context.Context, networkID int64, liveDevs []Live
 	}
 	for _, g := range liveGuests {
 		use(g.SiteID, g.IP)
+	}
+	for _, l := range leases {
+		use(l.SiteID, l.IP)
+	}
+	for _, r := range records {
+		use(r.SiteID, r.Value)
 	}
 	rows, err := s.read.QueryContext(ctx,
 		`SELECT d.mgmt_ip FROM devices d JOIN racks r ON r.id = d.rack_id

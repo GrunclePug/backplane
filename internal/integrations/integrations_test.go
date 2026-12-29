@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -1010,10 +1012,11 @@ func TestPollErrorsHideTheAddress(t *testing.T) {
 		"user:s3cret@" + host,
 		"s3cret:x@" + host,
 		"http://s3cret.invalid/x@" + host,
+		"s3cret.invalid/x@" + host,
 	} {
 		for kind, p := range map[string]Provider{
 			"unifi": &UniFiProvider{}, "proxmox": &ProxmoxProvider{}, "snmp": newSNMPProvider(),
-			"truenas": &TrueNASProvider{}, "prometheus": newPrometheusProvider(),
+			"truenas": &TrueNASProvider{}, "prometheus": newPrometheusProvider(), "pihole": &PiholeProvider{},
 		} {
 			m := &Manager{providers: map[string]Provider{kind: p}}
 			cfg := store.Integration{Name: "nas", Kind: kind, BaseURL: base, APIKey: "k", LocalUsername: "u", LocalPassword: "p"}
@@ -1040,12 +1043,72 @@ func TestPollErrorsHideTheAddress(t *testing.T) {
 	}
 }
 
+func TestRefusalLeavesOutASignIn(t *testing.T) {
+	const (
+		key      = "7f3a9c2e-5b71-4d8e-9a60-c01be2d4f583"
+		password = "a?>b&c<d~~?e"
+		noRole   = `{"data":null,"message":"Permission check failed (/, Sys.Audit)\\n"}`
+	)
+	login := base64.StdEncoding.EncodeToString([]byte("admin:" + password))
+	basic := http.Header{"Authorization": {"Basic " + login}}
+	pve := http.Header{"Authorization": {"PVEAPIToken=root@pam!backplane=" + key}}
+	session := http.Header{"Cookie": {"lb=1; stay=e; TOKEN=" + key}, "X-Csrf-Token": {"csrf-token-1"}}
+	for _, tc := range []struct {
+		name string
+		sent http.Header
+		body string
+		want string
+	}{
+		{"a key", http.Header{"X-Api-Key": {key}}, "x-api-key: " + key, hiddenAnswer},
+		{"a key where the text is cut", http.Header{"X-Api-Key": {key}}, strings.Repeat("-", 180) + key, hiddenAnswer},
+		{"a key that the page cuts short", http.Header{"X-Api-Key": {key}}, "x-api-key: " + key[:20] + "...", hiddenAnswer},
+		{"a token of Proxmox VE without its user", pve, "no such token: " + key, hiddenAnswer},
+		{"a password", basic, "authorization: Basic " + login, hiddenAnswer},
+		{"a password in JSON", basic, strings.ReplaceAll(login, "/", `\/`), hiddenAnswer},
+		{"a password in a URL", basic, url.QueryEscape(login), hiddenAnswer},
+		{"a password, decoded", basic, "php-auth-pw: " + password, hiddenAnswer},
+		{"a password, decoded, in HTML", basic, "<td>" + html.EscapeString(password) + "</td>", hiddenAnswer},
+		{"a short password", http.Header{"Authorization": {"Basic " + base64.StdEncoding.EncodeToString([]byte("admin:pw"))}}, "admin:pw", hiddenAnswer},
+		{"a session", session, "cookie: lb=1; stay=e; TOKEN=" + key, hiddenAnswer},
+		{"what a session sends along", session, "x-csrf-token: csrf-token-1", hiddenAnswer},
+		{"a missing role", pve, noRole, noRole},
+		{"a refusal of a session", session, " api.err.NoPermission 1\n", "api.err.NoPermission 1"},
+		{"no sign-in", nil, "Bad Gateway", "Bad Gateway"},
+		{"a long page", nil, strings.Repeat("ä", 300), strings.Repeat("ä", 200) + "…"},
+	} {
+		if got := refusal(&http.Response{Request: &http.Request{Header: tc.sent}}, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	busy := fakeTrueNAS(t, func(string) string {
+		return `"error":{"code":-32001,"message":"Method call error","data":{"reason":"[EBUSY] Rate Limit Exceeded","trace":{"frames":[{"locals":{"params":"['` + key + `']"}}]}}}`
+	})
+	if _, err := (&TrueNASProvider{}).Updates(t.Context(), store.Integration{Kind: "truenas", BaseURL: busy.URL, APIKey: key, InsecureTLS: true}); err == nil || err.Error() != "[EBUSY] Rate Limit Exceeded" {
+		t.Errorf("a reason of TrueNAS next to a traceback with the key: %v", err)
+	}
+	nas := fakeTrueNAS(t, func(string) string {
+		return `"error":{"code":-32602,"message":"Invalid params","data":{"reason":"[EINVAL] ` + key + `"}}`
+	})
+	for _, user := range []string{"backplane", ""} { // each has a call of its own
+		cfg := store.Integration{Kind: "truenas", BaseURL: nas.URL, Username: user, APIKey: key, InsecureTLS: true}
+		_, pollErr := (&TrueNASProvider{}).Poll(t.Context(), nil, cfg, nil)
+		_, updatesErr := (&TrueNASProvider{}).Updates(t.Context(), cfg)
+		for _, err := range []error{pollErr, updatesErr} {
+			if err == nil || !strings.HasSuffix(err.Error(), "jsonrpc error -32602: "+hiddenAnswer) {
+				t.Errorf("TrueNAS with the user %q: %v", user, err)
+			}
+		}
+	}
+}
+
 func TestSafeReasonSaysWhatHelps(t *testing.T) {
 	refused := errors.New("connection refused")
 	for _, tc := range []struct{ kind, base, want string }{
 		{"prometheus", "user:pw@192.0.2.1:9100", "connection refused"},
 		{"prometheus", "192.0.2.1:9100", "connection refused"},
 		{"unifi", "https://user:pw@192.0.2.1", "connection refused"},
+		{"pihole", "user:pw@192.0.2.1", "connection refused"},
 		{"proxmox", "192.0.2.1:8006", "the address has to start with https://"},
 		{"truenas", "s3cret:x@192.0.2.1", "the address has to start with https://"},
 		{"snmp", "192.0.2.1:161", "connection refused"},

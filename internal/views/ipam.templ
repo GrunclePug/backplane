@@ -3,12 +3,13 @@ package views
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-templ IPAMPage(meta PageMeta, sites []store.Site, networks []store.Network, selected *store.Network, allocs []store.IPAllocation, devices []store.Device, controllerNetCount int) {
+templ IPAMPage(meta PageMeta, sites []store.Site, networks []store.Network, selected *store.Network, allocs []store.IPAllocation, notes AddressNotes, devices []store.Device, controllerNetCount int) {
 	@AppShell(meta) {
 		<div class="lists">
 			@listHead("Networks", "Which address belongs to what. Import fills in what your racks and integrations know.") {
@@ -117,6 +118,7 @@ templ IPAMPage(meta PageMeta, sites []store.Site, networks []store.Network, sele
 							</form>
 						</div>
 						@ipConflicts(allocs)
+						@addressNotes(notes)
 						<details id="add-address" class="adder">
 							<summary class="btn btn-add">Add an address</summary>
 							<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/ipam/networks/%d/allocations", selected.ID)) } class="slab-body">
@@ -173,7 +175,7 @@ templ IPAMPage(meta PageMeta, sites []store.Site, networks []store.Network, sele
 								<ul class="asks slabs">
 									for _, a := range allocs {
 										<li>
-											@addressRow(a, selected.ID, devices)
+											@addressRow(a, notes.Names[a.IP], selected.ID, devices)
 										</li>
 									}
 								</ul>
@@ -221,15 +223,95 @@ templ ipConflicts(allocs []store.IPAllocation) {
 	}
 }
 
-templ addressRow(a store.IPAllocation, networkID int64, devices []store.Device) {
+// AddressNotes is what the DNS and DHCP servers say about the addresses of a network.
+type AddressNotes struct {
+	Names    map[string][]string // in DNS, by the address they lead to
+	Moved    []NameNote
+	Leases   []LeaseNote
+	Unlisted []UnlistedNote
+}
+
+// NameNote is a machine whose names lead to other addresses than the ones it's listed with.
+type NameNote struct {
+	Names  []string
+	DNS    []string
+	Host   string
+	Listed []string
+}
+
+// LeaseNote is an address that belongs to one device, but was given to another one.
+type LeaseNote struct {
+	IP, Host, MAC       string
+	LeaseHost, LeaseMAC string
+}
+
+// UnlistedNote is an address that is only known from DNS.
+type UnlistedNote struct {
+	IP    string
+	Names []string
+}
+
+// addressNotes shows where DNS and DHCP contradict the list. Only someone who knows the network
+// can say which side is right.
+templ addressNotes(notes AddressNotes) {
+	if len(notes.Leases) > 0 || len(notes.Moved) > 0 {
+		<ul class="asks slabs">
+			for _, l := range notes.Leases {
+				<li>
+					<div class="ask" data-note="lease">
+						@lamp("wait")
+						<div class="ask-text">
+							<strong>DHCP gave { l.IP } to another device</strong>
+							<p>It belongs to { deviceWords(l.Host, l.MAC) }. { deviceWords(l.LeaseHost, l.LeaseMAC) } has a lease for it.</p>
+						</div>
+					</div>
+				</li>
+			}
+			if len(notes.Moved) > 0 {
+				<li>
+					<div class="ask" data-note="moved">
+						@lamp("wait")
+						<div class="ask-text">
+							<strong>DNS has another address for { Plural(len(notes.Moved), "machine") }</strong>
+							for _, m := range notes.Moved {
+								<p>
+									{ List(m.Names) } { Verb(len(m.Names), "leads", "lead") } to { List(m.DNS) }, but { m.Host } is listed with { List(m.Listed) }.
+								</p>
+							}
+						</div>
+					</div>
+				</li>
+			}
+		</ul>
+	}
+	if len(notes.Unlisted) > 0 {
+		<details class="group" data-note="unlisted">
+			<summary class="fold">
+				@chevron("transition-transform group-open:rotate-90")
+				{ strconv.Itoa(len(notes.Unlisted)) } more { Verb(len(notes.Unlisted), "address", "addresses") } in DNS
+			</summary>
+			<dl class="facts">
+				for _, u := range notes.Unlisted {
+					<dt>{ u.IP }</dt>
+					<dd>{ strings.Join(u.Names, ", ") }</dd>
+				}
+			</dl>
+		</details>
+	}
+}
+
+templ addressRow(a store.IPAllocation, dnsNames []string, networkID int64, devices []store.Device) {
 	{{ formID := fmt.Sprintf("address-%d-form", a.ID) }}
 	<details id={ fmt.Sprintf("address-%d", a.ID) }>
 		<summary class="slab slab-address">
 			<strong class="slab-name tabular">{ a.IP }</strong>
 			<div class="slab-main">
 				<span>{ a.Hostname }</span>
-				if a.DeviceName != "" && a.DeviceName != a.Hostname || a.Notes != "" {
+				if a.DeviceName != "" && a.DeviceName != a.Hostname || a.Notes != "" || len(dnsNames) > 0 {
 					<p class="slab-more">
+						if len(dnsNames) > 0 {
+							<span>In DNS: { strings.Join(dnsNames, ", ") }</span>
+						}
 						if a.DeviceName != a.Hostname {
 							<span>{ a.DeviceName }</span>
 						}
