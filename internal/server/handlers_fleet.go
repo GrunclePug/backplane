@@ -41,18 +41,14 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 	}
 
 	recentJobs, _ := s.store.ListFleetJobs(ctx, host.ID, 25)
-	var activeJob, latestPreview *store.FleetJob
+	var latestPreview *store.FleetJob
 	var latestPreviewPlan *fleet.ArcusPreview
 	var latestResiduals []string
 	seenLatestTendRun := false
 
 	for i := range recentJobs {
 		j := recentJobs[i]
-		if activeJob == nil && j.IsActiveStatus() {
-			jc := j
-			activeJob = &jc
-		}
-		if latestPreview == nil && (j.Kind == "preview" || j.Kind == "merge_plan") && j.Status == "succeeded" && j.ConsumedAt == nil && j.PlanJSON != "" &&
+		if latestPreview == nil && !store.IsTokenActor(j.Actor) && (j.Kind == "preview" || j.Kind == "merge_plan") && j.Status == "succeeded" && j.ConsumedAt == nil && j.PlanJSON != "" &&
 			j.HostConfigVersion == host.ConfigVersion && j.HostMutationSeq == host.MutationSeq {
 			if parsed, pErr := fleet.ParseArcusPreview(j.PlanJSON); pErr == nil {
 				jc := j
@@ -92,9 +88,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		Snapshot:      snapPtr,
 		LatestPreview: latestPreview,
 	}
-	if activeJob != nil {
-		item.SetActiveJob(*activeJob)
-	}
+	item.SetActiveJob(recentJobs)
 	verdict := fleet.EvaluateHost(item, approvedAUR, s.fleet.LiveStageForHost(host.ID))
 
 	return &views.FleetHostViewData{
@@ -103,7 +97,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		Status:              statusPtr,
 		TendCheck:           tendCheckPtr,
 		Verdict:             verdict,
-		ActiveJob:           activeJob,
+		ActiveJob:           item.ActiveJob,
 		LatestPreview:       latestPreview,
 		LatestPreviewPlan:   latestPreviewPlan,
 		RecentJobs:          recentJobs,
@@ -130,22 +124,12 @@ func (s *Server) buildFleetRackSummary(ctx context.Context, hostID int64) (*view
 		sc := snap
 		snapPtr = &sc
 	}
-	var activeJob *store.FleetJob
+	item := store.ManagedHostWithStatus{Host: host, Snapshot: snapPtr}
 	if jobs, err := s.store.ListFleetJobs(ctx, host.ID, 5); err == nil {
-		for i := range jobs {
-			if jobs[i].IsActiveStatus() {
-				jc := jobs[i]
-				activeJob = &jc
-				break
-			}
-		}
+		item.SetActiveJob(jobs)
 	}
 	approvedAUR, _ := s.store.ListApprovedAURCommits(ctx)
-	verdict := fleet.EvaluateHost(store.ManagedHostWithStatus{
-		Host:      host,
-		Snapshot:  snapPtr,
-		ActiveJob: activeJob,
-	}, approvedAUR, s.fleet.LiveStageForHost(host.ID))
+	verdict := fleet.EvaluateHost(item, approvedAUR, s.fleet.LiveStageForHost(host.ID))
 	return &views.FleetRackSummaryData{
 		Host:     host,
 		Snapshot: snapPtr,
@@ -159,7 +143,7 @@ func (s *Server) checkNow(r *http.Request, h store.ManagedHost) {
 	if !s.fleet.Configured() || !h.Enabled {
 		return
 	}
-	if _, err := s.fleet.EnqueueRefresh(r.Context(), h.ID, currentSession(r).Username, "", h.AllowRemoteApply); err != nil {
+	if _, err := s.fleet.EnqueueRefresh(r.Context(), h.ID, currentSession(r).Username, h.AllowRemoteApply); err != nil {
 		s.logger.Warn("check machine after a settings change", "host", h.Name, "err", err)
 	}
 }
@@ -322,7 +306,7 @@ func (s *Server) handleFleetCheckHost(w http.ResponseWriter, r *http.Request) {
 		fleetActionReply(w, r, dest, "err", err.Error())
 		return
 	}
-	if _, err := s.fleet.EnqueueRefresh(r.Context(), hostID, sess.Username, "", host.AllowRemoteApply); err != nil {
+	if _, err := s.fleet.EnqueueRefresh(r.Context(), hostID, sess.Username, host.AllowRemoteApply); err != nil {
 		fleetActionReply(w, r, dest, "err", err.Error())
 		return
 	}
@@ -347,7 +331,7 @@ func (s *Server) handleFleetPreviewHost(w http.ResponseWriter, r *http.Request) 
 	}
 	target := strings.TrimSpace(r.FormValue("target"))
 	force := r.FormValue("force") == "1"
-	job, err := s.fleet.EnqueuePreview(r.Context(), hostID, sess.Username, "", action, target, force)
+	job, err := s.fleet.EnqueuePreview(r.Context(), hostID, sess.Username, action, target, force)
 	if err != nil {
 		fleetActionReply(w, r, dest, "err", err.Error())
 		return
@@ -371,7 +355,7 @@ func (s *Server) handleFleetMergePlanHost(w http.ResponseWriter, r *http.Request
 		return
 	}
 	pinnedSHA := strings.TrimSpace(r.FormValue("pinned_sha"))
-	job, err := s.fleet.EnqueueMergePlan(r.Context(), hostID, sess.Username, sess.TokenHash, "", pinnedSHA)
+	job, err := s.fleet.EnqueueMergePlan(r.Context(), hostID, sess.Username, sess.TokenHash, pinnedSHA)
 	if err != nil {
 		if fleetErrStatus(err) == http.StatusForbidden {
 			http.Error(w, err.Error(), http.StatusForbidden)
@@ -399,7 +383,7 @@ func (s *Server) handleFleetApplyJob(w http.ResponseWriter, r *http.Request) {
 	if !s.verifyOptionalFleet2FA(w, r, sess, errDest) {
 		return
 	}
-	job, err := s.fleet.EnqueueApplyPreview(r.Context(), previewJobID, sess.Username, sess.TokenHash, "")
+	job, err := s.fleet.EnqueueApplyPreview(r.Context(), previewJobID, sess.Username, sess.TokenHash)
 	if err != nil {
 		if fleetErrStatus(err) == http.StatusForbidden {
 			http.Error(w, err.Error(), http.StatusForbidden)

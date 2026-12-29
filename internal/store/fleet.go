@@ -468,18 +468,18 @@ func (s *Store) ClearHostReconcile(ctx context.Context, hostID int64) error {
 	}
 
 	var checkedAt time.Time
-	var reachable, busy, tendLockHeld int
+	var reachable, busy, tendLockHeld, tendUnknown bool
 	err = tx.QueryRowContext(ctx,
-		`SELECT checked_at, reachable, busy, tend_lock_held FROM managed_host_snapshots WHERE host_id = ?`,
+		`SELECT checked_at, reachable, busy, tend_lock_held, tend_unknown FROM managed_host_snapshots WHERE host_id = ?`,
 		hostID,
-	).Scan(&checkedAt, &reachable, &busy, &tendLockHeld)
+	).Scan(&checkedAt, &reachable, &busy, &tendLockHeld, &tendUnknown)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: check the machine first", ErrConflict)
 	}
 	if err != nil {
 		return fmt.Errorf("load host snapshot: %w", err)
 	}
-	if reachable == 0 || busy != 0 || tendLockHeld != 0 {
+	if !reachable || busy || tendLockHeld || tendUnknown {
 		return fmt.Errorf("%w: the last check got no answer from the machine or its tend, or arcus or tend is running on it", ErrConflict)
 	}
 
@@ -514,14 +514,14 @@ func (s *Store) ClearHostReconcile(ctx context.Context, hostID int64) error {
 }
 
 const selectSnapshotCols = `
-	host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
+	host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, arcus_bin, os_backend, state_dir,
 	dot_tracked, dot_repo_root, dot_branch, dot_commit, dot_dirty, dot_dirty_files,
 	dot_upstream_commit, dot_behind, dot_ahead, dot_fetched_at, dot_fetch_error, dot_incoming_json,
 	pending_steps, pending_plan_hash,
 	requires_interactive, doctor_issues, doctor_repairable, last_error, status_json,
 	tend_version, tend_bin, tend_os_backend, tend_proxmox, tend_sudo_probed, tend_sudo_ready,
 	tend_packages_count, tend_packages_major, tend_aur_count, tend_aur_flagged,
-	tend_reboot_required, tend_t3_restart_pending, tend_services_pending, tend_lock_held, tend_json,
+	tend_reboot_required, tend_services_pending, tend_lock_held, tend_unknown, tend_json,
 	complete_at, unreachable_since, answered, tend_silent_since`
 
 // GetManagedHostSnapshot returns the latest status snapshot for hostID, or ErrNotFound.
@@ -541,7 +541,8 @@ func (s *Store) GetManagedHostSnapshot(ctx context.Context, hostID int64) (Manag
 }
 
 // UpsertManagedHostSnapshot writes the latest status snapshot.
-// When snap.SudoProbed is false, previously cached (sudo_probed, sudo_ready) values are preserved.
+// When snap.SudoProbed is false, previously cached (sudo_probed, sudo_ready) values are preserved,
+// unless arcus is at another path now: sudo rules name it.
 // Upstream dot fetch metadata is preserved when dot_commit is unchanged, reconciled to 0 behind/ahead
 // when dot_commit catches up to dot_upstream_commit, and cleared when dot_commit moves to another commit.
 // When expectedConfigVersion > 0, the write is silently skipped if the host was deleted or retargeted
@@ -579,17 +580,26 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO managed_host_snapshots (
-			host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, os_backend, state_dir,
+			host_id, checked_at, reachable, busy, sudo_probed, sudo_ready, arcus_version, arcus_bin, os_backend, state_dir,
 			dot_tracked, dot_repo_root, dot_branch, dot_commit, dot_dirty, dot_dirty_files,
 			pending_steps, pending_plan_hash,
 			requires_interactive, doctor_issues, doctor_repairable, last_error, status_json, unreachable_since, answered
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(host_id) DO UPDATE SET
 			checked_at = excluded.checked_at,
 			reachable = excluded.reachable,
 			busy = excluded.busy,
-			sudo_probed = CASE WHEN excluded.sudo_probed != 0 THEN excluded.sudo_probed ELSE managed_host_snapshots.sudo_probed END,
-			sudo_ready = CASE WHEN excluded.sudo_probed != 0 THEN excluded.sudo_ready ELSE managed_host_snapshots.sudo_ready END,
+			sudo_probed = CASE
+				WHEN excluded.sudo_probed != 0 THEN excluded.sudo_probed
+				WHEN excluded.busy = 0 AND excluded.arcus_bin <> '' AND excluded.arcus_bin <> managed_host_snapshots.arcus_bin THEN 0
+				ELSE managed_host_snapshots.sudo_probed
+			END,
+			sudo_ready = CASE
+				WHEN excluded.sudo_probed != 0 THEN excluded.sudo_ready
+				WHEN excluded.busy = 0 AND excluded.arcus_bin <> '' AND excluded.arcus_bin <> managed_host_snapshots.arcus_bin THEN 0
+				ELSE managed_host_snapshots.sudo_ready
+			END,
+			arcus_bin = CASE WHEN excluded.busy = 0 AND excluded.arcus_bin <> '' THEN excluded.arcus_bin ELSE managed_host_snapshots.arcus_bin END,
 			arcus_version = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.arcus_version ELSE managed_host_snapshots.arcus_version END,
 			os_backend = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.os_backend ELSE managed_host_snapshots.os_backend END,
 			state_dir = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.state_dir ELSE managed_host_snapshots.state_dir END,
@@ -643,7 +653,8 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 			last_error = excluded.last_error,
 			answered = excluded.answered,
 			status_json = CASE WHEN excluded.reachable != 0 AND excluded.busy = 0 THEN excluded.status_json ELSE managed_host_snapshots.status_json END,
-			tend_lock_held = CASE WHEN managed_host_snapshots.tend_version <> '' THEN 2 ELSE managed_host_snapshots.tend_lock_held END,
+			tend_lock_held = 0, -- until tend has been asked
+			tend_unknown = managed_host_snapshots.tend_unknown != 0 OR managed_host_snapshots.tend_version <> '',
 			complete_at = CASE WHEN excluded.reachable != 0 THEN managed_host_snapshots.complete_at ELSE NULL END,
 			tend_silent_since = CASE WHEN excluded.reachable != 0 THEN managed_host_snapshots.tend_silent_since ELSE NULL END,
 			unreachable_since = CASE
@@ -652,7 +663,7 @@ func (s *Store) UpsertManagedHostSnapshot(ctx context.Context, snap ManagedHostS
 				ELSE COALESCE(managed_host_snapshots.unreachable_since, excluded.checked_at)
 			END`,
 		snap.HostID, snap.CheckedAt.UTC(), boolToInt(snap.Reachable), boolToInt(snap.Busy),
-		boolToInt(snap.SudoProbed), boolToInt(snap.SudoReady), snap.ArcusVersion, snap.OSBackend, snap.StateDir,
+		boolToInt(snap.SudoProbed), boolToInt(snap.SudoReady), snap.ArcusVersion, snap.ArcusBin, snap.OSBackend, snap.StateDir,
 		boolToInt(snap.DotTracked), snap.DotRepoRoot, snap.DotBranch, snap.DotCommit, boolToInt(snap.DotDirty), snap.DotDirtyFiles,
 		snap.PendingSteps, snap.PendingPlanHash, boolToInt(snap.RequiresInteractive),
 		snap.DoctorIssues, snap.DoctorRepairable, snap.LastError, snap.StatusJSON, unreachableSince, boolToInt(snap.Reachable || snap.Answered),
@@ -807,22 +818,9 @@ func (s *Store) ListManagedHostsWithStatus(ctx context.Context) ([]ManagedHostWi
 	if err != nil {
 		return nil, err
 	}
-	// An update that waits for a check to finish matters more than the check.
-	weight := func(j FleetJob) int {
-		w := 0
-		if IsMutationKind(j.Kind) {
-			w += 2
-		}
-		if j.Status == "running" {
-			w++
-		}
-		return w
-	}
-	activeByHost := make(map[int64]FleetJob, len(activeJobs))
+	activeByHost := make(map[int64][]FleetJob, len(activeJobs))
 	for _, j := range activeJobs {
-		if cur, exists := activeByHost[j.HostID]; !exists || weight(j) > weight(cur) {
-			activeByHost[j.HostID] = j
-		}
+		activeByHost[j.HostID] = append(activeByHost[j.HostID], j)
 	}
 
 	previewsByHost, err := s.ListLatestUnconsumedPreviews(ctx)
@@ -841,9 +839,7 @@ func (s *Store) ListManagedHostsWithStatus(ctx context.Context) ([]ManagedHostWi
 			sc := snap
 			item.Snapshot = &sc
 		}
-		if aj, ok := activeByHost[h.ID]; ok {
-			item.SetActiveJob(aj)
-		}
+		item.SetActiveJob(activeByHost[h.ID])
 		if pj, ok := previewsByHost[h.ID]; ok {
 			pc := pj
 			item.LatestPreview = &pc
@@ -942,7 +938,7 @@ func (s *Store) CreateFleetJob(ctx context.Context, j FleetJob) (FleetJob, error
 func (s *Store) ClaimPreviewForApply(
 	ctx context.Context,
 	previewJobID int64,
-	actor, sessionTokenHash, batchID string,
+	actor, sessionTokenHash string,
 	validatePreview func(host ManagedHost, snap ManagedHostSnapshot, preview FleetJob) error,
 ) (FleetJob, error) {
 	tx, err := s.write.BeginTx(ctx, nil)
@@ -1058,11 +1054,11 @@ func (s *Store) ClaimPreviewForApply(
 	}
 	insRes, err := tx.ExecContext(ctx,
 		`INSERT INTO fleet_jobs (
-			host_id, batch_id, kind, actor, session_token_hash, status,
+			host_id, kind, actor, session_token_hash, status,
 			action, target_ref, force_flag, preview_job_id,
 			host_config_version, host_mutation_seq, expected_plan_hash, dot_commit_before
-		) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
-		host.ID, batchID, action, actor, sessionTokenHash,
+		) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
+		host.ID, action, actor, sessionTokenHash,
 		action, targetRef, boolToInt(forceFlag), preview.ID,
 		host.ConfigVersion, host.MutationSeq, preview.ResultPlanHash, snap.DotCommit,
 	)
@@ -1115,11 +1111,18 @@ func (s *Store) GetFleetJob(ctx context.Context, id int64) (FleetJob, error) {
 	return j, nil
 }
 
-// ActorPoller is the actor of checks Backplane makes on its own.
-const ActorPoller = "poller"
+// Actors of checks Backplane makes on its own: in the background, and after it lost contact with an
+// update.
+const (
+	ActorPoller     = "poller"
+	ActorReconciler = "reconciler"
+)
 
-// ListFleetJobs returns recent jobs for hostID (or across all hosts when hostID == 0),
-// leaving out finished background checks. The snapshot has what the last one found.
+// finishedOwnCheck matches checks that nobody at Backplane clicked, once they are finished.
+const finishedOwnCheck = `(j.kind = 'status' AND (j.actor = '` + ActorPoller + `' OR j.` + byToken + `) AND j.status NOT IN ('queued', 'running'))`
+
+// ListFleetJobs returns recent jobs for hostID (or across all hosts when hostID == 0), leaving out
+// finished checks in the background or by an API token. The snapshot has what the last one found.
 func (s *Store) ListFleetJobs(ctx context.Context, hostID int64, limit int) ([]FleetJob, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -1130,17 +1133,17 @@ func (s *Store) ListFleetJobs(ctx context.Context, hostID int64, limit int) ([]F
 		rows, err = s.read.QueryContext(ctx,
 			`SELECT `+selectFleetJobCols+`
 			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
-			 WHERE j.host_id = ? AND NOT (j.kind = 'status' AND j.actor = ? AND j.status NOT IN ('queued', 'running'))
+			 WHERE j.host_id = ? AND NOT `+finishedOwnCheck+`
 			 ORDER BY j.id DESC LIMIT ?`,
-			hostID, ActorPoller, limit,
+			hostID, limit,
 		)
 	} else {
 		rows, err = s.read.QueryContext(ctx,
 			`SELECT `+selectFleetJobCols+`
 			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
-			 WHERE NOT (j.kind = 'status' AND j.actor = ? AND j.status NOT IN ('queued', 'running'))
+			 WHERE NOT `+finishedOwnCheck+`
 			 ORDER BY j.id DESC LIMIT ?`,
-			ActorPoller, limit,
+			limit,
 		)
 	}
 	if err != nil {
@@ -1183,7 +1186,8 @@ func (s *Store) ListActiveFleetJobs(ctx context.Context) ([]FleetJob, error) {
 	return out, rows.Err()
 }
 
-// ListLatestUnconsumedPreviews returns the newest succeeded, unconsumed preview/merge_plan job per host.
+// ListLatestUnconsumedPreviews returns the newest succeeded, unconsumed preview/merge_plan job per
+// host. One that an API token asked for doesn't wait for anyone.
 func (s *Store) ListLatestUnconsumedPreviews(ctx context.Context) (map[int64]FleetJob, error) {
 	rows, err := s.read.QueryContext(ctx,
 		`SELECT `+selectFleetJobCols+`
@@ -1191,7 +1195,7 @@ func (s *Store) ListLatestUnconsumedPreviews(ctx context.Context) (map[int64]Fle
 		 LEFT JOIN managed_hosts h ON h.id = j.host_id
 		 WHERE j.id IN (
 			SELECT MAX(id) FROM fleet_jobs
-			WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL
+			WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL AND NOT `+byToken+`
 			GROUP BY host_id
 		 )`,
 	)
@@ -1242,7 +1246,7 @@ func (s *Store) listLatestUnknownByHost(ctx context.Context) (map[int64]FleetJob
 func (s *Store) CreateMergePlanJob(
 	ctx context.Context,
 	hostID int64,
-	actor, sessionTokenHash, batchID, pinnedSHA string,
+	actor, sessionTokenHash, pinnedSHA string,
 ) (FleetJob, error) {
 	if err := ValidateHexSHA(pinnedSHA, 40); err != nil {
 		return FleetJob{}, fmt.Errorf("invalid pinned commit SHA: %w", err)
@@ -1286,11 +1290,11 @@ func (s *Store) CreateMergePlanJob(
 
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO fleet_jobs (
-			host_id, batch_id, kind, actor, session_token_hash, status,
+			host_id, kind, actor, session_token_hash, status,
 			action, target_ref, force_flag,
 			host_config_version, host_mutation_seq, dot_commit_before, plan_json
-		) VALUES (?, ?, 'merge_plan', ?, ?, 'queued', 'apply', ?, 0, ?, ?, ?, ?)`,
-		host.ID, batchID, actor, sessionTokenHash,
+		) VALUES (?, 'merge_plan', ?, ?, 'queued', 'apply', ?, 0, ?, ?, ?, ?)`,
+		host.ID, actor, sessionTokenHash,
 		pinnedSHA, host.ConfigVersion, host.MutationSeq, snap.DotCommit, string(metaJSON),
 	)
 	if err != nil {
@@ -1406,7 +1410,7 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 				return failTx(fmt.Errorf("%w: host %s has %d unpushed local dot commit(s)", ErrConflict, host.Name, snap.DotAhead))
 			}
 		}
-	case "tend_approve_aur", "tend_restart_service", "tend_restart_t3":
+	case "tend_approve_aur", "tend_restart_service":
 		if snapErr != nil || strings.TrimSpace(snap.TendVersion) == "" {
 			return failTx(fmt.Errorf("%w: host %s has no detected tend binary; check it first", ErrConflict, host.Name))
 		}
@@ -1760,7 +1764,7 @@ func (s *Store) RecoverOrphanedFleetJobs(ctx context.Context) (unknownCount int6
 }
 
 // PruneFleetJobs removes terminal (succeeded/failed/cancelled) jobs older than retention or beyond
-// maxRows, and finished checks after a day. It always keeps queued, running and outcome_unknown jobs,
+// maxRows, and finished checks and jobs of API tokens after a day. It always keeps queued, running and outcome_unknown jobs,
 // each host's latest unconsumed preview, last update and last successful update, and AUR approvals.
 func (s *Store) PruneFleetJobs(ctx context.Context, retention time.Duration, maxRows int) (int64, error) {
 	if maxRows <= 0 {
@@ -1776,11 +1780,11 @@ func (s *Store) PruneFleetJobs(ctx context.Context, retention time.Duration, max
 		   AND id NOT IN (SELECT MAX(id) FROM fleet_jobs WHERE kind = 'tend_run' AND status = 'succeeded' GROUP BY host_id)
 		   AND id NOT IN (
 		       SELECT MAX(id) FROM fleet_jobs
-		       WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL
+		       WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL AND NOT `+byToken+`
 		       GROUP BY host_id
 		   )
-		   AND CASE WHEN kind = 'status' THEN created_at < ?
-		       ELSE created_at < ? OR id NOT IN (SELECT id FROM fleet_jobs WHERE kind <> 'status' ORDER BY id DESC LIMIT ?)
+		   AND CASE WHEN kind = 'status' OR `+byToken+` THEN created_at < ?
+		       ELSE created_at < ? OR id NOT IN (SELECT id FROM fleet_jobs WHERE kind <> 'status' AND NOT `+byToken+` ORDER BY id DESC LIMIT ?)
 		   END`,
 		now.Add(-24*time.Hour), cutoff, maxRows,
 	)
@@ -1826,18 +1830,18 @@ func checkLinkableDeviceTx(ctx context.Context, tx *sql.Tx, deviceID, currentHos
 func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot, error) {
 	var snap ManagedHostSnapshot
 	var reachable, busy, sudoProbed, sudoReady, dotTracked, dotDirty, reqInt int
-	var tendProxmox, tendSudoProbed, tendSudoReady, tendReboot, tendT3, tendLockHeld, answered int
+	var tendProxmox, tendSudoProbed, tendSudoReady, tendReboot, tendLockHeld, tendUnknown, answered int
 	var dotFetchedAt, completeAt, unreachableSince, tendSilentSince sql.NullTime
 	if err := scanner.Scan(
 		&snap.HostID, &snap.CheckedAt, &reachable, &busy, &sudoProbed, &sudoReady,
-		&snap.ArcusVersion, &snap.OSBackend, &snap.StateDir,
+		&snap.ArcusVersion, &snap.ArcusBin, &snap.OSBackend, &snap.StateDir,
 		&dotTracked, &snap.DotRepoRoot, &snap.DotBranch, &snap.DotCommit, &dotDirty, &snap.DotDirtyFiles,
 		&snap.DotUpstreamCommit, &snap.DotBehind, &snap.DotAhead, &dotFetchedAt, &snap.DotFetchError, &snap.DotIncomingJSON,
 		&snap.PendingSteps, &snap.PendingPlanHash, &reqInt,
 		&snap.DoctorIssues, &snap.DoctorRepairable, &snap.LastError, &snap.StatusJSON,
 		&snap.TendVersion, &snap.TendBin, &snap.TendOSBackend, &tendProxmox, &tendSudoProbed, &tendSudoReady,
 		&snap.TendPackagesCount, &snap.TendPackagesMajor, &snap.TendAURCount, &snap.TendAURFlagged,
-		&tendReboot, &tendT3, &snap.TendServicesPending, &tendLockHeld, &snap.TendJSON,
+		&tendReboot, &snap.TendServicesPending, &tendLockHeld, &tendUnknown, &snap.TendJSON,
 		&completeAt, &unreachableSince, &answered, &tendSilentSince,
 	); err != nil {
 		return ManagedHostSnapshot{}, err
@@ -1853,9 +1857,8 @@ func scanSnapshot(scanner interface{ Scan(...any) error }) (ManagedHostSnapshot,
 	snap.TendSudoProbed = tendSudoProbed != 0
 	snap.TendSudoReady = tendSudoReady != 0
 	snap.TendRebootRequired = tendReboot != 0
-	_ = tendT3
 	snap.TendLockHeld = tendLockHeld != 0
-	snap.TendUnknown = tendLockHeld == 2
+	snap.TendUnknown = tendUnknown != 0
 	snap.Answered = answered != 0
 	snap.DotFetchedAt = utcPtr(dotFetchedAt)
 	snap.CompleteAt = utcPtr(completeAt)

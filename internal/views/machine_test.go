@@ -1,6 +1,8 @@
 package views
 
 import (
+	"html"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,7 +75,8 @@ func TestLeftoverConfigFiles(t *testing.T) {
 		{"only numbered ones", `"pacnew_files":["/etc/b.pacsave.1"]`, "pacman", "Go through 1 leftover config file", left + numbered},
 		{"a number elsewhere", `"pacnew_files":["/etc/b.pacsave.1.pacnew"]`, "pacman", "Go through 1 leftover config file", left + pacdiff},
 		{"cut off", `"pacnew_files":["/etc/a.pacnew","/etc/b.pacnew"],"pacnew_partial":true`, "pacman", "Go through at least 2 leftover config files", left + pacdiff + more},
-		{"Debian", `"pacnew_files":["/etc/a.dpkg-dist"]`, "apt", "Go through 1 leftover config file", left},
+		{"Debian", `"pacnew_files":["/etc/a.dpkg-dist"]`, "apt", "Go through 1 leftover config file", "Left behind by updates."},
+		{"cut off before the first", `"pacnew_partial":true`, "pacman", "The search for leftover config files stopped early", "It hadn't found any yet. Check the machine again."},
 	} {
 		chk, err := fleet.ParseTendCheck(`{"schema_version":2,"tend_version":"0.6.0","advisories":{` + tt.check + `}}`)
 		if err != nil {
@@ -84,6 +87,29 @@ func TestLeftoverConfigFiles(t *testing.T) {
 		}
 		if got := configText(chk.Advisories, tt.backend); got != tt.text {
 			t.Errorf("%s: text %q, want %q", tt.name, got, tt.text)
+		}
+		var page strings.Builder
+		data := FleetHostViewData{TendCheck: &chk, Snapshot: &store.ManagedHostSnapshot{TendVersion: "0.6.0", TendOSBackend: tt.backend}}
+		if err := machineLater(data).Render(t.Context(), &page); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{tt.title, tt.text} {
+			if !strings.Contains(html.UnescapeString(page.String()), want) {
+				t.Errorf("%s: the page doesn't say %q:\n%s", tt.name, want, page.String())
+			}
+		}
+	}
+}
+
+func TestHomeNightlyHint(t *testing.T) {
+	const hint = "nas is updated by hand"
+	for _, canChange := range []bool{true, false} {
+		var page strings.Builder
+		if err := HomeLive(HomeData{ByClick: hint, CanChange: canChange}).Render(t.Context(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(page.String(), hint); got != canChange {
+			t.Errorf("CanChange %v: the hint is shown: %v", canChange, got)
 		}
 	}
 }

@@ -8,13 +8,15 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 // A cable belongs to the interface it's plugged into, whatever else appears or disappears.
 func TestCablesFollowInterfaceNames(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	st, err := Open(ctx, filepath.Join(t.TempDir(), "ports.db"))
+	st, err := Open(ctx, migratedDB(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +98,7 @@ func TestCablesFollowInterfaceNames(t *testing.T) {
 	}
 }
 
-// undoMigration takes back what a migration did to the schema.
+// undoMigration takes back what a migration did.
 var undoMigration = map[int][]string{
 	15: {
 		`ALTER TABLE managed_hosts DROP COLUMN auto_update_since`,
@@ -107,6 +109,13 @@ var undoMigration = map[int][]string{
 		`ALTER TABLE managed_host_snapshots DROP COLUMN answered`,
 	},
 	16: {`ALTER TABLE managed_hosts DROP COLUMN host_key`},
+	17: {`ALTER TABLE managed_host_snapshots DROP COLUMN arcus_bin`},
+	18: {
+		`UPDATE managed_host_snapshots SET tend_lock_held = 2 WHERE tend_unknown = 1`,
+		`ALTER TABLE managed_host_snapshots DROP COLUMN tend_unknown`,
+		`ALTER TABLE managed_host_snapshots ADD COLUMN tend_t3_restart_pending INTEGER NOT NULL DEFAULT 0`,
+	},
+	19: {`DROP TABLE api_tokens`},
 }
 
 // stepBack gives the database the schema it had at an earlier version.
@@ -130,6 +139,7 @@ func stepBack(t *testing.T, st *Store, version int) {
 }
 
 func TestUpgradeKeepsCopyOfDatabase(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "bp.db")
 	st, err := Open(ctx, path)
@@ -173,42 +183,52 @@ func TestUpgradeKeepsCopyOfDatabase(t *testing.T) {
 }
 
 func TestSnapshotScheduleSurvivesRestarts(t *testing.T) {
-	dir := t.TempDir()
-	st, err := Open(t.Context(), filepath.Join(dir, "bp.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = st.Close() }()
-	backups := filepath.Join(dir, "backups")
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	// Each call stands for one start of Backplane.
-	run := func(want int) {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-		defer cancel()
-		st.RunSnapshotLoop(ctx, backups, time.Hour, 7, logger)
-		snaps, err := ListSnapshots(backups)
-		if err != nil || len(snaps) != want {
-			t.Fatalf("snapshots = %d, %v; want %d", len(snaps), err, want)
+	t.Parallel()
+	// Time only passes while everything waits, so a slow machine can't cut a snapshot short.
+	synctest.Test(t, func(t *testing.T) {
+		st, err := Open(t.Context(), migratedDB(t))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	run(1) // none yet
-	run(1) // still fresh
-	snaps, err := ListSnapshots(backups)
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-2 * time.Hour)
-	if err := os.Chtimes(filepath.Join(backups, snaps[0].Name), old, old); err != nil {
-		t.Fatal(err)
-	}
-	run(2) // overdue
+		defer func() { _ = st.Close() }()
+		backups := filepath.Join(t.TempDir(), "backups")
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+		// Each call stands for one start of Backplane.
+		run := func(want int) {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancel()
+			st.RunSnapshotLoop(ctx, backups, time.Hour, 7, logger)
+			snaps, err := ListSnapshots(backups)
+			if err != nil || len(snaps) != want {
+				t.Fatalf("snapshots = %d, %v; want %d", len(snaps), err, want)
+			}
+		}
+		// Files are dated by the real clock.
+		setAge := func(age time.Duration) {
+			t.Helper()
+			snaps, err := ListSnapshots(backups)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().Add(-age)
+			if err := os.Chtimes(filepath.Join(backups, snaps[0].Name), at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run(1) // none yet
+		setAge(time.Minute)
+		run(1) // still fresh
+		setAge(2 * time.Hour)
+		run(2) // overdue
+	})
 }
 
 func TestExportNeverOpensTokenDashboards(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	st, err := Open(ctx, filepath.Join(t.TempDir(), "bp.db"))
+	st, err := Open(ctx, migratedDB(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,8 +262,9 @@ func TestExportNeverOpensTokenDashboards(t *testing.T) {
 // Merging a backup into the database it came from makes copies of its racks. Only one device
 // may stay linked to a live device, while a full restore keeps the links as they were.
 func TestMergeImportKeepsOneLiveLink(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	st, err := Open(ctx, filepath.Join(t.TempDir(), "bp.db"))
+	st, err := Open(ctx, migratedDB(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,8 +316,9 @@ func TestMergeImportKeepsOneLiveLink(t *testing.T) {
 
 // Locking the screen doesn't stop an update batch, but revoking its session does.
 func TestRevokingSessionCancelsItsQueuedJobs(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	st, err := Open(ctx, filepath.Join(t.TempDir(), "bp.db"))
+	st, err := Open(ctx, migratedDB(t))
 	if err != nil {
 		t.Fatal(err)
 	}

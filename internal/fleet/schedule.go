@@ -78,7 +78,7 @@ func (c *Coordinator) tick(ctx context.Context, now time.Time) {
 	stale := c.updateNightly(ctx, now, hosts, runs, approved)
 	if c.cfg.FleetPollInterval > 0 {
 		for _, h := range hosts {
-			if h.ActiveJob == nil && (h.Snapshot == nil || now.Sub(h.Snapshot.CheckedAt) >= c.cfg.FleetPollInterval) {
+			if !h.Occupied() && (h.Snapshot == nil || now.Sub(h.Snapshot.CheckedAt) >= c.cfg.FleetPollInterval) {
 				stale[h.Host.ID] = h.Host
 			}
 		}
@@ -100,7 +100,7 @@ func managedLive(hosts []store.ManagedHostWithStatus) []store.ManagedHostWithSta
 }
 
 func (c *Coordinator) refreshInBackground(ctx context.Context, h store.ManagedHost) {
-	if _, err := c.EnqueueRefresh(ctx, h.ID, store.ActorPoller, "", false); err != nil && !errors.Is(err, ErrShuttingDown) {
+	if _, err := c.EnqueueRefresh(ctx, h.ID, store.ActorPoller, false); err != nil && !errors.Is(err, ErrShuttingDown) {
 		c.logger.Warn("background check", "host", h.Name, "err", err)
 	}
 }
@@ -110,7 +110,7 @@ func (c *Coordinator) refreshInBackground(ctx context.Context, h store.ManagedHo
 func (c *Coordinator) addWoken(ctx context.Context, now time.Time, hosts []store.ManagedHostWithStatus, stale map[int64]store.ManagedHost) {
 	var wg sync.WaitGroup
 	for _, h := range hosts {
-		if h.ActiveJob != nil || h.Snapshot == nil || h.Snapshot.Reachable {
+		if h.Occupied() || h.Snapshot == nil || h.Snapshot.Reachable {
 			continue
 		}
 		c.mu.Lock()
@@ -184,12 +184,12 @@ func (c *Coordinator) updateNightly(ctx context.Context, now time.Time, hosts []
 			continue
 		}
 		isOwn := isControllerHost(h.Host)
-		if h.ActiveJob != nil {
+		if h.Occupied() {
 			othersBusy = othersBusy || !isOwn
 			continue
 		}
 		snap, v := h.Snapshot, EvaluateHost(h, approved, nil)
-		if snap == nil || snap.CompleteAt == nil || snap.CompleteAt.Before(w.Open) || snap.Busy || snap.TendLockHeld ||
+		if snap == nil || snap.CompleteAt == nil || snap.CompleteAt.Before(w.Open) || snap.Busy || snap.TendLockHeld || snap.TendUnknown ||
 			v.UpdateMode != "full" && snap.DotFetchError != "" && now.Sub(w.Open) < fetchPatience {
 			if snap == nil || snap.CheckedAt.Before(w.Open) || now.Sub(snap.CheckedAt) >= retryEvery {
 				stale[h.Host.ID] = h.Host

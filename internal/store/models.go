@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -30,9 +31,6 @@ func (u User) Effective2FAOnLogin() bool { return u.TOTPConfigured && u.TOTPEnab
 
 // Effective2FAOnUnlock reports whether 2FA is active and required to unlock an idle session.
 func (u User) Effective2FAOnUnlock() bool { return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnUnlock }
-
-// Effective2FAOnFleet reports whether 2FA is active and required for remote fleet mutations.
-func (u User) Effective2FAOnFleet() bool { return u.TOTPConfigured && u.TOTPEnabled && u.TOTPOnFleet }
 
 // Effective2FAOnSensitive reports whether 2FA is active and required for sensitive account/backup actions.
 func (u User) Effective2FAOnSensitive() bool {
@@ -341,6 +339,8 @@ type RackSummary struct {
 	RatedWatts      int
 	LivePoEWatts    float64
 	PoEWattsKnown   bool
+	LoadWatts       float64 // measured by the PDUs, plugs or UPSes of the rack
+	LoadKnown       bool
 	TotalWeight     float64
 	OnlineCount     int
 	OfflineCount    int
@@ -393,6 +393,8 @@ type LiveDevice struct {
 	ClientsCount    int
 	PoETotalW       float64
 	PoEWattsKnown   bool
+	LoadW           float64 // what the things plugged into a PDU, plug or UPS draw from it
+	LoadKnown       bool
 	UplinkTxBps     int64
 	UplinkRxBps     int64
 	Capabilities    []string
@@ -853,6 +855,7 @@ type ManagedHostSnapshot struct {
 	SudoProbed          bool
 	SudoReady           bool
 	ArcusVersion        string
+	ArcusBin            string // where arcus was found last; empty before that
 	OSBackend           string
 	StateDir            string
 	DotTracked          bool
@@ -886,8 +889,8 @@ type ManagedHostSnapshot struct {
 	TendAURFlagged      int
 	TendRebootRequired  bool
 	TendServicesPending int
-	TendLockHeld        bool // also true when unknown
-	TendUnknown         bool // the last check couldn't ask tend
+	TendLockHeld        bool
+	TendUnknown         bool // the last check couldn't ask tend, so it may be busy
 	TendJSON            string
 	CompleteAt          *time.Time // last check that got everything it asked for
 	UnreachableSince    *time.Time // first failed check in a row; nil after a good one
@@ -901,7 +904,7 @@ type FleetJob struct {
 	HostID            int64
 	HostName          string
 	BatchID           string
-	Kind              string // status, fetch, merge_plan, preview, apply, on, off, rollback, tend_run, tend_approve_aur, tend_restart_service, tend_restart_t3
+	Kind              string // status, fetch, merge_plan, preview, apply, on, off, rollback, tend_run, tend_approve_aur, tend_restart_service
 	Actor             string
 	SessionTokenHash  string
 	Status            string // queued, running, succeeded, failed, cancelled, outcome_unknown
@@ -948,7 +951,7 @@ type AURAICacheEntry struct {
 // IsMutationKind reports whether a fleet job kind mutates remote host state.
 func IsMutationKind(kind string) bool {
 	switch kind {
-	case "merge_plan", "apply", "on", "off", "rollback", "tend_run", "tend_approve_aur", "tend_restart_service", "tend_restart_t3":
+	case "merge_plan", "apply", "on", "off", "rollback", "tend_run", "tend_approve_aur", "tend_restart_service":
 		return true
 	default:
 		return false
@@ -965,6 +968,31 @@ func (j *FleetJob) Changing() bool {
 	return j != nil && j.IsActiveStatus() && IsMutationKind(j.Kind)
 }
 
+// mainJob returns the queued or running job of a host that matters most, or nil. An update that waits
+// for a check to finish matters more than the check, and what an API token started matters least.
+func mainJob(jobs []FleetJob) *FleetJob {
+	weight := func(j FleetJob) int {
+		w := 0
+		if IsMutationKind(j.Kind) {
+			w += 4
+		}
+		if !IsTokenActor(j.Actor) {
+			w += 2
+		}
+		if j.Status == "running" {
+			w++
+		}
+		return w
+	}
+	var main *FleetJob
+	for _, j := range jobs {
+		if j.IsActiveStatus() && (main == nil || weight(j) > weight(*main)) {
+			main = &j
+		}
+	}
+	return main
+}
+
 // ManagedHostWithStatus combines host config with its latest snapshot and key jobs for UI views.
 type ManagedHostWithStatus struct {
 	Host          ManagedHost
@@ -974,11 +1002,19 @@ type ManagedHostWithStatus struct {
 	LatestUnknown *FleetJob
 }
 
-// SetActiveJob records what is running on the host. A running check forgets whether tend is busy
-// until it has asked, and that doesn't make the host busy.
-func (h *ManagedHostWithStatus) SetActiveJob(j FleetJob) {
-	h.ActiveJob = &j
-	if j.Kind == "status" && j.Status == "running" && h.Snapshot != nil {
+// Occupied reports whether the host has a job that others should wait for. What an API token started
+// changes nothing and doesn't count, or a script that keeps checking a machine would hold up its
+// updates.
+func (h *ManagedHostWithStatus) Occupied() bool {
+	return h.ActiveJob != nil && !IsTokenActor(h.ActiveJob.Actor)
+}
+
+// SetActiveJob picks the job to show from the jobs of the host. A running check forgets whether tend
+// is busy until it has asked, and that doesn't make the host busy, even if another job is shown.
+func (h *ManagedHostWithStatus) SetActiveJob(jobs []FleetJob) {
+	h.ActiveJob = mainJob(jobs)
+	checking := func(j FleetJob) bool { return j.Kind == "status" && j.Status == "running" }
+	if h.Snapshot != nil && slices.ContainsFunc(jobs, checking) {
 		h.Snapshot.TendLockHeld, h.Snapshot.TendUnknown = false, false
 	}
 }

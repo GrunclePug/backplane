@@ -8,6 +8,7 @@ import (
 )
 
 func TestRackPicture(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newTestServer(t)
 	cookie := setupAdminCookie(t, srv)
 	get := func(path string, cookie *http.Cookie) *httptest.ResponseRecorder {

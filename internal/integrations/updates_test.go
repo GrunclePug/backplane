@@ -21,6 +21,7 @@ import (
 
 	"github.com/grunclepug/backplane/internal/events"
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/store/storetest"
 )
 
 func TestUpdatePage(t *testing.T) {
@@ -344,7 +345,9 @@ type updatesLab struct {
 func inUpdatesLab(t *testing.T, p *pretender, fn func(l *updatesLab)) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "updates.db"))
+		path := filepath.Join(t.TempDir(), "updates.db")
+		storetest.Create(t, path)
+		st, err := store.Open(t.Context(), path)
 		if err != nil {
 			t.Fatal(err)
 		}

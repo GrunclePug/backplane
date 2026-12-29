@@ -102,6 +102,7 @@ func (m *Manager) askUpdates(w *integrationWorker) {
 	ctx, cancel := context.WithTimeout(w.updates.ctx, updatesLimit)
 	defer cancel()
 	answers, err := w.updates.reporter.Updates(ctx, w.cfg)
+	err = safeReason(w.cfg, err)
 
 	m.mu.Lock()
 	w.updates.systems = mergeAnswers(w.updates.systems, answers, err, time.Now())
@@ -211,7 +212,7 @@ func (m *Manager) announceUpdates(w *integrationWorker) {
 // updatePage links to the page of a system that installs its updates. Only the host comes from the
 // integration's address, and nothing but the escaped node name from the system itself.
 func updatePage(product, address, node string) string {
-	u, err := url.Parse(strings.TrimSpace(address))
+	u, err := url.Parse(store.HostURL(strings.TrimSpace(address)))
 	if err != nil || u.Host == "" {
 		return ""
 	}

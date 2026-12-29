@@ -66,6 +66,7 @@ func TestTOTPReplayAndSkewOrder(t *testing.T) {
 }
 
 func TestAuth2FAEnrollmentLoginElevationAndRotation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -224,6 +225,7 @@ func TestAuth2FAEnrollmentLoginElevationAndRotation(t *testing.T) {
 }
 
 func TestAuthPoliciesResumeAndRemoveTOTP(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -330,6 +332,7 @@ func TestAuthPoliciesResumeAndRemoveTOTP(t *testing.T) {
 }
 
 func TestFleetDeviceDeleteTriggersAndPreviewConsumption(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -473,7 +476,7 @@ func TestFleetDeviceDeleteTriggersAndPreviewConsumption(t *testing.T) {
 		t.Fatalf("CompleteFleetJob preview: %v", err)
 	}
 
-	applyJob, err := st.ClaimPreviewForApply(ctx, prevJob.ID, "admin", sess3.TokenHash, "", nil)
+	applyJob, err := st.ClaimPreviewForApply(ctx, prevJob.ID, "admin", sess3.TokenHash, nil)
 	if err != nil {
 		t.Fatalf("ClaimPreviewForApply: %v", err)
 	}
@@ -482,12 +485,13 @@ func TestFleetDeviceDeleteTriggersAndPreviewConsumption(t *testing.T) {
 	if _, err := st.write.ExecContext(ctx, `DELETE FROM fleet_jobs WHERE id = ?`, applyJob.ID); err != nil {
 		t.Fatalf("delete apply job: %v", err)
 	}
-	if _, err := st.ClaimPreviewForApply(ctx, prevJob.ID, "admin", sess3.TokenHash, "", nil); !errors.Is(err, ErrConflict) {
+	if _, err := st.ClaimPreviewForApply(ctx, prevJob.ID, "admin", sess3.TokenHash, nil); !errors.Is(err, ErrConflict) {
 		t.Fatalf("expected already-consumed preview to remain unclaimable even after apply row deleted, got %v", err)
 	}
 }
 
 func TestBackupManagedHostsExportValidateAndImport(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -626,6 +630,7 @@ func TestBackupManagedHostsExportValidateAndImport(t *testing.T) {
 }
 
 func TestFleetDotFreshnessPersistenceAndReconciliation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -699,6 +704,7 @@ func TestFleetDotFreshnessPersistenceAndReconciliation(t *testing.T) {
 }
 
 func TestFleetBatchAuthSurvivesIdleLockAndDirtyProxmoxGates(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 

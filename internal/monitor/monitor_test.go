@@ -16,6 +16,7 @@ import (
 
 	"github.com/grunclepug/backplane/internal/events"
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/store/storetest"
 )
 
 func TestHTTPSelfSignedTLSAndTCPProbes(t *testing.T) {
@@ -93,7 +94,9 @@ rtt min/avg/max/mdev = 0.410/0.525/0.640/0.094 ms`
 
 func TestFlapDampingIncidentsAndWebhookRetries(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "mon.db"))
+	path := filepath.Join(t.TempDir(), "mon.db")
+	storetest.Create(t, path)
+	st, err := store.Open(ctx, path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -180,6 +183,7 @@ func TestFlapDampingIncidentsAndWebhookRetries(t *testing.T) {
 
 func TestOldAuditEntriesArePruned(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.db")
+	storetest.Create(t, path)
 	st, err := store.Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)

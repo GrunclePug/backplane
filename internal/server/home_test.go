@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -122,7 +123,7 @@ var (
 
 func silent(d time.Duration) func(*store.ManagedHostWithStatus) {
 	return snap(func(s *store.ManagedHostSnapshot) {
-		s.TendLockHeld, s.TendUnknown, s.TendSilentSince = true, true, ptr(homeNow.Add(-d))
+		s.TendUnknown, s.TendSilentSince = true, ptr(homeNow.Add(-d))
 	})
 }
 
@@ -264,14 +265,14 @@ func TestHomeDecisions(t *testing.T) {
 			"blocked | pc can't be updated: tend isn't installed | Connect the machine again to install it. | host=1 reconnect"}},
 		{"tend missing next to arcus", input(box(1, "pc", noTend, snap(func(s *store.ManagedHostSnapshot) { s.ArcusVersion = "0.23.0" }))), []string{
 			"blocked | pc can't be updated: tend isn't installed | Install its package, then connect the machine again. | host=1 reconnect"}},
-		{"tend unknown because the check was cut short", input(box(1, "pc", noTend, snap(func(s *store.ManagedHostSnapshot) { s.TendLockHeld = true }))), nil},
+		{"tend unknown because the check was cut short", input(box(1, "pc", noTend, snap(func(s *store.ManagedHostSnapshot) { s.TendUnknown = true }))), nil},
 		{"tend stopped answering", input(box(1, "pc", silent(2*time.Hour))), nil},
 		{"tend hasn't answered for hours", input(box(1, "pc", silent(4*time.Hour))), []string{
 			"blocked | Backplane can't check pc: tend doesn't answer | The machine isn't updated until this works. To see why, run tend check on it. | host=1"}},
 		{"tend has never answered", input(box(1, "pc", noTend, silent(time.Minute))), []string{
 			"blocked | Backplane can't check pc: tend doesn't answer | The machine isn't updated until this works. To see why, run tend check on it. | host=1"}},
 		{"back from being off, and arcus is busy", input(box(1, "pc", snap(func(s *store.ManagedHostSnapshot) {
-			s.Busy, s.TendLockHeld, s.TendUnknown, s.CompleteAt = true, true, true, nil
+			s.Busy, s.TendUnknown, s.CompleteAt = true, true, nil
 		}))), nil},
 		{"tend too old", input(box(1, "pc", snap(func(s *store.ManagedHostSnapshot) {
 			s.TendVersion, s.TendJSON, s.TendBin = "0.1.4", `{"schema_version":1,"tend_version":"0.1.4"}`, fleet.TendBinaryLocal
@@ -418,6 +419,12 @@ func TestHomeDecisions(t *testing.T) {
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("decisions:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+			// The number in the navigation is worked out without what only the page shows.
+			in := tt.in
+			in.runs, in.live, in.next = nil, nil, fleet.Window{}
+			if asks := buildHome(in).Asks; !reflect.DeepEqual(asks, data.Asks) {
+				t.Errorf("without runs, progress and the next update: %+v", asks)
 			}
 		})
 	}
@@ -594,7 +601,7 @@ func TestHomeMachineLines(t *testing.T) {
 		{name: "can't be checked", icon: "bad", status: "Can't be checked: ssh: no key fits", m: box(1, "pc", refuses(time.Hour, "ssh: no key fits"))},
 		{name: "can't be checked, no reason", icon: "bad", status: "Can't be checked", m: box(1, "pc", refuses(time.Hour, ""))},
 		{name: "busy", icon: "busy", status: "Something else is running on it", m: box(1, "pc", snap(func(s *store.ManagedHostSnapshot) { s.TendLockHeld = true }))},
-		{name: "tend unknown", icon: "bad", status: "tend didn't answer the last check", m: box(1, "pc", snap(func(s *store.ManagedHostSnapshot) { s.TendLockHeld, s.TendUnknown = true, true }))},
+		{name: "tend unknown", icon: "bad", status: "tend didn't answer the last check", m: box(1, "pc", snap(func(s *store.ManagedHostSnapshot) { s.TendUnknown = true }))},
 		{name: "lost", icon: "bad", status: "Lost contact during the last change", m: box(1, "pc", lostTouch)},
 		{name: "queued", icon: "busy", status: "Waiting to update", m: box(1, "pc", job("tend_run", "queued"))},
 		{name: "updating", icon: "busy", status: "Updating", m: box(1, "pc", job("tend_run", "running"))},
@@ -662,7 +669,8 @@ func TestHomeByClick(t *testing.T) {
 		{"machines the switch isn't for", "", []store.ManagedHostWithStatus{box(1, "e14", laptop), box(2, "pve", proxmox), box(3, "look", readOnly), box(4, "bare", noTend),
 			box(5, "old", disabled), box(6, "idea", planned), box(7, "new", unchecked)}},
 		{"servers that can't update at all", "", []store.ManagedHostWithStatus{box(1, "a", lostTouch), box(2, "b", noSudo), box(3, "c", tend(`,"config_error":"x"`)),
-			box(4, "d", snap(func(s *store.ManagedHostSnapshot) { s.TendJSON = `{"schema_version":1,"tend_version":"0.1.4"}` }))}},
+			box(4, "d", snap(func(s *store.ManagedHostSnapshot) { s.TendJSON = `{"schema_version":1,"tend_version":"0.1.4"}` })),
+			box(5, "e", refuses(2*time.Hour, bpssh.ErrHostKeyChanged.Error())), box(6, "f", refuses(2*time.Hour, "ssh: no key fits"))}},
 	} {
 		if got := buildHome(input(tt.machines...)).ByClick; got != tt.want {
 			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
@@ -703,6 +711,7 @@ func TestHomeMachineLog(t *testing.T) {
 // Whatever state a machine is in, the page may not call everything up to date while something is
 // left to do, and a machine that needs someone has a decision or says why on its line.
 func TestHomeNeverHidesWork(t *testing.T) {
+	t.Parallel()
 	parts := map[string]func(*store.ManagedHostWithStatus){
 		"nightly": nightly, "read-only": readOnly, "no tend": noTend, "no sudo": noSudo, "proxmox": proxmox, "dirty": dirty, "arcus sudo": badArcus,
 		"reboot": reboot, "behind": behind, "old tend": oldTend, "fetch failed": fetchFail, "packages": packages(3),
@@ -734,10 +743,10 @@ func TestHomeNeverHidesWork(t *testing.T) {
 		data := buildHome(input(m))
 		line := data.Machines[0]
 		if data.Headline == "Everything is up to date." && (v.State != "clean" || v.NeedsHumanAction || v.HasAutomatedWork || len(data.Asks) > 0) {
-			t.Errorf("%v: up to date, but %s: %s", edits, v.State, v.ChangesSummary)
+			t.Errorf("%v: up to date, but it's %s", edits, v.State)
 		}
 		if (v.NeedsHumanAction || v.State == "offline") && len(data.Asks) == 0 && line.Icon == "ok" {
-			t.Errorf("%v: %q isn't on the page (line %q)", edits, v.NeedsReason, line.Status)
+			t.Errorf("%v: what it needs isn't on the page (line %q)", edits, line.Status)
 		}
 		if line.Status == "" || strings.HasSuffix(line.Status, ":") || strings.Contains(line.Status, ", ,") || strings.HasPrefix(line.Status, ",") {
 			t.Errorf("%v: line %q", edits, line.Status)

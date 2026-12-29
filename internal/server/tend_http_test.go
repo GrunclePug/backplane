@@ -350,7 +350,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 		t.Fatalf("GET /home/fragment = %d", recLive.Code)
 	}
 	liveHTML := recLive.Body.String()
-	for _, want := range []string{`id="home-headline"`, "arch-dirty has unsaved dotfiles", "config/arcus/mod.toml", "only its packages are updated", "Update all", "8 updates on arch-dirty and arch-v2."} {
+	for _, want := range []string{`id="home-headline"`, "arch-dirty has unsaved dotfiles", "config/arcus/mod.toml", "only its packages are updated", "Update all", "8 updates on arch-dirty and arch-v2.", "arch-dirty and arch-v2 don&#39;t update themselves at night."} {
 		if !strings.Contains(liveHTML, want) {
 			t.Fatalf("home fragment missing %q:\n%s", want, liveHTML)
 		}
@@ -381,6 +381,7 @@ func TestFleetTendV2ServicesUnifiedUpdateAndLiveFragment(t *testing.T) {
 }
 
 func TestFleetOverviewResidualsClearedAfterFreshRefresh(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dialer := &stubTendDialer{}
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, dialer)
@@ -488,6 +489,7 @@ func TestFleetOverviewResidualsClearedAfterFreshRefresh(t *testing.T) {
 }
 
 func TestFleetAURDiffDrawerShowsCleanBumpReasonAndSnapshotFallback(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	commit := strings.Repeat("c", 40)
 	dialer := &funcTendDialer{fn: func(_ context.Context, _ bpssh.Target, cmd string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {

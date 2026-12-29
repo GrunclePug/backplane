@@ -176,7 +176,10 @@ func TestPrometheusTelegrafBasicAuth(t *testing.T) {
 }
 
 func TestPrometheusErrorsHideSignIn(t *testing.T) {
-	refused := httptest.NewServer(http.NotFoundHandler())
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "nothing at "+r.URL.String(), http.StatusNotFound)
+	}))
+	defer refused.Close()
 	gone := httptest.NewServer(http.NotFoundHandler())
 	gone.Close()
 	for _, base := range []string{refused.URL, gone.URL, "http://127.0.0.1:bad"} {
@@ -187,5 +190,4 @@ func TestPrometheusErrorsHideSignIn(t *testing.T) {
 			t.Errorf("%s: error = %v, want one without the sign-in and the key", base, err)
 		}
 	}
-	refused.Close()
 }

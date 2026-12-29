@@ -86,7 +86,8 @@ func (s *Server) handleCreateProbe(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/probes", "err", err.Error())
 		return
 	}
-	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_probe", "probe", p.Name, p.Target, "ok")
+	target, _ := p.SafeTarget()
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_probe", "probe", p.Name, target, "ok")
 	s.mon.TriggerCheck(p.ID)
 	redirectWithMsg(w, r, "/probes", "ok", "Added "+p.Name)
 }
@@ -116,7 +117,7 @@ func (s *Server) handleUpdateProbe(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	enabled := r.FormValue("enabled") == "1"
-	err = s.store.UpdateProbe(r.Context(), store.Probe{
+	p := store.Probe{
 		ID:             id,
 		Name:           r.FormValue("name"),
 		GroupName:      r.FormValue("group_name"),
@@ -129,12 +130,13 @@ func (s *Server) handleUpdateProbe(w http.ResponseWriter, r *http.Request) {
 		FailThreshold:  failThreshold,
 		DeviceID:       devID,
 		Enabled:        enabled,
-	})
-	if err != nil {
+	}
+	if err := s.store.UpdateProbe(r.Context(), p); err != nil {
 		redirectWithMsg(w, r, "/probes", "err", err.Error())
 		return
 	}
-	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_probe", "probe", r.FormValue("name"), r.FormValue("target"), "ok")
+	target, _ := p.SafeTarget()
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_probe", "probe", p.Name, target, "ok")
 	if enabled {
 		s.mon.TriggerCheck(id)
 	}

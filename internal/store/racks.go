@@ -561,6 +561,7 @@ func (s *Store) DeleteRack(ctx context.Context, id int64) error {
 func SummarizeRack(rack Rack, devices []Device, cables []Cable, liveByDev map[int64]LiveDevice) RackSummary {
 	usedSet := make(map[int]bool)
 	var sum RackSummary
+	var pduWatts, upsWatts float64
 	sum.DeviceCount = len(devices)
 	sum.CableCount = len(cables)
 
@@ -581,6 +582,14 @@ func SummarizeRack(rack Rack, devices []Device, cables []Cable, liveByDev map[in
 					sum.PoEWattsKnown = true
 					sum.LivePoEWatts += ld.PoETotalW
 				}
+				if ld.LoadKnown && ld.State != "offline" {
+					sum.LoadKnown = true
+					if d.Category == "ups" || ld.Kind == "snmp_ups" {
+						upsWatts += ld.LoadW
+					} else {
+						pduWatts += ld.LoadW
+					}
+				}
 				if ld.Stale {
 					sum.StaleCount++
 				}
@@ -593,6 +602,8 @@ func SummarizeRack(rack Rack, devices []Device, cables []Cable, liveByDev map[in
 			}
 		}
 	}
+	// A UPS usually feeds the PDUs of its rack and has measured their load already, so the two don't add up.
+	sum.LoadWatts = max(pduWatts, upsWatts)
 	sum.UsedU = len(usedSet)
 	sum.FreeU = max(0, rack.UHeight-sum.UsedU)
 	curRun := 0

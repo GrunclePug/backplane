@@ -17,12 +17,20 @@ key='@PUBLIC_KEY@'
 key_mark='backplane-join'
 account_mark='Made by the Backplane join script'
 sudoers=/etc/sudoers.d/zz-backplane # the last file wins in sudo
-tend_url=https://github.com/grunclepug/tend/releases/download/v0.4.0/tend-linux-amd64
-tend_sha256=c507186520ca6a583414327f05af1e5d6630e7c2c5ef48005c9a8ea234509184
+tend_url=https://github.com/grunclepug/tend/releases/download/v0.6.3/tend-linux-amd64
+tend_sha256=ec4b6bad91f193021205f97c40491b3a15ac794373e07026260c6553c1507551
 
 die() {
 	echo "backplane: $*" >&2
 	exit 1
+}
+
+# find_arcus leaves the places where arcus is in $arcus. A package puts it in the first one.
+find_arcus() {
+	arcus=
+	for bin in /usr/bin/arcus /usr/local/bin/arcus; do
+		[ ! -e "$bin" ] || arcus="$arcus $bin"
+	done
 }
 
 # check_machine finds out what kind of machine this is and which account Backplane uses on it.
@@ -37,7 +45,8 @@ check_machine() {
 	! command -v midclt >/dev/null || die "TrueNAS can't be connected this way"
 
 	system=$(. /etc/os-release && echo "$ID")
-	[ ! -e /usr/local/bin/arcus ] || system="$system with arcus"
+	find_arcus
+	[ -z "$arcus" ] || system="$system with arcus"
 	case $system in
 	debian | ubuntu)
 		user=backplane
@@ -134,7 +143,9 @@ rules() {
 		allow "$tend exec-system -proto 1 -op pacman-deps -- *"
 		allow "$tend exec-system -proto 1 -op pacman-install-aur -- *"
 		allow "$tend exec-system -proto 1 -op pacman-remove -- *"
-		allow "/usr/local/bin/arcus exec-system --proto 1 --op stage -- *"
+		for bin in $arcus; do # tend starts the one PATH has first, Backplane the packaged one
+			allow "$bin exec-system --proto 1 --op stage -- *"
+		done
 	fi
 }
 

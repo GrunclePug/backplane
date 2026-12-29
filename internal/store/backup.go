@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -233,6 +234,7 @@ type BackupProbe struct {
 	GroupName      string `json:"group_name"`
 	Kind           string `json:"kind"`
 	Target         string `json:"target"`
+	TargetRedacted bool   `json:"target_redacted,omitempty"` // left out a sign-in or a query
 	IntervalSec    int    `json:"interval_sec"`
 	TimeoutMS      int    `json:"timeout_ms"`
 	ExpectedStatus int    `json:"expected_status"`
@@ -282,6 +284,7 @@ type ImportSummary struct {
 	Networks             int
 	Allocations          int
 	Probes               int
+	RedactedProbes       int
 	Dashboards           int
 	Widgets              int
 	ManagedHosts         int
@@ -553,7 +556,8 @@ func (s *Store) ConfigCounts(ctx context.Context) (ConfigSummaryCount, error) {
 }
 
 // ExportConfig exports all structural and monitoring configuration into a portable, secret-free JSON bundle.
-// Users, sessions, audit logs, webhook tokens, API keys, local passwords, and dashboard access tokens are excluded.
+// Users, sessions, audit logs, webhook tokens, API keys, local passwords, and dashboard access tokens are excluded,
+// and so are the sign-ins and queries of checked addresses and the sign-ins of links.
 func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBundle, error) {
 	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -644,6 +648,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 			_ = intRows.Close()
 			return ConfigBundle{}, err
 		}
+		bi.BaseURL = SafeAddress(bi.BaseURL)
 		bi.Ref = fmt.Sprintf("int-%d", id)
 		bi.SiteSlug = siteSlugByID[siteID]
 		bi.InsecureTLS = insecure != 0
@@ -730,6 +735,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 				_ = devRows.Close()
 				return ConfigBundle{}, err
 			}
+			bd.MgmtURL = linkWithoutSignIn(bd.MgmtURL)
 			bd.Ref = fmt.Sprintf("dev-%d", id)
 			if parentID.Valid && parentID.Int64 > 0 {
 				bd.ParentRef = fmt.Sprintf("dev-%d", parentID.Int64)
@@ -925,6 +931,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 			_ = pRows.Close()
 			return ConfigBundle{}, err
 		}
+		bp.Target, bp.TargetRedacted = Probe{Name: bp.Name, Kind: bp.Kind, Target: bp.Target}.SafeTarget()
 		bp.InsecureTLS = insecure != 0
 		bp.Enabled = enabled != 0
 		if devID.Valid {
@@ -1002,6 +1009,7 @@ func (s *Store) ExportConfig(ctx context.Context, appVersion string) (ConfigBund
 					}
 					delete(cfgMap, "device_id")
 				}
+				mapWidgetLinks(cfgMap, linkWithoutSignIn)
 				if len(cfgMap) > 0 {
 					if raw, err := json.Marshal(cfgMap); err == nil {
 						bw.Config = raw
@@ -1512,7 +1520,7 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 		lastErr := ""
 		if bi.Kind != "demo" {
 			enabled = false
-			lastErr = "A setup file has no keys. Enter the API key and turn it on."
+			lastErr = "A setup file has no keys. Enter the API key, check the address and turn it on."
 			summary.RedactedIntegrations++
 		}
 		res, err := tx.ExecContext(ctx,
@@ -1805,17 +1813,18 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 	}
 
 	// 6. Probes
-	for _, bp := range bundle.Probes {
-		if mode == ImportModeMerge {
-			var cnt int
-			_ = tx.QueryRowContext(ctx,
-				`SELECT COUNT(*) FROM probes WHERE name = ? AND kind = ? AND target = ?`,
-				strings.TrimSpace(bp.Name), bp.Kind, strings.TrimSpace(bp.Target),
-			).Scan(&cnt)
-			if cnt > 0 {
-				continue
-			}
-		}
+	present, err := probeTargetsTx(ctx, tx)
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	probes := slices.Clone(bundle.Probes)
+	for i := range probes {
+		probes[i].Name, probes[i].Target = strings.TrimSpace(probes[i].Name), strings.TrimSpace(probes[i].Target)
+	}
+	if mode == ImportModeMerge {
+		probes = missingProbes(probes, present)
+	}
+	for _, bp := range probes {
 		intervalSec := bp.IntervalSec
 		if intervalSec < 5 {
 			intervalSec = 30
@@ -1842,11 +1851,17 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 				devID = sql.NullInt64{Int64: did, Valid: true}
 			}
 		}
+		enabled, lastErr := bp.Enabled, ""
+		if bp.TargetRedacted {
+			enabled = false // without its sign-in or key it would only raise false alarms
+			lastErr = "A setup file has no passwords or keys. Complete the address and save it, then press Resume."
+			summary.RedactedProbes++
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO probes (name, group_name, kind, target, interval_sec, timeout_ms, expected_status, insecure_tls, fail_threshold, device_id, enabled)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			strings.TrimSpace(bp.Name), groupName, bp.Kind, strings.TrimSpace(bp.Target),
-			intervalSec, timeoutMS, expectedStatus, boolToInt(bp.InsecureTLS), failThreshold, devID, boolToInt(bp.Enabled),
+			`INSERT INTO probes (name, group_name, kind, target, interval_sec, timeout_ms, expected_status, insecure_tls, fail_threshold, device_id, enabled, last_error)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			bp.Name, groupName, bp.Kind, bp.Target,
+			intervalSec, timeoutMS, expectedStatus, boolToInt(bp.InsecureTLS), failThreshold, devID, boolToInt(enabled), lastErr,
 		); err != nil {
 			return ImportSummary{}, fmt.Errorf("insert probe %q: %w", bp.Name, err)
 		}
@@ -1896,7 +1911,7 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 					cfgMap["device_id"] = did
 				}
 			}
-			sanitizeWidgetConfigLinks(cfgMap)
+			mapWidgetLinks(cfgMap, func(link string) string { return sanitizeSafeURL(link, true) })
 			cfgRaw, err := json.Marshal(cfgMap)
 			if err != nil {
 				return ImportSummary{}, fmt.Errorf("marshal widget config: %w", err)
@@ -2041,7 +2056,8 @@ func sanitizeSafeURL(raw string, allowRelative bool) string {
 	return ""
 }
 
-func sanitizeWidgetConfigLinks(cfgMap map[string]any) {
+// mapWidgetLinks replaces the links of a widget with what safe makes of them.
+func mapWidgetLinks(cfgMap map[string]any, safe func(string) string) {
 	rawLinks, ok := cfgMap["links"].([]any)
 	if !ok {
 		return
@@ -2051,12 +2067,55 @@ func sanitizeWidgetConfigLinks(cfgMap map[string]any) {
 		if !ok {
 			continue
 		}
-		if href, ok := m["href"].(string); ok {
-			safe := sanitizeSafeURL(href, true)
-			if safe == "" {
-				safe = "/"
-			}
-			m["href"] = safe
+		if link, ok := m["url"].(string); ok {
+			m["url"] = cmp.Or(safe(link), "/")
 		}
 	}
+}
+
+// missingProbes returns the probes of a setup file that aren't present. One whose address was
+// shortened may differ from the next only in what was left out, so each present probe stands for
+// one of those at most: first the ones that would be shortened to it, then one that still is short.
+func missingProbes(file []BackupProbe, present []Probe) []BackupProbe {
+	found, used := make([]bool, len(file)), make([]bool, len(present))
+	match := func(redacted, complete bool) {
+		for i, bp := range file {
+			for j, p := range present {
+				if found[i] || bp.TargetRedacted != redacted || redacted && used[j] || p.Name != bp.Name || p.Kind != bp.Kind {
+					continue
+				}
+				if target, short := p.SafeTarget(); short == complete && target == bp.Target {
+					found[i], used[j] = true, true
+				}
+			}
+		}
+	}
+	match(false, false)
+	match(true, true)
+	match(true, false)
+	var out []BackupProbe
+	for i, bp := range file {
+		if !found[i] {
+			out = append(out, bp)
+		}
+	}
+	return out
+}
+
+// probeTargetsTx returns what every probe checks: only its name, kind and target.
+func probeTargetsTx(ctx context.Context, tx *sql.Tx) ([]Probe, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name, kind, target FROM probes ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("list probes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Probe
+	for rows.Next() {
+		var p Probe
+		if err := rows.Scan(&p.Name, &p.Kind, &p.Target); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }

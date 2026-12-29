@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/a-h/templ"
@@ -48,6 +49,7 @@ type Server struct {
 	passwordLimiter *loginRateLimiter
 	totpLimiter     *loginRateLimiter
 	joinCodes       joinCodes
+	apiJobs         sync.Mutex // held while the API starts a job
 	mux             *http.ServeMux
 	handler         http.Handler
 }
@@ -105,6 +107,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /join/check", s.handleJoin)
 	s.mux.HandleFunc("POST /join", s.handleJoin)
 
+	s.apiRoutes()
+
 	// Auth endpoints.
 	s.mux.HandleFunc("GET /setup", s.handleSetupForm)
 	s.mux.HandleFunc("POST /setup", s.handleSetupSubmit)
@@ -156,6 +160,8 @@ func (s *Server) routes() {
 	auth("POST /account/2fa/remove", s.handleTOTPRemove)
 	auth("POST /account/2fa/disable", s.handleTOTPRemove)
 	auth("POST /account/2fa/recovery", s.handleRecoveryRegenerate)
+	auth("POST /account/tokens", s.handleCreateAPIToken)
+	auth("POST /account/tokens/revoke", s.handleRevokeAPIToken)
 	auth("POST /account/sessions/revoke", s.handleRevokeSession)
 	auth("POST /account/sessions/revoke-others", s.handleRevokeOtherSessions)
 
@@ -335,9 +341,10 @@ func (s *Server) requireAuthMode(next http.Handler, requireUnlocked bool) http.H
 			s.redirectUnauthorized(w, r)
 			return
 		}
+		w.Header().Set("X-Backplane-Idle-Lock", strconv.Itoa(sess.IdleLockMinutes)) // for pages from before a change
 		now := time.Now().UTC()
 		if requireUnlocked && sess.IsLocked(now) {
-			s.respondSessionLocked(w, r)
+			s.respondSessionLocked(w, r, sess)
 			return
 		}
 		if requireUnlocked && !isPassiveBackgroundRequest(r) {
@@ -357,9 +364,13 @@ func isPassiveBackgroundRequest(r *http.Request) bool {
 		strings.HasSuffix(p, "/fragment")
 }
 
-func (s *Server) respondSessionLocked(w http.ResponseWriter, r *http.Request) {
+func (s *Server) respondSessionLocked(w http.ResponseWriter, r *http.Request, sess store.Session) {
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Backplane-Locked", "true")
+	locked := "true"
+	if sess.LockedAt == nil {
+		locked = "idle" // nobody has locked it, but its time has run out
+	}
+	w.Header().Set("X-Backplane-Locked", locked)
 	wantsJSON := strings.Contains(r.Header.Get("Accept"), "application/json")
 	if r.Method != http.MethodGet || r.Header.Get("HX-Request") == "true" || wantsJSON || r.URL.Path == "/events" {
 		if wantsJSON {
@@ -400,11 +411,12 @@ func sessionFromContext(ctx context.Context) store.Session {
 
 // waiting counts the decisions on the home page.
 func (s *Server) waiting(r *http.Request) int {
-	data, err := s.homeData(r.Context(), currentSession(r))
+	in, err := s.homeAsks(r.Context())
 	if err != nil {
 		s.logger.Warn("count what needs the user", "err", err)
+		return 0
 	}
-	return waiting(data)
+	return waiting(buildHome(in))
 }
 
 func (s *Server) handleHomeBadge(w http.ResponseWriter, r *http.Request) {

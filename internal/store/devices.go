@@ -239,17 +239,6 @@ func (s *Store) CreateDevice(ctx context.Context, d Device, ports []TemplatePort
 	return s.GetDevice(ctx, devID)
 }
 
-// MoveDevice moves a device to a new U position (and optional face).
-// Full-depth devices retain face="full" unless explicitly changed via UpdateDevice.
-func (s *Store) MoveDevice(ctx context.Context, deviceID int64, uPos int, face string) error {
-	return s.MoveDeviceInRack(ctx, 0, deviceID, uPos, face)
-}
-
-// MoveDeviceInRack moves deviceID inside rackID (when rackID > 0, enforces ownership).
-func (s *Store) MoveDeviceInRack(ctx context.Context, expectedRackID, deviceID int64, uPos int, face string) error {
-	return s.SwapOrMoveDeviceInRack(ctx, expectedRackID, deviceID, uPos, 0, face)
-}
-
 // SwapOrMoveDeviceInRack moves deviceID to uPos, or—when swapTargetID > 0—performs a smart
 // swap with swapTargetID that reflows neighboring devices down or up so multi-U swaps fit snugly
 // without overlaps or gaps. Full-depth devices retain face="full" unless edited explicitly.
@@ -629,15 +618,6 @@ func (s *Store) DetachDeviceFromParent(ctx context.Context, rackID, deviceID int
 		return fmt.Errorf("detach device %d: %w", deviceID, err)
 	}
 	return tx.Commit()
-}
-
-// DeleteDevice removes a device from its rack.
-func (s *Store) DeleteDevice(ctx context.Context, id int64) error {
-	_, err := s.write.ExecContext(ctx, `DELETE FROM devices WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("delete device %d: %w", id, err)
-	}
-	return nil
 }
 
 // DeleteDeviceInRack removes deviceID only when it belongs to rackID.

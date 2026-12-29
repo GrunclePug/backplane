@@ -16,6 +16,7 @@ Keeps your homelab machines up to date, and shows your racks, network and servic
 * **A home page that shows your racks**: every machine sits where it stands, with its state and its update button, next to the few decisions that need you.
 * **Reviews that count for every machine**: AUR changes show their diff, warnings and optional AI advice before you approve them once for all machines with [`aurlock`](https://github.com/grunclepug/aurlock).
 * **Interactive rack studio**: three-pane front, rear, and split front/rear U-elevation bench with multi-U drag-and-drop smart swap/reflow (including 1U nudging and full-depth rail preservation), top-anchored smart height resizing, resizable **rack monitors** and **rack shelves** that host attached/mounted child devices (e.g., Raspberry Pi behind a monitor or ISP modem on a shelf with clickable patchable ports and live telemetry), click-to-mount empty slots, searchable hardware palette with a custom template builder, zoom, keyboard shortcuts (`F`/`R`/`S`, `C`, `P`, `/`, `Esc`), and power/weight/space rollups.
+* **Rack power**: the rated watts of a rack against its budget, next to what its PDUs, plugs and UPSes (`UPS-MIB`) measure right now.
 * **Rack pictures**: save the front, the rear or both sides of a rack or blueprint as a standalone SVG or a PNG for documents and printing, with or without the cables, and without live data or addresses.
 * **In-place live updates**: SSE signals re-render the home page, rack elevations, and inspectors with htmx morph swaps, so port LEDs, PoE badges, LCM screens, CPU/RAM bars, and probe status dots update in place without resetting zoom, selection, drag state, or patch mode.
 * **Live patch cabling**: interactive rubber-band Bezier cable patching between physical ports with one-cable-per-port validation, a check that keeps power and data apart, one-click LLDP-discovered cable suggestions, hover cable tracing, and instant port hover telemetry cards (including SFP optical DOM RX/TX dBm and LLDP neighbors).
@@ -28,7 +29,8 @@ Keeps your homelab machines up to date, and shows your racks, network and servic
 * **Health probes & incident alerting**: hybrid ICMP, TCP, and HTTP monitors with optional self-signed TLS skip, consecutive-failure flap damping, device-linked health badges in the rack elevation, and incidents for failed probes, unreachable integrations, offline devices, unhealthy storage pools, and TrueNAS's own warnings. The navigation shows how many are open. Discord or generic JSON webhooks are queued on disk and retried for up to a day, so an outage or restart doesn't lose them.
 * **Custom & public LAN kiosk dashboards**: compose live rack elevations, switch port strips, metric tiles with editable warning/danger thresholds, probe groups, containers, IPAM summaries, and editable quick-link cards. Dashboards are private until you let them be seen without signing in, at `/d/<slug>` (with optional `?token=` and iframe support).
 * **Hardened session auth, idle lock, 2FA & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login, automatic idle session locking with optional quick-unlock PIN, optional RFC 6238 TOTP 2FA (inline SVG QR enrollment, single-use recovery codes, and per-action policies under `/account` for login, unlock, changes to machines, and security changes and database downloads), active session revocation, per-IP and per-user rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging with entries kept for a year.
-* **Backups, JSON export/import & SQLite snapshots**: one-click `VACUUM INTO` hot SQLite downloads, scheduled local snapshots with automatic retention pruning, a copy of the database before every schema upgrade, and portable secret-free JSON config export/import (atomic `merge` or `replace` with automatic pre-import safety snapshots) under **Backups** (`/backups`).
+* **JSON API & MCP server**: scripts read racks, networks, monitors and machines with a token you can revoke, and `backplane mcp` offers the same to programs that speak the Model Context Protocol. Nothing in it can change a machine.
+* **Backups, JSON export/import & SQLite snapshots**: one-click `VACUUM INTO` hot SQLite downloads, scheduled local snapshots with automatic retention pruning, a copy of the database before every schema upgrade, and portable JSON config export/import without passwords and API keys (atomic `merge` or `replace` with automatic pre-import safety snapshots) under **Backups** (`/backups`).
 * **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS (auto-detected x64/arm64 with pinned SHA-256 verification), vendored htmx 4.0.2, and SQLite via `modernc.org/sqlite`.
 
 ## Installation
@@ -123,7 +125,9 @@ Settings are read from environment variables, loaded from `-env` (default `.env`
 | `BACKPLANE_TRUSTED_PROXIES` | | | Optional comma-separated trusted reverse-proxy IPs/CIDRs for `X-Forwarded-For` rate-limit extraction |
 | `BACKPLANE_INSECURE_LOCAL_FLEET` | | `false` | Dev-only override that lets Backplane change machines without `BACKPLANE_SECURE_COOKIES=true` (never use in production) |
 | | `-env` | `.env` | Path to optional `.env` file |
-| | `-reset-2fa <username>` | | CLI break-glass reset of administrator 2FA and active sessions for `<username>`, then exit |
+| | `-reset-2fa <username>` | | CLI break-glass reset of administrator 2FA, active sessions and API tokens for `<username>`, then exit |
+| `BACKPLANE_URL` | `--url` | | Only for `backplane mcp`, which doesn't read `.env`: address of the running Backplane |
+| `BACKPLANE_TOKEN` | | | Only for `backplane mcp`, which doesn't read `.env`: API token |
 | | `-healthcheck` | | Probe the running instance's `/healthz` endpoint and exit `0` if healthy |
 | | `-version` | | Print version and exit |
 
@@ -177,7 +181,7 @@ An update starts at the click, whichever button you use. It asks for a code only
 
 ### Every Night
 
-Turn on **Update every night** for machines that are always on. From 04:00 (`BACKPLANE_FLEET_UPDATE_AT`, in the time zone `TZ`), Backplane has three hours to check each of them and update it once. The home page names the servers that don't do this yet.
+Turn on **Update every night** for machines that are always on. From 04:00 (`BACKPLANE_FLEET_UPDATE_AT`, in the time zone `TZ`), Backplane has three hours to check each of them and update it once. The home page names the servers that could do this but don't.
 
 * The same rules apply as for a click. Clean AUR version bumps are included if the machine approves them automatically, which is a setting on its page.
 * A machine that is off or busy is tried again every ten minutes. If the window closes first, it waits for the next night or for a click.
@@ -204,7 +208,7 @@ curl -fsS https://backplane.example/join | sudo sh -s -- https://backplane.examp
 
 The code works once, for 15 minutes. A fresh Debian may need `apt install curl sudo` first. The machine then shows up on the home page with its first check running. Nightly updates stay off until you turn them on.
 
-This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` and a package of `tend`, on x86_64. The script asks Backplane whether the machine may join, and then changes four things:
+This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` (in `/usr/bin` or `/usr/local/bin`) and a package of `tend`, on x86_64. The script asks Backplane whether the machine may join, and then changes four things:
 
 | | Debian and Ubuntu | Arch with `arcus` |
 | --- | --- | --- |
@@ -215,7 +219,7 @@ This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` and a 
 
 At the end it prints how to undo this. To read it first, open `/join` in a browser.
 
-**Connect again** in the settings of a machine shows such a line for a machine Backplane already knows. Use it after you reinstalled the machine, to update `tend` on Debian and Ubuntu, or to repair any of the four things. The machine keeps its name, history and settings.
+**Connect again** in the settings of a machine shows such a line for a machine Backplane already knows. Use it after you reinstalled the machine, to update `tend` on Debian and Ubuntu, or to repair any of the four things. Use it too when `arcus` has moved from `/usr/local/bin` to `/usr/bin`, where its package puts it: Backplane finds it there, but the sudo rule still names the old path. The machine keeps its name, history and settings.
 
 Backplane signs in at the address the machine had when it was added, which you can change in its settings. It doesn't read `~/.ssh/config`, so `ProxyJump` and host aliases don't work. It only accepts the host key it has saved for that machine. `BACKPLANE_SSH_KNOWN_HOSTS` is for machines you added before Backplane saved host keys. Keep that file as long as you may go back to an older version, which needs it and can't reach machines that were added later.
 
@@ -229,6 +233,8 @@ Backplane signs in at the address the machine had when it was added, which you c
 
 ## Restoring a Backup
 
+The JSON export leaves passwords and keys out. The addresses that Backplane checks are in it without their sign-in, query and fragment, and links without their sign-in. A key in the path of an address or in the query of a link stays in, because nothing tells it apart. A monitor whose address had to be shortened comes back paused: complete its address, save it, then press **Resume**.
+
 Scheduled and manual snapshots are complete databases in `BACKPLANE_BACKUP_DIR`. Before a new version changes the schema, Backplane also copies the database to `<db>.before-upgrade`, which the previous version can open.
 
 To restore one, stop Backplane, then replace the database and remove its write-ahead files:
@@ -238,7 +244,7 @@ cp data/backups/backplane-snapshot-<stamp>.db data/backplane.db
 rm -f data/backplane.db-wal data/backplane.db-shm
 ```
 
-Keep the file owned by the user Backplane runs as, then start Backplane again. Snapshots contain API keys, webhook URLs, and the 2FA secret, so store them as carefully as a password file.
+Keep the file owned by the user Backplane runs as, then start Backplane again. Snapshots contain API keys, webhook URLs, and the 2FA secret, so store them as carefully as a password file. API tokens that you revoked after the snapshot was made work again, so revoke them once more.
 
 ## Integrations
 
@@ -248,11 +254,53 @@ Configure, edit, and test integrations under **Settings**, **Integrations**:
 * **Proxmox VE**: enter your Proxmox base URL (for example `https://pve.example.local:8006`), the token ID (`user@pam!tokenname`) and the token secret. To see updates, the token needs the role `PVEAuditor` on `/`. Uses `/cluster/resources` for cluster-aware node/VM/LXC discovery (filtering templates) and polls task UPIDs to confirm guest start, graceful shutdown, force stop, and reboot.
 * **TrueNAS (25.04+ / 25.10+)**: enter an `https://` or `wss://` URL (for example `https://nas.example.local`), a user name if it needs one (`auth.login_ex`), and an API key of a user with the role Readonly Admin, which includes updates. Plain `http://`/`ws://` is refused because TrueNAS 25.04+ revokes plaintext API keys. Read-only host info, ZFS pool health/capacity, active alerts of level Warning or higher, and the containers of its apps with their state, image and published ports, via WebSocket JSON-RPC 2.0 (`/api/current`).
 * **Prometheus / `node_exporter` (`/metrics`)**: enter an exporter base URL (for example `http://host.example.local:9100`, auto-appends `/metrics` if omitted), with a user name and password (HTTP Basic Auth) or only a token (Bearer) if it needs one. Works with `node_exporter` and Telegraf's `outputs.prometheus_client`.
-* **SNMP (`v2c` / `v3`)**: enter a host or `host:161`. Choose `v2c` with its community (`public` if you leave it empty), or `v3` with a user name and the protocols and passphrases to sign and encrypt with. Polls system identity, CPU/RAM, temperatures, physical interfaces (`ifXTable` 64-bit counters), PoE (`POWER-ETHERNET-MIB`), LLDP neighbors (`LLDP-MIB`), fixed disks, and UPS telemetry (`UPS-MIB`).
+* **SNMP (`v2c` / `v3`)**: enter a host or `host:161`. Choose `v2c` with its community (`public` if you leave it empty), or `v3` with a user name and the protocols and passphrases to sign and encrypt with. Polls system identity, CPU/RAM, temperatures, physical interfaces (`ifXTable` 64-bit counters), PoE (`POWER-ETHERNET-MIB`, shown on a port only where `BRIDGE-MIB` leaves no doubt which one it is), LLDP neighbors (`LLDP-MIB`, also used for cable suggestions), fixed disks, and UPS telemetry (`UPS-MIB`).
+
+## API and MCP
+
+Scripts read Backplane under `/api/v1` with an API token. Make one under **Account** with your password, or with a two-factor code if changes to security ask for one. You see it once.
+
+```sh
+curl -H "Authorization: Bearer $BACKPLANE_TOKEN" https://backplane.example/api/v1/machines
+```
+
+| Request | Answer |
+|---------|--------|
+| `GET /api/v1/racks`, `/racks/{id}` | Racks with their space, power and weight; one rack with its devices, ports, drives and cables |
+| `GET /api/v1/devices` | Every device, with what its integration reports right now |
+| `GET /api/v1/networks`, `/networks/{id}` | Networks; one network with its addresses |
+| `GET /api/v1/probes` | Monitors with their state and uptime |
+| `GET /api/v1/incidents` | Open incidents |
+| `GET /api/v1/integrations` | Integrations with their last sync and error |
+| `GET /api/v1/machines`, `/machines/{id}` | Machines with their state and pending updates; one machine with its last jobs |
+| `POST /api/v1/machines/{id}/check` | Starts a check of a machine and answers with the job |
+| `POST /api/v1/machines/{id}/preview` | Asks `arcus` on a machine what it would change and answers with the job |
+| `GET /api/v1/jobs/{id}` | A job, with its plan and diffs once a preview has succeeded |
+
+* **What a token may do**: every token reads. Only one that may also preview changes gets the last three requests, because a plan can show files of the machine. No token can change a machine or your settings.
+* **How long it works**: 30 days, 90 days or a year. Changing your password or running `-reset-2fa` revokes all of them. A token keeps working while Backplane is locked.
+* **Answers**: lists are in `items`, and errors are `{"error": "..."}`. A machine that is being changed answers `409` to a check or preview. Asking for the same one again before it is done gives the same job. So does asking within 30 seconds after, unless Backplane has changed the machine or its settings since. Fields may be added to `v1`, but not removed. The passwords and keys that you saved in Backplane are never part of an answer. The target of a web check is only its scheme and host, because the rest can hold a key.
+* **HTTPS**: a token travels with every request, so use one only over HTTPS or on a network you trust.
+
+`backplane mcp` is a server for the [Model Context Protocol](https://modelcontextprotocol.io) on standard input and output. It asks the API of a running Backplane, so it needs the binary and a token, but not the database. Most programs that speak the protocol take a configuration like this:
+
+```json
+{
+  "mcpServers": {
+    "backplane": {
+      "command": "backplane",
+      "args": ["mcp", "--url", "https://backplane.example"],
+      "env": { "BACKPLANE_TOKEN": "bp_..." }
+    }
+  }
+}
+```
+
+Its tools are the requests above. **check_machine** and **preview_machine** wait up to two minutes for their result.
 
 ## Dashboards on a Wall
 
-A dashboard is a page of tiles you choose under **Dashboards**. At first, only you can see it. Turn on **Show it without signing in** to open it at `/d/<slug>` on a rack monitor, a wall display or in an iframe. If you set an access token, the address needs `?token=<value>`. A public dashboard only shows things and never has a control. A tile with containers gives their names and states, not their images or ports. It updates live, and closes at once when you make it private again or change its token.
+A dashboard is a page of tiles you choose under **Dashboards**. At first, only you can see it. Turn on **Show it without signing in** to open it at `/d/<slug>` on a rack monitor, a wall display or in an iframe. If you set an access token, the address needs `?token=<value>`. A public dashboard only shows things and never has a control. A tile with containers gives their names, projects and states, and which host they're on if it shows several, but not their images or ports. It updates live, and closes at once when you make it private again or change its token.
 
 ## Development
 

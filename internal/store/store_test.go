@@ -31,17 +31,23 @@ var emptyDatabase = sync.OnceValues(func() (_ []byte, err error) {
 	return os.ReadFile(path)
 })
 
-func openTestStore(t *testing.T) *Store {
+// migratedDB writes an empty, migrated database for this test and returns its path.
+func migratedDB(t *testing.T) string {
 	t.Helper()
 	db, err := emptyDatabase()
 	if err != nil {
 		t.Fatalf("create test database: %v", err)
 	}
-	dbPath := filepath.Join(t.TempDir(), "test.db")
-	if err := os.WriteFile(dbPath, db, 0o600); err != nil {
+	path := filepath.Join(t.TempDir(), "test.db")
+	if err := os.WriteFile(path, db, 0o600); err != nil {
 		t.Fatalf("create test database: %v", err)
 	}
-	st, err := Open(context.Background(), dbPath)
+	return path
+}
+
+func openTestStore(t *testing.T) *Store {
+	t.Helper()
+	st, err := Open(context.Background(), migratedDB(t))
 	if err != nil {
 		t.Fatalf("open test store: %v", err)
 	}
@@ -53,6 +59,7 @@ func openTestStore(t *testing.T) *Store {
 }
 
 func TestPasswordSessionsAndInitialSetupRace(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -101,6 +108,7 @@ func TestPasswordSessionsAndInitialSetupRace(t *testing.T) {
 }
 
 func TestRackCollisionsShrinkAndOneCablePerPort(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -132,7 +140,7 @@ func TestRackCollisionsShrinkAndOneCablePerPort(t *testing.T) {
 	}
 
 	// Moving full-depth device preserves full face when requested face is "front".
-	if err := st.MoveDeviceInRack(ctx, rk.ID, d1.ID, 6, "front"); err != nil {
+	if err := st.SwapOrMoveDeviceInRack(ctx, rk.ID, d1.ID, 6, 0, "front"); err != nil {
 		t.Fatalf("move d1 1U up (overlapping its own U6 slot): %v", err)
 	}
 	moved, _ := st.GetDevice(ctx, d1.ID)
@@ -175,6 +183,7 @@ func TestRackCollisionsShrinkAndOneCablePerPort(t *testing.T) {
 }
 
 func TestIPAMSiteScopedSortingNextFreeAndConflicts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -262,6 +271,7 @@ func TestIPAMSiteScopedSortingNextFreeAndConflicts(t *testing.T) {
 }
 
 func TestDashboardWidgetResizePreservesRowSpanAndSortOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -285,6 +295,7 @@ func TestDashboardWidgetResizePreservesRowSpanAndSortOrder(t *testing.T) {
 }
 
 func TestDemoSeedIdempotentAndSafe(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -320,6 +331,7 @@ func TestDemoSeedIdempotentAndSafe(t *testing.T) {
 }
 
 func TestSmartRackSwapAndReflow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -386,7 +398,7 @@ func TestSmartRackSwapAndReflow(t *testing.T) {
 	assertPos("1U onto 2U in stack", map[int64]int{patch.ID: 27, sw.ID: 26, udm.ID: 25, srv.ID: 23})
 
 	// 4. Non-adjacent stacks: move server down to U10-11 (gap between U25 and U11), then swap onto switch (U26).
-	if err := st.MoveDeviceInRack(ctx, rk.ID, srv.ID, 10, "front"); err != nil {
+	if err := st.SwapOrMoveDeviceInRack(ctx, rk.ID, srv.ID, 10, 0, "front"); err != nil {
 		t.Fatalf("move server to U10: %v", err)
 	}
 	// Dragging 2U server (U10-11) onto 1U switch (U26) -> server at U25-26, udm shifts DOWN to U24, switch at U11.
@@ -410,6 +422,7 @@ func TestSmartRackSwapAndReflow(t *testing.T) {
 }
 
 func TestSmartRackResizeReflow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -502,6 +515,7 @@ func TestSmartRackResizeReflow(t *testing.T) {
 }
 
 func TestRackMonitorsShelvesAndHostedDevices(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -683,6 +697,7 @@ func TestRackMonitorsShelvesAndHostedDevices(t *testing.T) {
 }
 
 func TestUpdateCableAndPortOccupancy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -784,6 +799,7 @@ func TestUpdateCableAndPortOccupancy(t *testing.T) {
 }
 
 func TestPatchPanelFrontAndRearAndPortSides(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -903,8 +919,9 @@ func TestPatchPanelFrontAndRearAndPortSides(t *testing.T) {
 }
 
 func TestSyncDeviceHardwareFromLivePortsAndDrives(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := Open(ctx, filepath.Join(t.TempDir(), "hw.db"))
+	st, err := Open(ctx, migratedDB(t))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -937,9 +954,9 @@ func TestSyncDeviceHardwareFromLivePortsAndDrives(t *testing.T) {
 	}
 
 	// Add one manual drive to verify auto-sync preserves manual drives cleanly.
-	if _, err := st.CreateDeviceDrive(ctx, rk.ID, srv.ID, DeviceDrive{
+	if _, err := st.CreateDeviceDrivesBatch(ctx, rk.ID, srv.ID, DeviceDrive{
 		Name: "backup-usb", DriveType: "hdd", SizeBytes: 4_000_000_000_000, Source: "manual",
-	}); err != nil {
+	}, 1); err != nil {
 		t.Fatalf("create manual drive: %v", err)
 	}
 
@@ -1003,6 +1020,7 @@ func TestSyncDeviceHardwareFromLivePortsAndDrives(t *testing.T) {
 }
 
 func TestSeedBuiltinsRefreshesBuiltinTemplatesWithoutTouchingCustom(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -1059,6 +1077,7 @@ func TestSeedBuiltinsRefreshesBuiltinTemplatesWithoutTouchingCustom(t *testing.T
 }
 
 func TestBlueprintModeDuplicateAndBatchPortsDrives(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -1120,9 +1139,9 @@ func TestBlueprintModeDuplicateAndBatchPortsDrives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create hosted modem: %v", err)
 	}
-	if _, err := st.CreateDeviceDrive(ctx, liveRk.ID, modem.ID, DeviceDrive{
+	if _, err := st.CreateDeviceDrivesBatch(ctx, liveRk.ID, modem.ID, DeviceDrive{
 		Name: "nvme0n1", DriveType: "nvme", SizeBytes: 1_000_000_000_000, Source: "auto",
-	}); err != nil {
+	}, 1); err != nil {
 		t.Fatalf("create auto drive: %v", err)
 	}
 
@@ -1332,7 +1351,7 @@ func TestBlueprintModeDuplicateAndBatchPortsDrives(t *testing.T) {
 	if err := st.UpdateRack(ctx, liveRkUpd); err == nil || !strings.Contains(err.Error(), "already mounted") {
 		t.Fatalf("expected UpdateRack(mode=live) to reject duplicate binding conflict, got %v", err)
 	}
-	if err := st.DeleteDevice(ctx, dupSW.ID); err != nil {
+	if err := st.DeleteDeviceInRack(ctx, otherLive.ID, dupSW.ID); err != nil {
 		t.Fatalf("delete duplicate device: %v", err)
 	}
 	if err := st.SetRackMode(ctx, liveRk.ID, "live"); err != nil {
@@ -1401,7 +1420,7 @@ func TestBlueprintModeDuplicateAndBatchPortsDrives(t *testing.T) {
 		t.Fatalf("reconcile live switch MAC: %v", err)
 	}
 	// Delete legacy duplicate on otherLive first so we can cleanly toggle liveRk Blueprint <-> Live.
-	_ = st.DeleteDevice(ctx, legacyDev.ID)
+	_ = st.DeleteDeviceInRack(ctx, otherLive.ID, legacyDev.ID)
 
 	// Manual "reserved" IP linked to a planned Blueprint switch MUST stay protected & flag conflicts!
 	if err := st.CreateIPAllocation(ctx, IPAllocation{

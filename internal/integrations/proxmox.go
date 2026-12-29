@@ -118,14 +118,14 @@ func (p *ProxmoxProvider) doJSON(ctx context.Context, client *http.Client, cfg s
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+"/api2/json"+path, nil)
 	if err != nil {
-		return 0, fmt.Errorf("create proxmox request: %w", err)
+		return 0, fmt.Errorf("create proxmox request: %w", store.WithoutURL(err))
 	}
 	req.Header.Set("Authorization", proxmoxAuthHeader(cfg))
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("proxmox %s %s: %w", method, path, err)
+		return 0, fmt.Errorf("proxmox %s %s: %w", method, path, store.WithoutURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 

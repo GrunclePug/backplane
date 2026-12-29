@@ -101,7 +101,7 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 
-	shown := cmp.Or(store.BareURL(endpoint), cfg.Name)
+	shown := cmp.Or(store.HostURL(endpoint), cfg.Name)
 	resp, err := client.Do(req)
 	if err != nil {
 		return store.SnapshotPayload{}, fmt.Errorf("scrape %s: %w", shown, store.WithoutURL(err))
@@ -109,8 +109,8 @@ func (p *PrometheusProvider) Poll(ctx context.Context, client *http.Client, cfg 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return store.SnapshotPayload{}, fmt.Errorf("scrape %s returned %d: %s", shown, resp.StatusCode, strings.TrimSpace(string(raw)))
+		// The page that comes with it often repeats the whole address, so it stays out.
+		return store.SnapshotPayload{}, fmt.Errorf("scrape %s returned %d %s", shown, resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 
 	samples, err := parsePromText(io.LimitReader(resp.Body, 16<<20))

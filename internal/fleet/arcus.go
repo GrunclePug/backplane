@@ -16,8 +16,10 @@ import (
 )
 
 const (
-	// ArcusBinary is the fixed remote arcus executable path invoked over SSH.
-	ArcusBinary = "/usr/local/bin/arcus"
+	// ArcusBinaryPackage is where a package puts arcus.
+	ArcusBinaryPackage = "/usr/bin/arcus"
+	// ArcusBinaryLocal is where arcus is when it was installed without a package.
+	ArcusBinaryLocal = "/usr/local/bin/arcus"
 	// MaxJobLogBytes caps stdout/stderr stored per fleet job in SQLite.
 	MaxJobLogBytes = 256 << 10 // 256 KiB
 )
@@ -200,12 +202,21 @@ func ParseArcusPreview(stdout string) (ArcusPreview, error) {
 	return p, nil
 }
 
-// BuildStatusCmd returns the fixed remote command for `arcus status -json`.
-func BuildStatusCmd(probeSudo bool) string {
-	if probeSudo {
-		return ArcusBinary + " status -json -probe-sudo"
+// ArcusProbeOrderFor returns the paths to try for arcus on a host: the one where it was last first.
+// They are the only ones Backplane ever starts it from.
+func ArcusProbeOrderFor(lastBin string) [2]string {
+	if lastBin == ArcusBinaryLocal {
+		return [2]string{ArcusBinaryLocal, ArcusBinaryPackage}
 	}
-	return ArcusBinary + " status -json"
+	return [2]string{ArcusBinaryPackage, ArcusBinaryLocal}
+}
+
+// BuildStatusArgs returns the fixed arguments for `arcus status -json`.
+func BuildStatusArgs(probeSudo bool) string {
+	if probeSudo {
+		return "status -json -probe-sudo"
+	}
+	return "status -json"
 }
 
 // ValidateActionTarget validates an arcus action and its target operand.
@@ -230,12 +241,12 @@ func ValidateActionTarget(action, target string, force bool) error {
 	}
 }
 
-// BuildPreviewCmd returns the validated remote command for a dry-run JSON preview.
-func BuildPreviewCmd(action, target string, force bool) (string, error) {
+// BuildPreviewArgs returns the validated arcus arguments for a dry-run JSON preview.
+func BuildPreviewArgs(action, target string, force bool) (string, error) {
 	if err := ValidateActionTarget(action, target, force); err != nil {
 		return "", err
 	}
-	parts := []string{ArcusBinary, action, "-n", "-json"}
+	parts := []string{action, "-n", "-json"}
 	if force && action != "on" {
 		parts = append(parts, "-f")
 	}
@@ -245,15 +256,15 @@ func BuildPreviewCmd(action, target string, force bool) (string, error) {
 	return strings.Join(parts, " "), nil
 }
 
-// BuildApplyCmd returns the validated remote command for a preview-bound non-interactive mutation.
-func BuildApplyCmd(action, target, planHash string, force bool) (string, error) {
+// BuildApplyArgs returns the validated arcus arguments for a preview-bound non-interactive mutation.
+func BuildApplyArgs(action, target, planHash string, force bool) (string, error) {
 	if err := ValidateActionTarget(action, target, force); err != nil {
 		return "", err
 	}
 	if err := store.ValidateHexSHA(planHash, 64); err != nil {
 		return "", fmt.Errorf("invalid plan_hash: %w", err)
 	}
-	parts := []string{ArcusBinary, action, "-non-interactive", "-plan-hash", bpssh.ShellQuote(planHash)}
+	parts := []string{action, "-non-interactive", "-plan-hash", bpssh.ShellQuote(planHash)}
 	if force && action != "on" {
 		parts = append(parts, "-f")
 	}

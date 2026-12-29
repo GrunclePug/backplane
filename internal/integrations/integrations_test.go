@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/grunclepug/backplane/internal/events"
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/store/storetest"
 )
 
 func TestUniFiV1PaginationSFPPlusPartialErrorsAndClassicEnrichment(t *testing.T) {
@@ -452,6 +454,11 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 				switch apps.Load() {
 				case "gone":
 					return
+				case "RUNNING", "UNCONFIGURED", "STOPPED":
+					respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[]}`, req.ID)
+				case "flood":
+					app := `{"name":"a","state":"STOPPED"}`
+					respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[%s]}`, req.ID, app+strings.Repeat(","+app, maxContainers))
 				case "refused":
 					respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32001,"message":"Method call error","data":{"error":13,"errname":"EACCES","reason":"Not authorized"}}}`, req.ID)
 				case "broken":
@@ -464,6 +471,8 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 							{"service_name":"db","image":"postgres:18","state":"crashed","port_config":[]}]}},
 						{"name":"wiki","state":"STOPPED","active_workloads":{"container_details":[]}}]}`, req.ID)
 				}
+			case "docker.status":
+				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"status":%q,"description":""}}`, req.ID, apps.Load())
 			default:
 				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32601,"message":"Method not found"}}`, req.ID)
 			}
@@ -520,7 +529,7 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 	for _, tt := range []struct {
 		mode              string
 		containers, fault int
-	}{{"refused", 0, 0}, {"broken", 3, 1}, {"gone", 3, 1}} {
+	}{{"refused", 0, 0}, {"broken", 3, 1}, {"gone", 3, 1}, {"RUNNING", 0, 0}, {"UNCONFIGURED", 0, 0}, {"STOPPED", 3, 1}, {"flood", 3, 1}} {
 		apps.Store(tt.mode)
 		got, err := tn.Poll(context.Background(), nil, store.Integration{
 			ID: 3, SiteID: 1, Kind: "truenas", BaseURL: tnSrv.URL, APIKey: "1-secret", InsecureTLS: true,
@@ -612,7 +621,9 @@ func writeServerWSFrame(w *bufio.Writer, fin bool, op byte, payload []byte) erro
 
 func TestManagerLiveStoreAuditIntentAndDemoActions(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "mgr.db"))
+	path := filepath.Join(t.TempDir(), "mgr.db")
+	storetest.Create(t, path)
+	st, err := store.Open(ctx, path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -960,5 +971,63 @@ func TestUniFiWatchEventsWebSocket(t *testing.T) {
 func TestWOLValidation(t *testing.T) {
 	if err := SendWOL("not-a-mac", "127.0.0.1:9"); err == nil {
 		t.Fatal("expected error for invalid MAC")
+	}
+}
+
+func TestPollErrorsHideTheAddress(t *testing.T) {
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	host := strings.TrimPrefix(gone.URL, "http://")
+	for _, base := range []string{
+		"http://user:s3cret@" + host + "/?key=s3cret",
+		"http://user:s3%zzcret@" + host,
+		"http://user:s3cret@" + host + ":bad",
+		"user:s3cret@" + host,
+		"s3cret:x@" + host,
+		"http://s3cret.invalid/x@" + host,
+	} {
+		for kind, p := range map[string]Provider{
+			"unifi": &UniFiProvider{}, "proxmox": &ProxmoxProvider{}, "snmp": newSNMPProvider(),
+			"truenas": &TrueNASProvider{}, "prometheus": newPrometheusProvider(),
+		} {
+			m := &Manager{providers: map[string]Provider{kind: p}}
+			cfg := store.Integration{Name: "nas", Kind: kind, BaseURL: base, APIKey: "k", LocalUsername: "u", LocalPassword: "p"}
+			if _, err := m.TestConnection(t.Context(), cfg); err == nil || strings.Contains(err.Error(), "cret") {
+				t.Errorf("%s, %s: error = %v, want one without the password and the key", kind, base, err)
+			}
+			if w := (&integrationWorker{cfg: cfg, updates: newUpdateWatch(t.Context(), p, cfg)}); w.updates != nil {
+				m.askUpdates(w)
+				if s := w.updates.systems[0]; s.Problem == "" || strings.Contains(s.Problem+s.Page, "cret") {
+					t.Errorf("updates of %s, %s: %+v, want a problem without the password and the key", kind, base, s)
+				}
+			}
+			if kind != "unifi" {
+				continue
+			}
+			_, err := (&UniFiProvider{}).loginClassic(t.Context(), http.DefaultClient, cfg, "")
+			cs := &classicSession{root: unifiRootURL(base)}
+			for _, err := range []error{err, cs.do(t.Context(), http.DefaultClient, http.MethodGet, "/x", nil, nil)} {
+				if err == nil || strings.Contains(store.SafeReason(base, err).Error(), "cret") {
+					t.Errorf("classic login, %s: error = %v, want one without the password and the key", base, err)
+				}
+			}
+		}
+	}
+}
+
+func TestSafeReasonSaysWhatHelps(t *testing.T) {
+	refused := errors.New("connection refused")
+	for _, tc := range []struct{ kind, base, want string }{
+		{"prometheus", "user:pw@192.0.2.1:9100", "connection refused"},
+		{"prometheus", "192.0.2.1:9100", "connection refused"},
+		{"unifi", "https://user:pw@192.0.2.1", "connection refused"},
+		{"proxmox", "192.0.2.1:8006", "the address has to start with https://"},
+		{"truenas", "s3cret:x@192.0.2.1", "the address has to start with https://"},
+		{"snmp", "192.0.2.1:161", "connection refused"},
+		{"unifi", "", "connection refused"},
+	} {
+		if got := safeReason(store.Integration{Kind: tc.kind, BaseURL: tc.base}, refused); got.Error() != tc.want {
+			t.Errorf("%s, %q: %q, want %q", tc.kind, tc.base, got, tc.want)
+		}
 	}
 }

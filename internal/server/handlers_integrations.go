@@ -121,7 +121,7 @@ func (s *Server) handleCreateIntegration(w http.ResponseWriter, r *http.Request)
 		redirectWithMsg(w, r, "/integrations", "err", err.Error())
 		return
 	}
-	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_integration", it.Kind, it.Name, it.BaseURL, "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_integration", it.Kind, it.Name, store.SafeAddress(it.BaseURL), "ok")
 
 	syncErr := s.ints.SyncOne(r.Context(), it)
 	s.ints.ReloadIntegration(r.Context(), it.ID)
@@ -186,7 +186,7 @@ func (s *Server) handleUpdateIntegration(w http.ResponseWriter, r *http.Request)
 		redirectWithMsg(w, r, "/integrations", "err", err.Error())
 		return
 	}
-	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_integration", existing.Kind, r.FormValue("name"), r.FormValue("base_url"), "ok")
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "update_integration", existing.Kind, r.FormValue("name"), store.SafeAddress(r.FormValue("base_url")), "ok")
 	s.ints.ReloadIntegration(r.Context(), id)
 	redirectWithMsg(w, r, "/integrations", "ok", "Saved "+r.FormValue("name"))
 }

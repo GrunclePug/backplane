@@ -138,6 +138,9 @@ func (s *Server) handleImportConfigJSON(w http.ResponseWriter, r *http.Request) 
 	if summary.RedactedIntegrations > 0 {
 		msg += fmt.Sprintf(" Integrations that are off until you enter their keys: %d.", summary.RedactedIntegrations)
 	}
+	if summary.RedactedProbes > 0 {
+		msg += fmt.Sprintf(" Monitors that are off: %d. Complete their address and save it, then press Resume.", summary.RedactedProbes)
+	}
 	if safetySnap != "" {
 		msg += " The backup from before is " + safetySnap + "."
 	}

@@ -50,6 +50,25 @@ func (m homeMachine) off() bool {
 	return m.Snapshot != nil && !m.Snapshot.Reachable && !m.Snapshot.Answered
 }
 
+// homeMachines works out what can be done on each machine.
+func homeMachines(in homeInput) []homeMachine {
+	missed := map[int64]bool{}
+	for _, a := range in.incidents {
+		if id, update := fleetIncident(a.SourceKey); update {
+			missed[id] = true
+		}
+	}
+	out := make([]homeMachine, 0, len(in.hosts))
+	for _, h := range in.hosts {
+		var live *fleet.LiveStageProgress
+		if p, ok := in.live[h.Host.ID]; ok {
+			live = &p
+		}
+		out = append(out, homeMachine{h, fleet.EvaluateHost(h, in.approved, live), in.runs[h.Host.ID], missed[h.Host.ID]})
+	}
+	return out
+}
+
 // buildHome turns the state on record into decisions and one line per machine.
 func buildHome(in homeInput) views.HomeData {
 	in.now = in.now.Local()
@@ -57,18 +76,8 @@ func buildHome(in homeInput) views.HomeData {
 
 	var machines []homeMachine
 	var checked []store.ManagedHostWithStatus // those whose AUR changes can be asked about
-	missed := map[int64]bool{}
-	for _, a := range in.incidents {
-		if id, update := fleetIncident(a.SourceKey); update {
-			missed[id] = true
-		}
-	}
-	for _, h := range in.hosts {
-		var live *fleet.LiveStageProgress
-		if p, ok := in.live[h.Host.ID]; ok {
-			live = &p
-		}
-		m := homeMachine{h, fleet.EvaluateHost(h, in.approved, live), in.runs[h.Host.ID], missed[h.Host.ID]}
+	for _, m := range homeMachines(in) {
+		h := m.ManagedHostWithStatus
 		data.Machines = append(data.Machines, machineLine(m, in.now, in.next))
 		if h.Host.Enabled && h.Host.RackMode != "blueprint" {
 			machines = append(machines, m)
@@ -287,7 +296,7 @@ func askBlocked(m homeMachine, now time.Time) (views.HomeAsk, bool) {
 		}
 		ask.Title = "Backplane can't check " + name + ": tend doesn't answer"
 		ask.Detail = "The machine isn't updated until this works. To see why, run tend check on it."
-	case !v.HasTend && (m.Snapshot.Busy || m.Snapshot.TendLockHeld):
+	case !v.HasTend && (m.Snapshot.Busy || m.Snapshot.TendLockHeld || m.Snapshot.TendUnknown):
 		return ask, false // the check didn't get as far as tend
 	case !v.HasTend:
 		ask.Title = name + " can't be updated: tend isn't installed"
@@ -715,7 +724,8 @@ func byClick(machines []homeMachine, now time.Time) string {
 		if m.nightly() || !m.v.HasTend || !m.Host.AllowRemoteApply || m.Host.NeedsReconcile || byHand(m.v) || machineForm(m) != "" {
 			continue
 		}
-		if _, blocked := askBlocked(m, now); !blocked { // that comes first
+		// What keeps a machine from being checked or updated comes first. One that is off can wait.
+		if _, blocked := askBlocked(m, now); !blocked && (m.reachable() || m.off()) {
 			names = append(names, m.Host.Name)
 		}
 	}

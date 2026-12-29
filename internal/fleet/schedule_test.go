@@ -114,7 +114,7 @@ func (l *lab) add(name string, set func(*machine)) *machine {
 	if err := l.st.SetHostAutoUpdate(ctx, h.ID, true); err != nil {
 		l.t.Fatal(err)
 	}
-	j, err := l.c.EnqueueRefresh(ctx, h.ID, "admin", "", true)
+	j, err := l.c.EnqueueRefresh(ctx, h.ID, "admin", true)
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 	case see.off || isRun && see.dropsRun:
 	case isRun:
 		m.runs, m.cmds = append(m.runs, time.Now()), append(m.cmds, cmd)
-	case strings.HasPrefix(cmd, ArcusBinary+" status"):
+	case strings.HasPrefix(cmd, ArcusBinaryLocal+" status"):
 		m.checks = append(m.checks, time.Now())
 	}
 	l.mu.Unlock()
@@ -206,13 +206,13 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 			l.change(m, func(m *machine) { m.packages = 0 })
 		}
 		return reply(rep)
-	case strings.HasPrefix(cmd, ArcusBinary+" status"):
+	case strings.HasPrefix(cmd, ArcusBinaryLocal+" status"):
 		time.Sleep(see.checkTakes)
 		if see.noArcus {
 			return fail("arcus: bad config")
 		}
 		if see.bare {
-			return bpssh.ExecResult{ExitCode: 127, Stderr: "sh: 1: " + ArcusBinary + ": not found"}, errors.New("exit status 127")
+			return bpssh.ExecResult{ExitCode: 127, Stderr: "sh: 1: " + ArcusBinaryLocal + ": not found"}, errors.New("exit status 127")
 		}
 		return reply(ArcusStatus{SchemaVersion: 1, ArcusVersion: "0.22.0", Busy: see.arcusBusy,
 			Dot: DotStatus{Tracked: true, RepoRoot: "/opt/dot", Branch: "master", Commit: testSHA, Dirty: see.dirty}})
@@ -350,6 +350,7 @@ func nightAt(t *testing.T, name string, at time.Duration, fn func(l *lab)) {
 }
 
 func TestNightlyUpdate(t *testing.T) {
+	t.Parallel()
 	night(t, "once a night, also with nothing to install", func(l *lab) {
 		a := l.add("a", nil)
 		b := l.add("b", func(m *machine) { m.packages = 0 }) // tend has steps of its own
@@ -426,6 +427,53 @@ func TestNightlyUpdate(t *testing.T) {
 		l.at(30 * time.Minute)
 		l.wantRuns(tend, "12m0s")
 		l.wantRuns(arcus, "12m0s")
+	})
+
+	night(t, "a script that keeps checking a machine doesn't hold up its update", func(l *lab) {
+		a := l.add("a", nil)
+		l.change(a, func(m *machine) { m.checkTakes = 40 * time.Second })
+		l.start()
+		ctx, stop := context.WithCancel(l.t.Context())
+		defer stop()
+		go func() {
+			for ctx.Err() == nil {
+				j, err := l.c.EnqueueRefresh(ctx, a.id, "api:script", false)
+				for err == nil && j.IsActiveStatus() {
+					time.Sleep(time.Second)
+					j, err = l.st.GetFleetJob(ctx, j.ID)
+				}
+			}
+		}()
+		l.at(10 * time.Minute)
+		if len(l.seen(a).runs) != 1 {
+			l.t.Errorf("%s was updated at %q in the first 10 minutes", a.name, l.offsets(l.seen(a).runs))
+		}
+		l.wantIncident("update", "")
+	})
+
+	night(t, "a job of a script doesn't stop the hourly check, nor the one after waking up", func(l *lab) {
+		a := l.add("a", nil)
+		b := l.add("b", func(m *machine) { m.off = true })
+		for _, m := range []*machine{a, b} {
+			if err := l.st.SetHostAutoUpdate(l.t.Context(), m.id, false); err != nil {
+				l.t.Fatal(err)
+			}
+			if _, err := l.st.CreateFleetJob(l.t.Context(), store.FleetJob{HostID: m.id, Kind: "preview", Actor: "api:script", Status: "running"}); err != nil {
+				l.t.Fatal(err)
+			}
+			l.change(m, func(m *machine) { m.checks = nil })
+		}
+		l.start()
+		l.at(20 * time.Minute)
+		l.change(b, func(m *machine) { m.off = false })
+		l.at(25 * time.Minute)
+		if len(l.seen(b).checks) != 1 {
+			l.t.Errorf("b woke up and was checked at %q", l.offsets(l.seen(b).checks))
+		}
+		l.at(90 * time.Minute)
+		if len(l.seen(a).checks) == 0 {
+			l.t.Error("a wasn't checked for an hour and a half")
+		}
 	})
 
 	night(t, "one that is busy when the dotfiles are tried again gets its turn too", func(l *lab) {
@@ -639,9 +687,10 @@ func TestNightlyUpdate(t *testing.T) {
 
 // Only tend can be asked on a machine without arcus, so everything hangs on its answer.
 func TestMachineWithoutArcus(t *testing.T) {
+	t.Parallel()
 	check := func(l *lab, m *machine) (store.FleetJob, store.ManagedHostSnapshot) {
 		l.t.Helper()
-		j, err := l.c.EnqueueRefresh(l.t.Context(), m.id, "admin", "", true)
+		j, err := l.c.EnqueueRefresh(l.t.Context(), m.id, "admin", true)
 		if err != nil {
 			l.t.Fatal(err)
 		}
@@ -662,7 +711,7 @@ func TestMachineWithoutArcus(t *testing.T) {
 		l.at(30 * time.Minute)
 		l.wantRuns(m, "1m0s")
 		if v := l.verdict(m); v.State != "clean" || v.PackagesCount != 0 {
-			l.t.Errorf("after the update: %s, %s", v.State, v.ChangesSummary)
+			l.t.Errorf("after the update: %s", v.State)
 		}
 		l.wantIncident("update", "")
 	})
@@ -714,7 +763,7 @@ func TestCheckSavesHostKey(t *testing.T) {
 	}
 	for _, want := range []string{"", key} {
 		asked = nil
-		j, err := c.EnqueueRefresh(t.Context(), h.ID, "admin", "", false)
+		j, err := c.EnqueueRefresh(t.Context(), h.ID, "admin", false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -729,6 +778,7 @@ func TestCheckSavesHostKey(t *testing.T) {
 }
 
 func TestNightlyUpdateAfterRestart(t *testing.T) {
+	t.Parallel()
 	night(t, "a finished run isn't repeated", func(l *lab) {
 		a := l.add("a", nil)
 		stop := l.start()
@@ -791,6 +841,7 @@ func TestNightlyUpdateAfterRestart(t *testing.T) {
 
 // The machine Backplane runs on may restart it, which would cut off every other update.
 func TestOwnMachineUpdatesAlone(t *testing.T) {
+	t.Parallel()
 	night(t, "while others are checked, wake up or update", func(l *lab) {
 		own := l.add("own", nil)
 		h, err := l.st.GetManagedHost(l.t.Context(), own.id)
@@ -846,6 +897,7 @@ func TestOwnMachineUpdatesAlone(t *testing.T) {
 }
 
 func TestUpdateByClick(t *testing.T) {
+	t.Parallel()
 	night(t, "of a machine that has just been turned off", func(l *lab) {
 		a := l.add("a", nil)
 		if err := l.st.SetHostAutoUpdate(l.t.Context(), a.id, false); err != nil {
@@ -879,7 +931,7 @@ func TestUpdateByClick(t *testing.T) {
 		night(t, "while the machine is being checked, "+name, func(l *lab) {
 			m := l.add("a", nil)
 			l.change(m, func(m *machine) { tt.change(m); m.checkTakes = 10 * time.Second })
-			if _, err := l.c.EnqueueRefresh(l.t.Context(), m.id, store.ActorPoller, "", false); err != nil {
+			if _, err := l.c.EnqueueRefresh(l.t.Context(), m.id, store.ActorPoller, false); err != nil {
 				l.t.Fatal(err)
 			}
 			time.Sleep(5 * time.Second)
@@ -952,7 +1004,7 @@ func TestUpdateByClick(t *testing.T) {
 		time.Sleep(5 * time.Minute)
 		refused("after a check that found it running")
 		l.change(own, func(m *machine) { m.checkTakes = 30 * time.Second })
-		if _, err := l.c.EnqueueRefresh(l.t.Context(), own.id, store.ActorPoller, "", false); err != nil {
+		if _, err := l.c.EnqueueRefresh(l.t.Context(), own.id, store.ActorPoller, false); err != nil {
 			l.t.Fatal(err)
 		}
 		time.Sleep(10 * time.Second)
@@ -986,7 +1038,7 @@ func TestUpdateByClick(t *testing.T) {
 	night(t, "while the machine is being checked", func(l *lab) {
 		a := l.add("a", nil)
 		l.change(a, func(m *machine) { m.checkTakes = 30 * time.Second })
-		if _, err := l.c.EnqueueRefresh(l.t.Context(), a.id, store.ActorPoller, "", false); err != nil {
+		if _, err := l.c.EnqueueRefresh(l.t.Context(), a.id, store.ActorPoller, false); err != nil {
 			l.t.Fatal(err)
 		}
 		begin := time.Now()
@@ -1010,6 +1062,7 @@ func TestUpdateByClick(t *testing.T) {
 }
 
 func TestBackgroundChecks(t *testing.T) {
+	t.Parallel()
 	night(t, "every hour, and soon after a machine wakes up", func(l *lab) {
 		a := l.add("a", nil)
 		pc := l.add("pc", nil)
@@ -1043,7 +1096,7 @@ func TestBackgroundChecks(t *testing.T) {
 		b := l.add("b", nil)
 		off := l.add("off", nil)
 		l.change(off, func(m *machine) { m.off = true })
-		j, err := l.c.EnqueueRefresh(l.t.Context(), off.id, "admin", "", false)
+		j, err := l.c.EnqueueRefresh(l.t.Context(), off.id, "admin", false)
 		if err != nil {
 			l.t.Fatal(err)
 		}
@@ -1064,6 +1117,7 @@ func TestBackgroundChecks(t *testing.T) {
 }
 
 func TestProblems(t *testing.T) {
+	t.Parallel()
 	night(t, "a missed window is reported until an update has run", func(l *lab) {
 		a := l.add("a", nil)
 		l.change(a, func(m *machine) { m.off = true })

@@ -51,6 +51,9 @@ func TestContainersTile(t *testing.T) {
 	if !strings.Contains(page, "ai </span>") || strings.Contains(page, "nas-01") {
 		t.Errorf("want the project and no host: %s", page)
 	}
+	if page := render(web, store.LiveContainer{Host: "nas-01", Name: "never", State: "created"}); strings.Index(page, "never") > strings.Index(page, "tailscale") {
+		t.Errorf("one that never started comes last: %s", page)
+	}
 	db.Host = "nas-02"
 	if page := render(web, db); !strings.Contains(page, "ai on nas-01") || !strings.Contains(page, "on nas-02") {
 		t.Errorf("two hosts can't be told apart: %s", page)
