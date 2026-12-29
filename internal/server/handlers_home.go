@@ -20,6 +20,12 @@ func (s *Server) homeAsks(ctx context.Context) (in homeInput, err error) {
 	if in.hosts, err = s.store.ListManagedHostsWithStatus(ctx); err != nil {
 		return in, err
 	}
+	in.guests = map[int64]store.LiveGuest{}
+	for _, h := range in.hosts {
+		if g := s.liveGuest(h.Host); g != nil {
+			in.guests[h.Host.ID] = *g
+		}
+	}
 	if in.actions, err = s.store.ListLatestActions(ctx); err != nil {
 		return in, err
 	}
@@ -196,6 +202,7 @@ func (s *Server) handleFleetUpdate(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		v := fleet.EvaluateHost(h, approved, nil)
+		noUpdateWhileDown(&v, s.liveGuest(h.Host))
 		if form := machineForm(homeMachine{ManagedHostWithStatus: h, v: v}); form != "" && r.FormValue("safe") != "" {
 			left = append(left, h.Host.Name+": it's a "+form)
 			continue

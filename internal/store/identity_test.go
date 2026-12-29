@@ -116,6 +116,11 @@ var undoMigration = map[int][]string{
 		`ALTER TABLE managed_host_snapshots ADD COLUMN tend_t3_restart_pending INTEGER NOT NULL DEFAULT 0`,
 	},
 	19: {`DROP TABLE api_tokens`},
+	20: {
+		`DROP INDEX idx_managed_hosts_guest`,
+		`ALTER TABLE managed_hosts DROP COLUMN guest_integration_id`,
+		`ALTER TABLE managed_hosts DROP COLUMN guest_vmid`,
+	},
 }
 
 // stepBack gives the database the schema it had at an earlier version.

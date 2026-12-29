@@ -197,7 +197,7 @@ func TestTypedActionsValidationAndTelemetryJSON(t *testing.T) {
 	}
 
 	// Valid bound VM shutdown + force stop succeed and audit to ok.
-	okVM := url.Values{"vmid": {"101"}, "op": {"vm_stop"}}
+	okVM := url.Values{"vmid": {"101"}, "op": {"vm_stop"}, "runs_on": {fmt.Sprintf("guest:%d:101", *pveDev.IntegrationID)}}
 	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(pveDev.ID, 10)+"/vm", strings.NewReader(okVM.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(sessCookie)

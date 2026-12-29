@@ -557,7 +557,7 @@ templ accountTOTPRules(data AccountViewData) {
 			<ul class="asks">
 				@totpRule("totp_on_login", "To sign in", "After your password.", data.TOTPOnLogin)
 				@totpRule("totp_on_unlock", "To unlock", "Then your PIN and password no longer unlock Backplane.", data.TOTPOnUnlock)
-				@totpRule("totp_on_fleet", "To change a machine", "Before an update, an approval, a restart or a change to its setup. Nightly updates ask once, when you turn them on.", data.TOTPOnFleet)
+				@totpRule("totp_on_fleet", "To change a machine", "Before an update, an approval, a restart or a change to its setup, and before you turn a virtual machine on or off. Nightly updates ask once, when you turn them on.", data.TOTPOnFleet)
 				@totpRule("totp_on_sensitive", "To change security or download the database", "Before you change your PIN, make an API token, loosen one of these rules or download a complete backup.", data.TOTPOnSensitive)
 			</ul>
 		</fieldset>
