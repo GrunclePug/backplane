@@ -52,7 +52,9 @@ func (s *Server) handleClientsPage(w http.ResponseWriter, r *http.Request) {
 			if plist, err := s.store.ListDevicePorts(r.Context(), d.ID); err == nil {
 				pm := make(map[int]store.DevicePort, len(plist))
 				for _, p := range plist {
-					pm[p.PortIdx] = p
+					if p.Kind != "power" {
+						pm[p.PortIdx] = p
+					}
 				}
 				portsByDev[d.ID] = pm
 			}

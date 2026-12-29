@@ -81,10 +81,11 @@ func (s *Store) SyncDeviceHardwareFromLive(ctx context.Context, deviceID int64, 
 	defer func() { _ = tx.Rollback() }()
 
 	var rackMode string
+	var dev Device
 	if err := tx.QueryRowContext(ctx,
-		`SELECT r.mode FROM devices d JOIN racks r ON r.id = d.rack_id WHERE d.id = ?`,
+		`SELECT r.mode, d.category FROM devices d JOIN racks r ON r.id = d.rack_id WHERE d.id = ?`,
 		deviceID,
-	).Scan(&rackMode); err != nil {
+	).Scan(&rackMode, &dev.Category); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, ErrNotFound
 		}
@@ -151,10 +152,14 @@ func (s *Store) SyncDeviceHardwareFromLive(ctx context.Context, deviceID int64, 
 			}
 
 			// Inherit prevailing face for newly inserted ports (e.g. if server ports were moved to Rear).
+			// Power supplies are at the rear whatever side the network is on.
 			frontCnt, rearCnt, bothCnt := 0, 0, 0
 			existingByIdx := make(map[int]DevicePort, len(existing))
 			for _, p := range existing {
 				existingByIdx[p.PortIdx] = p
+				if p.Kind == "power" {
+					continue
+				}
 				switch p.Face {
 				case "rear":
 					rearCnt++
@@ -204,6 +209,10 @@ func (s *Store) SyncDeviceHardwareFromLive(ctx context.Context, deviceID int64, 
 			}
 
 			// 2. Update matched ports and insert any newly discovered ports.
+			free := cleanLive[len(cleanLive)-1].PortIdx
+			for idx := range existingByIdx {
+				free = max(free, idx)
+			}
 			for _, lp := range cleanLive {
 				newName := strings.TrimSpace(lp.Name)
 				if newName == "" {
@@ -213,10 +222,19 @@ func (s *Store) SyncDeviceHardwareFromLive(ctx context.Context, deviceID int64, 
 				liveSpeed := max(lp.MaxSpeedMbps, lp.SpeedMbps)
 				livePoE := lp.PoEEnabled || lp.PoEActive
 
-				if ep, ok := existingByIdx[lp.PortIdx]; ok {
-					if ep.Kind == "power" {
+				ep, ok := existingByIdx[lp.PortIdx]
+				if ok && ep.Kind == "power" {
+					if dev.GivesPower() {
 						continue
 					}
+					// The index of an outlet is its number, but a power supply can make room.
+					free++
+					if _, err := tx.ExecContext(ctx, `UPDATE device_ports SET port_idx = ? WHERE id = ?`, free, ep.ID); err != nil {
+						return false, fmt.Errorf("move power supply %d: %w", ep.ID, err)
+					}
+					ok = false
+				}
+				if ok {
 					targetSpeed := ep.SpeedMbps
 					if liveSpeed > 0 {
 						targetSpeed = liveSpeed
