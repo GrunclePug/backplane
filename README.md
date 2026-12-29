@@ -179,7 +179,7 @@ If a machine is a virtual machine or container on Proxmox VE, choose it under **
 * A machine without a link is still shown under its host if the guest has the same name.
 * A stopped guest is shown as stopped, and its machine can't be updated until it runs again. With **Update every night** on, it still counts as a machine that can't be reached.
 * While Backplane updates or changes a linked machine, its guest can't be stopped or rebooted from here.
-* The buttons ask for a code only if you turned on 2FA for changes to machines. The same goes for the ones in the rack studio.
+* The buttons go through Proxmox VE, not SSH, so they work without HTTPS and without remote apply for the machine. Here and in the rack studio, they ask for a code only if you turned on 2FA for changes to machines.
 * If Proxmox VE doesn't answer, the last known state is shown as old. Removing the integration only unlinks the machine.
 
 ### Updating

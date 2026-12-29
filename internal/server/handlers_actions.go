@@ -496,8 +496,14 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	dest := fmt.Sprintf("/racks/%d", dev.RackID)
+	// The device may have been connected to another cluster since, where the number is another guest's.
+	if ref := guest.Ref(); r.FormValue("runs_on") != views.RunsOn(store.ManagedHost{Guest: &ref}) {
+		fleetActionReply(w, r, dest, "err", "This device has changed. Open it again to see its virtual machines")
+		return
+	}
 	sess := currentSession(r)
-	if !s.verifyOptionalFleet2FA(w, r, sess, fmt.Sprintf("/racks/%d", dev.RackID)) {
+	if !s.verifyOptionalFleet2FA(w, r, sess, dest) {
 		return
 	}
 	okMsg, errStr := s.powerGuest(r.Context(), sess.Username, op, guest)

@@ -128,8 +128,11 @@ func TestMachineLinkedToGuest(t *testing.T) {
 	busy := "harbor is being changed right now"
 	stop := url.Values{"op": {"vm_shutdown"}, "runs_on": {guest(101)}}
 	want("during an update", e.post(power, stop), "err: "+busy)
-	inspector := e.do(http.MethodPost, fmt.Sprintf("/actions/devices/%d/vm", node.ID), url.Values{"op": {"vm_shutdown"}, "vmid": {"101"}})
+	inspector := e.do(http.MethodPost, fmt.Sprintf("/actions/devices/%d/vm", node.ID), url.Values{"op": {"vm_shutdown"}, "vmid": {"101"}, "runs_on": {guest(101)}})
 	want("in the rack during an update", inspector.Body.String(), busy)
+	for _, old := range []string{"guest:999:101", ""} {
+		want("a rack page from before the device got another cluster", e.post(fmt.Sprintf("/actions/devices/%d/vm", node.ID), url.Values{"op": {"vm_stop"}, "vmid": {"101"}, "runs_on": {old}}), "err: This device has changed.")
+	}
 	if err := e.st.CompleteFleetJob(t.Context(), running.ID, store.FleetJobCompletion{Status: "succeeded"}); err != nil {
 		t.Fatal(err)
 	}
