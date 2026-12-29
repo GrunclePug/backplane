@@ -451,6 +451,22 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		dnsNames = s.dnsNamesOf(rk.SiteID, dev.MgmtIP)
 	}
 
+	guestMachines := map[int]*views.FleetRackSummaryData{}
+	if !rk.IsBlueprint() && len(liveState.Guests[dev.ID]) > 0 {
+		hosts, err := s.store.ListManagedHosts(ctx)
+		if err != nil {
+			return views.DeviceInspectorData{}, err
+		}
+		for _, h := range hosts {
+			if h.Guest == nil || !slices.ContainsFunc(liveState.Guests[dev.ID], func(g store.LiveGuest) bool { return g.Ref() == *h.Guest }) {
+				continue
+			}
+			if m, err := s.buildFleetRackSummary(ctx, h.ID); err == nil { // or it was removed just now
+				guestMachines[h.Guest.VMID] = m
+			}
+		}
+	}
+
 	return views.DeviceInspectorData{
 		Rack:              rk,
 		Device:            dev,
@@ -470,6 +486,8 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		Outlets:           liveState.Outlets[dev.ID],
 		Radios:            liveState.Radios[dev.ID],
 		Guests:            liveState.Guests[dev.ID],
+		GuestMachines:     guestMachines,
+		Require2FAOnFleet: sessionFromContext(ctx).Effective2FAOnFleet(),
 		Containers:        liveState.Containers[dev.ID],
 		Pools:             liveState.Pools[dev.ID],
 		Probes:            liveState.ProbesByDev[dev.ID],

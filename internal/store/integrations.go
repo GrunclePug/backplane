@@ -162,6 +162,10 @@ func (s *Store) UpdateIntegration(ctx context.Context, it Integration) error {
 	return s.ResolveOrphanIncidents(ctx)
 }
 
+// HasGuests reports whether integrations of this kind list virtual machines and containers that a
+// machine can be linked to.
+func HasGuests(kind string) bool { return kind == "proxmox" || kind == "demo" }
+
 // DeleteIntegration deletes an integration.
 func (s *Store) DeleteIntegration(ctx context.Context, id int64) error {
 	_, err := s.write.ExecContext(ctx, `DELETE FROM integrations WHERE id = ?`, id)

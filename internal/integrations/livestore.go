@@ -134,6 +134,7 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 	for i, g := range payload.Guests {
 		g.IntegrationID = integrationID
 		g.SiteID = siteID
+		g.Stale = false
 		if g.UpdatedAt.IsZero() {
 			g.UpdatedAt = now
 		}
@@ -284,6 +285,9 @@ func (ls *LiveStore) MarkFailure(integrationID, siteID int64, pollErr error) Int
 		for i := range cs {
 			cs[i].Stale = true
 		}
+	}
+	for i := range snap.Guests {
+		snap.Guests[i].Stale = true
 	}
 	return cloneSnapshot(snap)
 }
@@ -563,7 +567,8 @@ func (ls *LiveStore) ListGuests(integrationID int64, nodeName string) []store.Li
 	return out
 }
 
-// FindGuest verifies whether vmid exists on nodeName under integrationID and returns its snapshot.
+// FindGuest returns the guest with this vmid under integrationID, on nodeName or, if that is empty,
+// on any node.
 func (ls *LiveStore) FindGuest(integrationID int64, nodeName string, vmid int) (store.LiveGuest, bool) {
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
@@ -572,7 +577,7 @@ func (ls *LiveStore) FindGuest(integrationID int64, nodeName string, vmid int) (
 		return store.LiveGuest{}, false
 	}
 	for _, g := range snap.Guests {
-		if g.VMID == vmid && strings.EqualFold(g.NodeName, nodeName) {
+		if g.VMID == vmid && (nodeName == "" || strings.EqualFold(g.NodeName, nodeName)) {
 			return g, true
 		}
 	}

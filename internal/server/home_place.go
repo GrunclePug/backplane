@@ -28,7 +28,8 @@ type homePlaces struct {
 	live     store.RackLiveState
 	children map[int64][]store.Device
 	byDevice map[int64]*views.HomeMachine
-	byName   map[string]*views.HomeMachine // machines without a device of their own
+	byGuest  map[store.GuestRef]*views.HomeMachine
+	byName   map[string]*views.HomeMachine // machines that aren't linked to anything
 	systems  []integrations.System
 	lines    []views.HomeSystem // of the same systems
 	placed   map[string]bool
@@ -38,14 +39,17 @@ type homePlaces struct {
 func placeHome(data *views.HomeData, room homeRoom) {
 	p := homePlaces{
 		live: room.live, systems: room.systems, lines: data.Systems, placed: map[string]bool{},
-		children: map[int64][]store.Device{}, byDevice: map[int64]*views.HomeMachine{}, byName: map[string]*views.HomeMachine{},
+		children: map[int64][]store.Device{}, byDevice: map[int64]*views.HomeMachine{}, byGuest: map[store.GuestRef]*views.HomeMachine{}, byName: map[string]*views.HomeMachine{},
 	}
 	for i := range data.Machines {
 		m := &data.Machines[i]
 		h := room.hosts[slices.IndexFunc(room.hosts, func(h store.ManagedHostWithStatus) bool { return h.Host.ID == m.ID })].Host
-		if h.DeviceID != nil {
+		switch {
+		case h.DeviceID != nil:
 			p.byDevice[*h.DeviceID] = m
-		} else {
+		case h.Guest != nil:
+			p.byGuest[*h.Guest] = m
+		default:
 			p.byName[strings.ToLower(h.Name)] = m
 		}
 	}
@@ -127,7 +131,7 @@ func (p *homePlaces) unit(d store.Device) views.HomeUnit {
 	}
 	u.Icon, u.Status = joinStates(states)
 	for _, g := range p.live.Guests[d.ID] {
-		if m := p.byName[strings.ToLower(g.Name)]; m != nil && !p.placed[machineKey(m.ID)] {
+		if m := cmp.Or(p.byGuest[g.Ref()], p.byName[strings.ToLower(g.Name)]); m != nil && !p.placed[machineKey(m.ID)] {
 			p.placed[machineKey(m.ID)] = true
 			u.Guests = append(u.Guests, machineUnit(m))
 		}

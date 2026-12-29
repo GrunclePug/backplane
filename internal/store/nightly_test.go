@@ -403,6 +403,8 @@ func TestPruneKeepsWhatTheHomePageNeeds(t *testing.T) {
 	keep[addJob(t, st, FleetJob{HostID: a.ID, Kind: "tend_approve_aur", TargetRef: ref}, "succeeded", true)] = "approval"
 	drop[addJob(t, st, FleetJob{HostID: a.ID, Kind: "tend_approve_aur", TargetRef: ref}, "failed", true)] = "failed approval"
 	drop[addJob(t, st, FleetJob{HostID: a.ID, Kind: "status"}, "succeeded", true)] = "old check"
+	keep[addJob(t, st, FleetJob{HostID: a.ID, Kind: "preview"}, "succeeded", true)] = "last preview"
+	drop[addJob(t, st, FleetJob{HostID: a.ID, Kind: "preview", Actor: "api:script"}, "succeeded", true)] = "newer preview for an API token"
 	old := time.Now().UTC().Add(-100 * 24 * time.Hour)
 	if _, err := st.write.ExecContext(ctx, `UPDATE fleet_jobs SET created_at = ?`, old); err != nil {
 		t.Fatal(err)
@@ -411,10 +413,13 @@ func TestPruneKeepsWhatTheHomePageNeeds(t *testing.T) {
 		t.Fatal(err)
 	}
 	keep[addJob(t, st, FleetJob{HostID: a.ID, Kind: "status"}, "succeeded", true)] = "new check"
-	yesterday := addJob(t, st, FleetJob{HostID: a.ID, Kind: "status"}, "succeeded", true)
-	drop[yesterday] = "check from the day before yesterday"
-	if _, err := st.write.ExecContext(ctx, `UPDATE fleet_jobs SET created_at = ? WHERE id = ?`, time.Now().UTC().Add(-48*time.Hour), yesterday); err != nil {
-		t.Fatal(err)
+	keep[addJob(t, st, FleetJob{HostID: a.ID, Kind: "preview", Actor: "api:script"}, "succeeded", true)] = "new preview for an API token"
+	for _, j := range []FleetJob{{HostID: a.ID, Kind: "status"}, {HostID: a.ID, Kind: "preview", Actor: "api:script"}} {
+		old := addJob(t, st, j, "succeeded", true)
+		drop[old] = j.Kind + " from the day before yesterday"
+		if _, err := st.write.ExecContext(ctx, `UPDATE fleet_jobs SET created_at = ? WHERE id = ?`, time.Now().UTC().Add(-48*time.Hour), old); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if _, err := st.PruneFleetJobs(ctx, 30*24*time.Hour, 500); err != nil {
@@ -437,6 +442,25 @@ func TestPruneKeepsWhatTheHomePageNeeds(t *testing.T) {
 	var batches string
 	if err := st.read.QueryRowContext(ctx, `SELECT group_concat(id) FROM (SELECT id FROM fleet_batches ORDER BY id)`).Scan(&batches); err != nil || batches != "current,used" {
 		t.Errorf("batches = %q, %v", batches, err)
+	}
+}
+
+func TestJobsOfAPITokensDontCountForTheLimit(t *testing.T) {
+	st := openTestStore(t)
+	h := nightlyHost(t, st, "a")
+	older := addJob(t, st, FleetJob{HostID: h.ID, Kind: "preview", Actor: "admin"}, "failed", true)
+	newer := addJob(t, st, FleetJob{HostID: h.ID, Kind: "preview", Actor: "admin"}, "failed", true)
+	for range 3 {
+		addJob(t, st, FleetJob{HostID: h.ID, Kind: "preview", Actor: "api:script"}, "succeeded", true)
+	}
+	if n, err := st.PruneFleetJobs(t.Context(), time.Hour, 1); err != nil || n != 1 {
+		t.Errorf("pruned %d, %v", n, err)
+	}
+	if _, err := st.GetFleetJob(t.Context(), older); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the older job: %v", err)
+	}
+	if _, err := st.GetFleetJob(t.Context(), newer); err != nil {
+		t.Errorf("the newer job: %v", err)
 	}
 }
 
@@ -668,6 +692,7 @@ func TestJobListLeavesOutBackgroundChecks(t *testing.T) {
 	byHand := addJob(t, st, FleetJob{HostID: h.ID, Kind: "status", Actor: "admin"}, "failed", true)
 	addJob(t, st, FleetJob{HostID: h.ID, Kind: "status", Actor: ActorPoller}, "succeeded", true)
 	addJob(t, st, FleetJob{HostID: h.ID, Kind: "status", Actor: ActorPoller}, "failed", true)
+	addJob(t, st, FleetJob{HostID: h.ID, Kind: "status", Actor: "api:script"}, "succeeded", true)
 	running := addJob(t, st, FleetJob{HostID: h.ID, Kind: "status", Actor: ActorPoller}, "running", true)
 	for _, id := range []int64{0, h.ID} {
 		jobs, err := st.ListFleetJobs(t.Context(), id, 25)

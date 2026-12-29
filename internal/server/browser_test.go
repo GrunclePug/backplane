@@ -967,6 +967,53 @@ func TestBrowser(t *testing.T) {
 		}
 	})
 
+	t.Run("the page of a machine follows its virtual machine", func(t *testing.T) {
+		demo, err := env.st.ListIntegrations(ctx)
+		if err != nil || len(demo) != 1 {
+			t.Fatalf("integrations %+v, %v", demo, err)
+		}
+		sync := func() {
+			t.Helper()
+			if err := env.ints.SyncOne(ctx, demo[0]); err != nil {
+				t.Fatal(err)
+			}
+			env.broker.Publish("live", "")
+		}
+		const guest = `document.querySelector("[data-machine-guest]")?.textContent`
+		env.open(t, fmt.Sprintf("/machines/%d?tab=settings", attic.ID))
+		env.exec(t, `(() => {
+			const runsOn = document.querySelector('select[name="runs_on"]');
+			runsOn.value = [...runsOn.options].find((o) => o.textContent.startsWith("apps-01 (101)")).value;
+			runsOn.form.requestSubmit();
+		})()`)
+		env.waitJS(t, `document.body.textContent.includes("Saved host attic")`, "settings saved")
+		env.open(t, fmt.Sprintf("/machines/%d", attic.ID))
+		if got := eval[string](t, env, guest); !strings.Contains(got, "Running on pve-01.") {
+			t.Fatalf("virtual machine: %s", got)
+		}
+		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
+		env.exec(t, `[...document.querySelectorAll("[data-machine-guest] button")].find((b) => b.textContent === "Stop").click()`)
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden`, "question before it stops")
+		env.exec(t, `document.getElementById("bp-confirm-ok").click()`)
+		env.waitJS(t, `document.getElementById("bp-toast")?.textContent.includes("gracefully shut down")`, "answer")
+		sync()
+		env.waitJS(t, guest+`.includes("Stopped on pve-01.")`, "stopped without a reload")
+
+		// The settings are opened while new live data is on its way.
+		env.exec(t, `document.addEventListener("htmx:config:request", () => {
+			document.querySelector('[data-fleet-tab="settings"]').click();
+			document.querySelector('input[name="notes"]').value = "half written";
+			window.__bp = { asked: true };
+		}, { once: true })`)
+		sync()
+		env.waitJS(t, `window.__bp?.asked`, "refresh")
+		sync()
+		time.Sleep(time.Second) // nothing may happen
+		if got := eval[string](t, env, `document.querySelector('input[name="notes"]').value + document.querySelector("[data-fleet-stale-banner]").hidden`); got != "half writtentrue" {
+			t.Errorf("settings being edited after new live data: %s", got)
+		}
+	})
+
 	t.Run("a system with an update leads to its own page", func(t *testing.T) {
 		runCtx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -1076,6 +1123,45 @@ func TestBrowser(t *testing.T) {
 		if got := eval[string](t, env, `[...document.querySelectorAll("[data-note]")].map((n) => n.dataset.note).join(" ")`); got != "lease moved unlisted" {
 			t.Errorf("notes about the addresses = %q", got)
 		}
+	})
+
+	t.Run("an API token is shown once, can be copied and revoked", func(t *testing.T) {
+		env.open(t, "/account")
+		env.exec(t, `(() => {
+			const form = document.querySelector('form[action="/account/tokens"]');
+			form.closest("details").open = true;
+			form.querySelector('[name="name"]').value = "status-page";
+			form.querySelector('[name="credential"]').value = "browserpass123";
+			form.requestSubmit();
+		})()`)
+		env.waitJS(t, `document.querySelector("[data-api-token]") && document.documentElement.dataset.bpReady === "1"`, "the new token")
+		token := eval[string](t, env, `document.querySelector("[data-api-token]").textContent`)
+		env.exec(t, `(() => {
+			Object.defineProperty(navigator, "clipboard", { value: { writeText: (text) => { window.__copied = text; return Promise.resolve(); } } });
+			document.querySelector("[data-copy-text]").click();
+		})()`)
+		if got := eval[string](t, env, `window.__copied`); got != token || !strings.HasPrefix(token, "bp_") {
+			t.Errorf("copied %q, the page shows %q", got, token)
+		}
+		// The token works while Backplane is locked, so the lock screen has to keep it from others.
+		env.lock(t)
+		const reach = `(() => { const b = document.querySelector("[data-copy-text]"); b.focus(); return document.activeElement === b; })()`
+		if eval[bool](t, env, reach) {
+			t.Error("the keyboard reaches the token behind the lock screen")
+		}
+		env.unlock(t)
+		if !eval[bool](t, env, reach) {
+			t.Error("the page stays out of reach after the unlock")
+		}
+
+		env.open(t, "/account")
+		if eval[bool](t, env, `document.documentElement.outerHTML.includes("bp_")`) {
+			t.Error("the token is shown a second time")
+		}
+		env.exec(t, `document.querySelector('form[action="/account/tokens/revoke"] button').click()`)
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden`, "question before the token is revoked")
+		env.exec(t, `document.getElementById("bp-confirm-ok").click()`)
+		env.waitJS(t, `location.search.includes("ok=") && document.readyState === "complete" && !document.querySelector('form[action="/account/tokens/revoke"]')`, "token gone")
 	})
 
 	t.Run("pages load without console or CSP errors and fit the window", func(t *testing.T) {
@@ -1961,6 +2047,11 @@ func TestBrowser(t *testing.T) {
 		if saved() {
 			t.Error("nightly updates are still on")
 		}
+		// The buttons of a virtual machine follow the same switch.
+		env.open(t, fmt.Sprintf("/machines/%d", attic.ID))
+		env.exec(t, `document.querySelector("[data-machine-guest] button").click()`)
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden && document.activeElement?.id === "bp-confirm-totp-input"`, "dialog asking for a code before a virtual machine is turned on")
+		env.exec(t, `document.getElementById("bp-confirm-cancel-btn").click()`)
 	})
 
 	t.Run("refresh checks the machines without asking for a code", func(t *testing.T) {

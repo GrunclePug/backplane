@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/a-h/templ"
@@ -48,6 +49,7 @@ type Server struct {
 	passwordLimiter *loginRateLimiter
 	totpLimiter     *loginRateLimiter
 	joinCodes       joinCodes
+	apiJobs         sync.Mutex // held while the API starts a job
 	mux             *http.ServeMux
 	handler         http.Handler
 }
@@ -105,6 +107,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /join/check", s.handleJoin)
 	s.mux.HandleFunc("POST /join", s.handleJoin)
 
+	s.apiRoutes()
+
 	// Auth endpoints.
 	s.mux.HandleFunc("GET /setup", s.handleSetupForm)
 	s.mux.HandleFunc("POST /setup", s.handleSetupSubmit)
@@ -156,6 +160,8 @@ func (s *Server) routes() {
 	auth("POST /account/2fa/remove", s.handleTOTPRemove)
 	auth("POST /account/2fa/disable", s.handleTOTPRemove)
 	auth("POST /account/2fa/recovery", s.handleRecoveryRegenerate)
+	auth("POST /account/tokens", s.handleCreateAPIToken)
+	auth("POST /account/tokens/revoke", s.handleRevokeAPIToken)
 	auth("POST /account/sessions/revoke", s.handleRevokeSession)
 	auth("POST /account/sessions/revoke-others", s.handleRevokeOtherSessions)
 
@@ -232,6 +238,7 @@ func (s *Server) routes() {
 	auth("POST /actions/devices/{devId}/outlets/{outletIdx}/power-cycle", s.handleActionOutletCycle)
 	auth("POST /actions/devices/{devId}/outlets/{outletIdx}/toggle", s.handleActionOutletToggle)
 	auth("POST /actions/devices/{devId}/vm", s.handleActionProxmoxVM)
+	auth("POST /actions/machines/{id}/vm", s.handleActionMachineVM)
 	auth("POST /actions/clients/{intId}/{clientId}/reconnect", s.handleActionClientReconnect)
 	auth("POST /actions/clients/{intId}/{clientId}/block", s.handleActionClientBlock)
 
