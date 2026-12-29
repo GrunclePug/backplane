@@ -36,6 +36,13 @@ var (
 		"CheckUpdates", "InvalidateHardwareCache", "Live", "ReconcileAll", "ReloadIntegration", "SetPollHandler", "SyncAllNow",
 		"SyncBoundDeviceHardware", "SyncNow", "SyncOne", "Systems", "TestConnection",
 	}
+	// The same for the functions of the two packages.
+	functionsChangeNothing = []string{
+		"BuildAURUpgradeSSHCommand", "BuildCopyableSSHCommand", "BuildDoctorFixSSHCommand", // for the user to copy
+		"DeduplicatePendingAUR", "EvaluateHost", "NewCoordinator", "ParseArcusPreview", "ParseArcusStatus", "ParseTargetAUR",
+		"ParseTendCheck", "ParseTendRun", "RanSince", "TendRunResiduals",
+		"FormatSNMPProfile", "NewLiveStore", "NewManager", "SortContainers",
+	}
 )
 
 // A new way to change something has to be listed above, and whoever uses one has to check the 2FA code first. That holds for
@@ -75,6 +82,13 @@ func TestEveryChangeChecks2FAFirst(t *testing.T) {
 				checked = codeChecked(fn.Body)
 			}
 			ast.Inspect(decl, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					if fn, ok := call.Fun.(*ast.SelectorExpr); ok && !slices.Contains(changesSomething, fn.Sel.Name) && !slices.Contains(functionsChangeNothing, fn.Sel.Name) {
+						if pkg, ok := fn.X.(*ast.Ident); ok && (pkg.Name == "fleet" || pkg.Name == "integrations") {
+							t.Errorf("%s calls %s.%s, which is new here. Add it to changesSomething if it changes a machine or a device, otherwise to functionsChangeNothing.", files.Position(call.Pos()), pkg.Name, fn.Sel.Name)
+						}
+					}
+				}
 				if use, ok := n.(*ast.SelectorExpr); ok && slices.Contains(changesSomething, use.Sel.Name) {
 					used[use.Sel.Name] = true
 					if checked == 0 || use.Pos() < checked {
@@ -286,6 +300,7 @@ func TestDeviceButtons2FA(t *testing.T) {
 			seen := map[string]bool{}
 			look := func() {
 				for _, page := range pages {
+					found := false
 					for _, form := range forms.FindAllStringSubmatch(lab.page(page), -1) {
 						to := target.FindStringSubmatch(form[1])
 						if to == nil {
@@ -296,13 +311,18 @@ func TestDeviceButtons2FA(t *testing.T) {
 							value = m[1]
 						}
 						name := lab.name(to[1], value)
-						seen[name] = true
+						seen[name], found = true, true
 						if got := strings.Contains(form[1], `data-confirm-totp="true"`); got != asks {
 							t.Errorf("%s: %s asks for a code: %t", page, name, got)
 						}
-						if asks && !confirm.MatchString(form[1]) {
+						if asked := confirm.MatchString(form[1]); asks && !asked {
 							t.Errorf("%s: %s has no question, so it can't ask for a code", page, name)
+						} else if !asks && asked && strings.Contains(to[1], "/locate") {
+							t.Errorf("%s: %s takes more than a click", page, name)
 						}
+					}
+					if !found {
+						t.Errorf("%s has no buttons", page)
 					}
 				}
 			}
@@ -333,5 +353,29 @@ func TestDeviceButtons2FA(t *testing.T) {
 				t.Errorf("buttons:\n%s\nwant:\n%s", strings.Join(slices.Sorted(maps.Keys(seen)), "\n"), strings.Join(slices.Sorted(maps.Keys(want)), "\n"))
 			}
 		})
+	}
+}
+
+// Not every button is on a page of the demo rack, so this looks at all of them in the templates.
+func TestDeviceButtonsInTemplates2FA(t *testing.T) {
+	templates, err := filepath.Glob("../views/*.templ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags := 0
+	for _, path := range templates {
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tag := range regexp.MustCompile(`<\w+\s[^<>]*/actions/[^<>]*>`).FindAllString(string(source), -1) {
+			tags++
+			if !strings.Contains(tag, "data-confirm-totp={ strconv.FormatBool(") && !strings.Contains(tag, "{ locateQuestion(data)... }") {
+				t.Errorf("%s: this doesn't ask for a code: %s", path, tag)
+			}
+		}
+	}
+	if tags == 0 {
+		t.Error("no buttons found")
 	}
 }
