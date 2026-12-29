@@ -113,8 +113,10 @@ ask() {
 	[ "$status" = 200 ] && return
 	case $path$status in
 	/join4??) # Backplane refused. After any other answer it may have saved this machine.
-		restore_key || true
-		[ -z "$kept" ] || echo "Backplane's key has limits in $home/.ssh/authorized_keys. Check that they still let it in."
+		if restore_key && [ -n "$old" ]; then
+			echo "The old line of Backplane's key is back in $home/.ssh/authorized_keys."
+			[ -z "$kept" ] || echo "It has limits. Check that they still let Backplane in."
+		fi
 		;;
 	esac
 	die "$(head -c 1000 "$tmp/answer") ($status)"
@@ -160,10 +162,9 @@ rules() {
 	fi
 }
 
-# For awk: read the options in front of Backplane's key, split like sshd does it. The answer's first line has
-# the limits to keep: the addresses the key works from, and the day it ends. sshd lets a key in if any of its
-# lines does, so limits only count when every line has some. The second line names the options that get lost.
-# Those that restrict includes don't.
+# For awk: read the options in front of Backplane's key, split like sshd does it. Four lines come out: what is
+# wrong with them, whether the key is held to tend's gate, the limits to keep (the addresses the key works from,
+# and the day it ends), and the names of the options that get lost. Those that restrict includes don't.
 read_options='
 {
 	sub(/\r$/, "")
@@ -186,25 +187,29 @@ read_options='
 			start = i + 1
 			name = tolower(option)
 			sub(/=.*/, "", name)
-			if (name ~ /^(from|expiry-time)$/) {
+			if (name == "command" && option ~ /gate/) {
+				gate = 1
+				if (option ~ /gate.*-read-only/)
+					read_only = 1
+			}
+			if (name ~ /^(from|expiry-time)$/)
 				limits = limits "," option
-				limited[name]
-			} else if (name !~ /^(restrict|no-(pty|port-forwarding|agent-forwarding|x11-forwarding|user-rc))$/ && !(name == "command" && option ~ /tend +gate/))
+			else if (name !~ /^(restrict|no-(pty|port-forwarding|agent-forwarding|x11-forwarding|user-rc))$/ && !(name == "command" && option ~ /tend[^a-z]+gate/))
 				lost[name]
 			if (c != ",")
 				break
 		}
 	}
-	if (limits == "")
-		open = 1
-	else
-		kept = limits
+	if (end && substr($0, i) !~ /^[ \t]+(ssh|ecdsa|sk)-/)
+		unreadable = 1
+	if (lines++ && limits != kept)
+		different = 1
+	kept = limits
 }
 END {
-	print (open ? "" : kept)
-	if (open)
-		for (name in limited)
-			lost[name]
+	print (unreadable ? "unreadable" : different ? "different" : "")
+	print (read_only ? "read-only" : gate ? "gate" : "")
+	print kept
 	for (name in lost) {
 		gsub(/[^a-z0-9-]/, "", name)
 		names = names " " name
@@ -212,25 +217,37 @@ END {
 	print names
 }'
 
+# read_old_key looks at the line of Backplane's key from last time. sshd ignores a line it can't read, and lets
+# a key in if any of its lines does. So a limit that is mistyped, or only on some of the lines, is for somebody
+# to sort out: a new line would let the key in from everywhere, or shut it out.
+read_old_key() {
+	old=$(runuser -u "$user" -- awk -v key="${key#* }" -v mark="$key_mark" "$is_ours" "$home/.ssh/authorized_keys" 2>/dev/null) || true
+	printf '%s\n' "$old" | awk "$read_options" >"$tmp/options"
+	{
+		IFS= read -r wrong
+		IFS= read -r held
+		IFS= read -r kept
+		read -r lost
+	} <"$tmp/options"
+	case $wrong in
+	unreadable) die "sshd can't read the line with Backplane's key in $home/.ssh/authorized_keys. Correct or remove it, then run this again." ;;
+	different) die "several lines in $home/.ssh/authorized_keys have Backplane's key, with different limits. Leave only the right one, then run this again." ;;
+	esac
+}
+
 # find_gate leaves the options for Backplane's key in $options. Where tend has a gate, the key can only
 # start that: it knows every command Backplane sends and refuses all others. A key that could only read
 # stays that way, and one that was limited never gets a shell back. A key that only worked from some addresses,
 # or until some day, stays that way too.
 find_gate() {
-	old=$(runuser -u "$user" -- awk -v key="${key#* }" -v mark="$key_mark" "$is_ours" "$home/.ssh/authorized_keys" 2>/dev/null) || true
-	printf '%s\n' "$old" | awk "$read_options" >"$tmp/options"
-	{ IFS= read -r kept && read -r lost; } <"$tmp/options"
-	[ -z "$lost" ] || echo "Backplane's key had options that are gone now: $lost. Add them again in $home/.ssh/authorized_keys if you need them."
 	options="restrict$kept"
 	if runuser -u "$user" -- env SSH_ORIGINAL_COMMAND=true "$tend" gate >/dev/null 2>&1; then
 		gate="$tend gate"
-		case $old in *command=*gate*--read-only*) gate="$gate --read-only" ;; esac
+		[ "$held" != read-only ] || gate="$gate --read-only"
 		options="$options,command=\"$gate\""
 		return
 	fi
-	case $old in
-	*command=*gate*) die "Backplane's key can only start 'tend gate' here, but this tend has none. Update tend first, or remove the line with that key from $home/.ssh/authorized_keys to give it a shell again." ;;
-	esac
+	[ -z "$held" ] || die "Backplane's key can only start 'tend gate' here, but this tend has none. Update tend first, or remove the line with that key from $home/.ssh/authorized_keys to give it a shell again."
 	echo "This tend can't limit Backplane's key, which can run any command as $user. Use Connect again when there is a newer tend."
 }
 
@@ -291,6 +308,7 @@ main() {
 	find_address
 	ask /join/check
 	get_tend
+	read_old_key
 	rules >"$tmp/sudoers"
 	visudo -cf "$tmp/sudoers" >/dev/null || die "sudo doesn't accept the rules for tend"
 
@@ -311,6 +329,7 @@ main() {
 	# Without an answer the new line stays, because Backplane may have saved this machine.
 	trap 'rm -rf "$tmp"; forget_old_key || true; undo' EXIT
 	add_key
+	[ -z "$lost" ] || echo "Backplane's key had options that are gone now: $lost. Add them again in $home/.ssh/authorized_keys if you need them."
 	ask /join
 	cat "$tmp/answer"
 }

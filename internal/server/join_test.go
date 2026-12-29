@@ -660,7 +660,7 @@ func TestJoinScriptLimitsKey(t *testing.T) {
 		name, before string
 		noGate       bool
 		options      string // of the new line, or empty when the script stops
-		gone         string // the options it says are gone
+		gone         string // the options that get lost
 	}{
 		{"new", "", false, `restrict,command="TEND gate"`, ""},
 		{"from before the gate", "restrict " + key + " backplane-join", false, `restrict,command="TEND gate"`, ""},
@@ -678,9 +678,19 @@ func TestJoinScriptLimitsKey(t *testing.T) {
 		{"limits, and Backplane has a new key", `from="192.0.2.10" ssh-ed25519 AAAAold backplane-join`, false, `restrict,from="192.0.2.10",command="TEND gate"`, ""},
 		{"limits without a gate", "\t from=\"192.0.2.10\",restrict\t" + key + "\r", true, `restrict,from="192.0.2.10"`, ""},
 		{"limits in a comment", `# from="192.0.2.10" ` + key, false, `restrict,command="TEND gate"`, ""},
-		{"limits on every line", `from="192.0.2.10" ` + key + "\n" + `expiry-time="20990101" ssh-rsa AAAAold backplane-join`, false, `restrict,expiry-time="20990101",command="TEND gate"`, ""},
-		{"limits on one line of two", `from="192.0.2.10" ` + key + "\n" + key, false, `restrict,command="TEND gate"`, "from"},
 		{"no options, but words like them", key + ` from="192.0.2.10" backplane-join`, false, `restrict,command="TEND gate"`, ""},
+		{"the same limits on every line", `from="192.0.2.10",pty ` + key + "\n" + `restrict,from="192.0.2.10" ssh-rsa AAAAold backplane-join`, false, `restrict,from="192.0.2.10",command="TEND gate"`, "pty"},
+		{"two lines without limits", "restrict " + key + "\ndisabled " + key, false, `restrict,command="TEND gate"`, "disabled"},
+		{"different limits", `from="192.0.2.10" ` + key + "\n" + `from="192.0.2.11" ssh-rsa AAAAold backplane-join`, false, "", ""},
+		{"limits on the first line of two", `from="192.0.2.10" ` + key + "\n" + key, false, "", ""},
+		{"limits on the last line of two", key + "\n" + `from="192.0.2.10" ` + key, false, "", ""},
+		{"a quote that isn't closed", `restrict,from="192.0.2.10 ` + key + " backplane-join", false, "", ""},
+		{"a quote that isn't opened", `restrict,from=192.0.2.10" ` + key + " backplane-join", false, "", ""},
+		{"a quote that a comment closes", `from="192.0.2.10 ` + key + ` "backplane`, false, "", ""},
+		{"a space after a comma", `restrict, from="192.0.2.10" ` + key + " backplane-join", false, "", ""},
+		{"read-only in other letters", `restrict,Command="TEND gate --read-only" ` + key + " backplane-join", false, `restrict,command="TEND gate --read-only"`, ""},
+		{"no gate any more, in other letters", `COMMAND="TEND gate" ` + key, true, "", ""},
+		{"words like the gate's in another option", `environment="command=gate --read-only" ` + key, false, `restrict,command="TEND gate"`, "environment"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -698,20 +708,18 @@ func TestJoinScriptLimitsKey(t *testing.T) {
 			); err != nil {
 				t.Fatal(err)
 			}
-			said := ""
-			run := func(steps string) error {
+			run := func(steps string) (string, error) {
 				cmd := exec.Command(sh, "-s", home, tend)
 				cmd.Stdin = strings.NewReader(functions + "\nrunuser() { shift 3; \"$@\"; }\nuser=ops home=$1 tend=$2 tmp=$1\n" + steps)
 				out, err := cmd.CombinedOutput()
 				t.Logf("%s", out)
-				said += string(out)
-				return err
+				return string(out), err
 			}
-			if err := run("find_gate\nadd_key\n"); (err != nil) != (tc.options == "") {
+			out, err := run("read_old_key\nfind_gate\nadd_key\necho \"gone:$lost\"\n")
+			if (err != nil) != (tc.options == "") {
 				t.Fatalf("exit: %v", err)
 			}
-			_, gone, _ := strings.Cut(said, "options that are gone now: ")
-			gone, _, _ = strings.Cut(gone, ".")
+			_, gone, _ := strings.Cut(out, "gone:")
 			names := strings.Fields(gone)
 			slices.Sort(names)
 			if got := strings.Join(names, " "); got != tc.gone {
@@ -730,7 +738,7 @@ func TestJoinScriptLimitsKey(t *testing.T) {
 			if tc.options == "" {
 				return
 			}
-			if err := run("restore_key\nforget_old_key\n"); err != nil {
+			if _, err := run("restore_key\nforget_old_key\n"); err != nil {
 				t.Fatal(err)
 			}
 			if got, err := os.ReadFile(file); err != nil || string(got) != before {
