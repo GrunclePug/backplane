@@ -206,6 +206,15 @@ func TestCreateAPITokenWithTwoFactor(t *testing.T) {
 			t.Errorf("%s: %v, want %v", tt.why, err, tt.want)
 		}
 	}
+
+	// With codes only for signing in, the password is enough again.
+	next, _ := TOTPCodeForStep(secret, step+1)
+	if err := st.UpdateAuthPolicies(ctx, u.ID, AuthPolicyUpdate{TOTPOnLogin: true, IdleLockMinutes: 15}, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateAPIToken(ctx, u.ID, "other", ScopeRead, time.Hour, tokenTestPassword); err != nil {
+		t.Errorf("the password, with codes only for signing in: %v", err)
+	}
 }
 
 func TestAccountRecoveryRevokesAPITokens(t *testing.T) {

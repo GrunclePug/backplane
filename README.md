@@ -258,7 +258,7 @@ Configure, edit, and test integrations under **Settings**, **Integrations**:
 
 ## API and MCP
 
-Scripts read Backplane under `/api/v1` with an API token. Make one under **Account**, with your password or a two-factor code. You see it once.
+Scripts read Backplane under `/api/v1` with an API token. Make one under **Account** with your password, or with a two-factor code if changes to security ask for one. You see it once.
 
 ```sh
 curl -H "Authorization: Bearer $BACKPLANE_TOKEN" https://backplane.example/api/v1/machines
