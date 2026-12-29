@@ -450,6 +450,7 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 	if !rk.IsBlueprint() {
 		dnsNames = s.dnsNamesOf(rk.SiteID, dev.MgmtIP)
 	}
+	portsByDev, _ := s.store.ListRackPorts(ctx, dev.RackID)
 
 	guestMachines := map[int]*views.FleetRackSummaryData{}
 	if !rk.IsBlueprint() && len(liveState.Guests[dev.ID]) > 0 {
@@ -484,6 +485,7 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		LiveDevice:        ldPtr,
 		LivePorts:         liveState.Ports[dev.ID],
 		Outlets:           liveState.Outlets[dev.ID],
+		Power:             store.NewPowerMap(rackDevs, portsByDev, rackCables, liveState),
 		Radios:            liveState.Radios[dev.ID],
 		Guests:            liveState.Guests[dev.ID],
 		GuestMachines:     guestMachines,
@@ -501,6 +503,49 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		ActionResult:      actionMsg,
 		ActionError:       actionErr,
 	}, nil
+}
+
+func (s *Server) handlePlugIn(w http.ResponseWriter, r *http.Request) {
+	rackID, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	devID, err := parseID(r.PathValue("devId"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	dev, err := s.store.GetDevice(r.Context(), devID)
+	if err != nil || dev.RackID != rackID {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	viewFace := normalizeFaceParam(r.FormValue("view_face"))
+	targetURL := fmt.Sprintf("/racks/%d?face=%s", rackID, url.QueryEscape(viewFace))
+	portID, _ := strconv.ParseInt(r.FormValue("port_id"), 10, 64)
+	outletID, _ := strconv.ParseInt(r.FormValue("outlet_id"), 10, 64)
+
+	if err := s.store.PlugIn(r.Context(), rackID, devID, portID, outletID); err != nil {
+		if isHTMX(r) {
+			s.renderDeviceInspectorHTMX(w, r, devID, viewFace, "overview", "", err.Error(), false)
+			return
+		}
+		redirectWithMsg(w, r, targetURL, "err", err.Error())
+		return
+	}
+	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_cable", "rack", strconv.FormatInt(rackID, 10), dev.Name+" to an outlet", "ok")
+	s.broker.Publish("live", fmt.Sprintf("rack:%d", rackID))
+	msg := "Plugged in " + dev.Name
+	if isHTMX(r) {
+		s.renderDeviceInspectorHTMX(w, r, devID, viewFace, "overview", msg, "", true)
+		return
+	}
+	redirectWithMsg(w, r, targetURL, "ok", msg)
 }
 
 func (s *Server) handleResizeDevice(w http.ResponseWriter, r *http.Request) {

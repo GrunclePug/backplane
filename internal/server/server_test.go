@@ -666,11 +666,11 @@ func TestClientsSyncVLANsLLDPAndOperationalActions(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(pduID, 10)+"/outlets/1/toggle", strings.NewReader("state=off"))
+	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(pduID, 10)+"/outlets/5/toggle", strings.NewReader("state=off"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(sessionCookie)
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Simulated outlet 1 switched OFF") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Simulated outlet 5 switched OFF") {
 		t.Fatalf("outlet toggle failed: %d", rec.Code)
 	}
 
@@ -1329,7 +1329,7 @@ func TestBlueprintBoundaryAndHTMXInspectorFlows(t *testing.T) {
 		{"/actions/devices/" + strconv.FormatInt(r1SW.ID, 10) + "/ports/1/power-cycle", ""},
 		{"/actions/devices/" + strconv.FormatInt(r1SW.ID, 10) + "/ports/1/poe", "state=off"},
 		{"/actions/devices/" + strconv.FormatInt(r1SW.ID, 10) + "/ports/1/admin", "state=down"},
-		{"/actions/devices/" + strconv.FormatInt(r1PDU.ID, 10) + "/outlets/1/toggle", "state=off"},
+		{"/actions/devices/" + strconv.FormatInt(r1PDU.ID, 10) + "/outlets/5/toggle", "state=off"},
 		{"/actions/devices/" + strconv.FormatInt(r1PVE.ID, 10) + "/vm", "vmid=101&op=vm_stop"},
 	} {
 		rec = httptest.NewRecorder()
@@ -1505,7 +1505,7 @@ func TestBlueprintBoundaryAndHTMXInspectorFlows(t *testing.T) {
 
 	// 7. Outlet action preserves Outlets tab & ViewFace!
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(r1PDU.ID, 10)+"/outlets/1/toggle", strings.NewReader("state=off&view_face=rear"))
+	req = httptest.NewRequest(http.MethodPost, "/actions/devices/"+strconv.FormatInt(r1PDU.ID, 10)+"/outlets/5/toggle", strings.NewReader("state=off&view_face=rear"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(sessCookie)
 	srv.Handler().ServeHTTP(rec, req)
