@@ -642,6 +642,85 @@ func TestJoinScriptFindsArcus(t *testing.T) {
 	}
 }
 
+// The script replaces every line with Backplane's key, and never gives a limited key more than it had.
+func TestJoinScriptLimitsKey(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh here")
+	}
+	e := newJoinEnv(t)
+	functions, _, ok := strings.Cut(e.do(http.MethodGet, "/join", nil).Body.String(), "\nmain \"$@\"")
+	if !ok {
+		t.Fatal("the script doesn't end with main")
+	}
+	key := strings.TrimSpace(string(xssh.MarshalAuthorizedKey(e.client)))
+	const own, other = "ssh-ed25519 AAAAown me", "restrict ssh-ed25519 AAAAother backup"
+	for _, tc := range []struct {
+		name, before string
+		noGate       bool
+		options      string // of the new line, or empty when the script stops
+	}{
+		{"new", "", false, `restrict,command="TEND gate"`},
+		{"from before the gate", "restrict " + key + " backplane-join", false, `restrict,command="TEND gate"`},
+		{"added by hand", key, false, `restrict,command="TEND gate"`},
+		{"added by hand, with CRLF", key + "\r", false, `restrict,command="TEND gate"`},
+		{"read-only", `restrict,command="TEND gate --read-only" ` + key + " backplane-join", false, `restrict,command="TEND gate --read-only"`},
+		{"read-only, and Backplane has a new key", `restrict,command="TEND gate --read-only" ssh-ed25519 AAAAold backplane-join`, false, `restrict,command="TEND gate --read-only"`},
+		{"no gate", "restrict " + key + " backplane-join", true, "restrict"},
+		{"no gate any more", `restrict,command="TEND gate" ` + key + " backplane-join", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			tend, file := filepath.Join(home, "tend"), filepath.Join(home, ".ssh", "authorized_keys")
+			fill := strings.NewReplacer("TEND", tend).Replace
+			before := own + "\n" + fill(tc.before) + "\n" + other + "\n"
+			answer := "exit 0"
+			if tc.noGate {
+				answer = "exit 1"
+			}
+			if err := errors.Join(
+				os.WriteFile(tend, []byte("#!/bin/sh\n"+answer+"\n"), 0o755),
+				os.Mkdir(filepath.Dir(file), 0o700),
+				os.WriteFile(file, []byte(before), 0o600),
+			); err != nil {
+				t.Fatal(err)
+			}
+			run := func(steps string) error {
+				cmd := exec.Command(sh, "-s", home, tend)
+				cmd.Stdin = strings.NewReader(functions + "\nrunuser() { shift 3; \"$@\"; }\nuser=ops home=$1 tend=$2 tmp=$1\n" + steps)
+				out, err := cmd.CombinedOutput()
+				t.Logf("%s", out)
+				return err
+			}
+			if err := run("find_gate\nadd_key\n"); (err != nil) != (tc.options == "") {
+				t.Fatalf("exit: %v", err)
+			}
+			want := before
+			if tc.options != "" {
+				want = own + "\n" + other + "\n" + fill(tc.options) + " " + key + " backplane-join\n"
+				if tc.before == "" {
+					want = own + "\n\n" + strings.TrimPrefix(want, own+"\n")
+				}
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != want {
+				t.Errorf("%v, got\n%swant\n%s", err, got, want)
+			}
+			if tc.options == "" {
+				return
+			}
+			if err := run("restore_key\nforget_old_key\n"); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != before {
+				t.Errorf("restored: %v, got\n%swant\n%s", err, got, before)
+			}
+			if left, err := filepath.Glob(file + ".*"); err != nil || len(left) > 0 {
+				t.Errorf("left behind: %v %v", left, err)
+			}
+		})
+	}
+}
+
 func TestJoinScript(t *testing.T) {
 	e := newJoinEnv(t)
 	e.cookie = nil // anyone may read it

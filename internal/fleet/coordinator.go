@@ -881,7 +881,7 @@ func (c *Coordinator) check(ctx context.Context, host store.ManagedHost, probeSu
 	if st.Dot.Tracked && strings.TrimSpace(st.Dot.RepoRoot) != "" && ctx.Err() == nil {
 		c.runInlineDotFetch(ctx, host, st.Dot.RepoRoot, tend)
 	}
-	if c.recordTend(ctx, host, tend, tendErr) && ctx.Err() == nil {
+	if ctx.Err() == nil && c.recordTend(ctx, host, tend, tendErr) && ctx.Err() == nil {
 		c.markComplete(host, started)
 	}
 	return st, res, nil
@@ -935,6 +935,12 @@ func (c *Coordinator) fetchDot(ctx context.Context, host store.ManagedHost, dotR
 		}
 		res, runErr = bpssh.RunShell(ctx, c.dialer, sshTarget(host), script, c.readOpts())
 		if runErr != nil && strings.HasPrefix(res.Stderr, "tend gate: ") {
+			switch {
+			case tend.bin == "":
+				return FetchResult{}, errors.New("tend didn't answer, and only it can compare the dotfiles here")
+			case tend.chk.ConfigError != "":
+				return FetchResult{}, errors.New("tend can't compare the dotfiles here: " + tend.chk.ConfigError)
+			}
 			return FetchResult{}, errors.New("tend can't compare the dotfiles here: set `dotfiles` in its config.toml")
 		}
 	}

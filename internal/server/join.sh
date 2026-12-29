@@ -109,7 +109,9 @@ ask() {
 		--data-urlencode "boot_id=$(cat /proc/sys/kernel/random/boot_id)" \
 		"$url$path") || die "$url doesn't answer"
 	[ "$status" = 200 ] && return
-	[ "$path" != /join ] || restore_key || true # Backplane has saved nothing
+	case $path$status in
+	/join4??) restore_key || true ;; # Backplane refused. After any other answer it may have saved this machine.
+	esac
 	die "$(head -c 1000 "$tmp/answer") ($status)"
 }
 
@@ -153,14 +155,16 @@ rules() {
 
 # find_gate leaves the options for Backplane's key in $options. Where tend has a gate, the key can only
 # start that: it knows every command Backplane sends and refuses all others. A key that could only read
-# stays that way.
+# stays that way, and one that was limited never gets a shell back.
 find_gate() {
 	options=restrict
+	runuser -u "$user" -- grep -sF -e "${key#* }" -e " $key_mark" "$home/.ssh/authorized_keys" >"$tmp/old_key" || true
 	if runuser -u "$user" -- env SSH_ORIGINAL_COMMAND=true "$tend" gate >/dev/null 2>&1; then
 		gate="$tend gate"
-		runuser -u "$user" -- grep -sF -- "${key#* }" "$home/.ssh/authorized_keys" >"$tmp/old_key" || true
 		! grep -q 'tend gate --read-only"' "$tmp/old_key" || gate="$gate --read-only"
 		options="restrict,command=\"$gate\""
+	elif grep -q 'tend gate' "$tmp/old_key"; then
+		die "Backplane's key can only start 'tend gate' here, but this tend has none. Update tend first, or remove the line with that key from $home/.ssh/authorized_keys to give it a shell again."
 	else
 		echo "This tend can't limit Backplane's key, which can run any command as $user. Use Connect again when there is a newer tend."
 	fi
@@ -178,10 +182,7 @@ add_key() {
 		ln "$file" "$file.before-join"
 		new=$(mktemp "$file.XXXXXX")
 		trap "rm -f \"\$new\"" EXIT
-		awk -v key="${2#* }" -v mark="$3" "
-			{ ours = \$NF == mark; for (i = 1; i <= NF; i++) if (\$i == key) ours = 1 }
-			!ours
-		" "$file" >"$new"
+		awk -v key="${2#* }" -v mark="$3" "\$NF != mark && !index(\$0, key)" "$file" >"$new"
 		echo "$4 $2 $3" >>"$new"
 		mv -f "$new" "$file"
 	' sh "$home" "$key" "$key_mark" "$options"
@@ -195,7 +196,10 @@ restore_key() {
 }
 
 forget_old_key() {
-	runuser -u "$user" -- sh -euc 'rm -f "$(readlink -f "$1/.ssh/authorized_keys").before-join"' sh "$home"
+	runuser -u "$user" -- sh -euc '
+		file=$(readlink -f "$1/.ssh/authorized_keys")
+		rm -f "$file.before-join"
+	' sh "$home"
 }
 
 undo() {
@@ -241,7 +245,7 @@ main() {
 		die "sudo doesn't let $user start tend"
 
 	# Without an answer the new line stays, because Backplane may have saved this machine.
-	trap 'rm -rf "$tmp"; forget_old_key; undo' EXIT
+	trap 'rm -rf "$tmp"; forget_old_key || true; undo' EXIT
 	add_key
 	ask /join
 	cat "$tmp/answer"
