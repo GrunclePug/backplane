@@ -1,0 +1,497 @@
+{
+  "racks": {
+    "items": [
+      {
+        "id": 1,
+        "name": "Hall",
+        "site": "Home",
+        "location": "",
+        "mode": "live",
+        "u_height": 12,
+        "numbering": "bottom_up",
+        "depth_mm": 1000,
+        "power_budget_w": 1800,
+        "weight_limit_kg": 400,
+        "notes": "Next to the door",
+        "summary": {
+          "devices": 2,
+          "cables": 1,
+          "used_u": 3,
+          "free_u": 9,
+          "largest_free_run_u": 7,
+          "rated_w": 40,
+          "weight_kg": 3,
+          "online": 1,
+          "offline": 0,
+          "stale": 0
+        }
+      },
+      {
+        "id": 2,
+        "name": "Next year",
+        "site": "Home",
+        "location": "",
+        "mode": "blueprint",
+        "u_height": 12,
+        "numbering": "bottom_up",
+        "depth_mm": 1000,
+        "power_budget_w": 1800,
+        "weight_limit_kg": 400,
+        "notes": "",
+        "summary": {
+          "devices": 1,
+          "cables": 0,
+          "used_u": 1,
+          "free_u": 11,
+          "largest_free_run_u": 11,
+          "rated_w": 0,
+          "weight_kg": 0,
+          "online": 0,
+          "offline": 0,
+          "stale": 0
+        }
+      }
+    ]
+  },
+  "racks/1": {
+    "id": 1,
+    "name": "Hall",
+    "site": "Home",
+    "location": "",
+    "mode": "live",
+    "u_height": 12,
+    "numbering": "bottom_up",
+    "depth_mm": 1000,
+    "power_budget_w": 1800,
+    "weight_limit_kg": 400,
+    "notes": "Next to the door",
+    "summary": {
+      "devices": 2,
+      "cables": 1,
+      "used_u": 3,
+      "free_u": 9,
+      "largest_free_run_u": 7,
+      "rated_w": 40,
+      "weight_kg": 3,
+      "online": 1,
+      "offline": 0,
+      "stale": 0
+    },
+    "devices": [
+      {
+        "id": 2,
+        "rack_id": 1,
+        "parent_id": null,
+        "name": "nas",
+        "manufacturer": "",
+        "model": "",
+        "category": "nas",
+        "u_position": 4,
+        "u_height": 2,
+        "face": "front",
+        "rated_w": 0,
+        "weight_kg": 0,
+        "mgmt_ip": "",
+        "mgmt_url": "",
+        "mac": "",
+        "serial": "",
+        "notes": "",
+        "live": null,
+        "ports": [
+          {
+            "id": 2,
+            "number": 1,
+            "name": "1",
+            "kind": "rj45",
+            "face": "front",
+            "speed_mbps": 1000,
+            "poe": false,
+            "vlan": "",
+            "notes": ""
+          }
+        ],
+        "drives": [
+          {
+            "name": "sda",
+            "kind": "ssd",
+            "model": "Fast",
+            "serial": "",
+            "size_bytes": 1099511627776,
+            "pool": "tank"
+          }
+        ]
+      },
+      {
+        "id": 1,
+        "rack_id": 1,
+        "parent_id": null,
+        "name": "switch",
+        "manufacturer": "Ubiquiti",
+        "model": "",
+        "category": "switch",
+        "u_position": 2,
+        "u_height": 1,
+        "face": "front",
+        "rated_w": 40,
+        "weight_kg": 3,
+        "mgmt_ip": "192.0.2.2",
+        "mgmt_url": "https://192.0.2.2/",
+        "mac": "02:00:00:00:00:02",
+        "serial": "",
+        "notes": "",
+        "live": {
+          "state": "online",
+          "ip": "192.0.2.2",
+          "firmware": "7.0.0",
+          "update_available": true,
+          "uptime_sec": 60,
+          "cpu_pct": 4,
+          "mem_pct": 30,
+          "temp_c": 41,
+          "updated_at": "TIME"
+        },
+        "ports": [
+          {
+            "id": 1,
+            "number": 1,
+            "name": "1",
+            "kind": "rj45",
+            "face": "front",
+            "speed_mbps": 1000,
+            "poe": false,
+            "vlan": "",
+            "notes": ""
+          }
+        ],
+        "drives": []
+      }
+    ],
+    "cables": [
+      {
+        "id": 1,
+        "a": {
+          "device_id": 1,
+          "device": "switch",
+          "port_id": 1,
+          "port": "1",
+          "side": "front"
+        },
+        "b": {
+          "device_id": 2,
+          "device": "nas",
+          "port_id": 2,
+          "port": "1",
+          "side": "front"
+        },
+        "kind": "cat6",
+        "color": "#2f7cf6",
+        "length_m": 0.5,
+        "label": "uplink",
+        "notes": ""
+      }
+    ]
+  },
+  "devices": {
+    "items": [
+      {
+        "id": 2,
+        "rack_id": 1,
+        "parent_id": null,
+        "name": "nas",
+        "manufacturer": "",
+        "model": "",
+        "category": "nas",
+        "u_position": 4,
+        "u_height": 2,
+        "face": "front",
+        "rated_w": 0,
+        "weight_kg": 0,
+        "mgmt_ip": "",
+        "mgmt_url": "",
+        "mac": "",
+        "serial": "",
+        "notes": "",
+        "live": null
+      },
+      {
+        "id": 1,
+        "rack_id": 1,
+        "parent_id": null,
+        "name": "switch",
+        "manufacturer": "Ubiquiti",
+        "model": "",
+        "category": "switch",
+        "u_position": 2,
+        "u_height": 1,
+        "face": "front",
+        "rated_w": 40,
+        "weight_kg": 3,
+        "mgmt_ip": "192.0.2.2",
+        "mgmt_url": "https://192.0.2.2/",
+        "mac": "02:00:00:00:00:02",
+        "serial": "",
+        "notes": "",
+        "live": {
+          "state": "online",
+          "ip": "192.0.2.2",
+          "firmware": "7.0.0",
+          "update_available": true,
+          "uptime_sec": 60,
+          "cpu_pct": 4,
+          "mem_pct": 30,
+          "temp_c": 41,
+          "updated_at": "TIME"
+        }
+      },
+      {
+        "id": 3,
+        "rack_id": 2,
+        "parent_id": null,
+        "name": "switch",
+        "manufacturer": "",
+        "model": "",
+        "category": "switch",
+        "u_position": 1,
+        "u_height": 1,
+        "face": "front",
+        "rated_w": 0,
+        "weight_kg": 0,
+        "mgmt_ip": "",
+        "mgmt_url": "",
+        "mac": "",
+        "serial": "",
+        "notes": "",
+        "live": null
+      }
+    ]
+  },
+  "networks": {
+    "items": [
+      {
+        "id": 1,
+        "name": "LAN",
+        "site": "Home",
+        "cidr": "192.0.2.0/24",
+        "vlan": 10,
+        "gateway": "192.0.2.1",
+        "dns": "192.0.2.1",
+        "description": "",
+        "allocated": 1,
+        "usable": 254
+      }
+    ]
+  },
+  "networks/1": {
+    "id": 1,
+    "name": "LAN",
+    "site": "Home",
+    "cidr": "192.0.2.0/24",
+    "vlan": 10,
+    "gateway": "192.0.2.1",
+    "dns": "192.0.2.1",
+    "description": "",
+    "allocated": 1,
+    "usable": 254,
+    "addresses": [
+      {
+        "id": 1,
+        "ip": "192.0.2.2",
+        "hostname": "switch",
+        "mac": "02:00:00:00:00:02",
+        "status": "static",
+        "device_id": 1,
+        "device": "switch",
+        "notes": "",
+        "conflict_mac": "",
+        "conflict_hostname": "",
+        "last_seen_at": null
+      }
+    ]
+  },
+  "probes": {
+    "items": [
+      {
+        "id": 1,
+        "name": "App",
+        "group": "web",
+        "kind": "http",
+        "target": "https://app.example.test",
+        "enabled": true,
+        "interval_sec": 30,
+        "device_id": 2,
+        "device": "nas",
+        "status": "down",
+        "rtt_ms": 12.5,
+        "loss_pct": 100,
+        "error": "HTTP 500 (expected 200)",
+        "uptime_24h_pct": 0,
+        "checked_at": "TIME"
+      }
+    ]
+  },
+  "incidents": {
+    "items": [
+      {
+        "id": 1,
+        "severity": "critical",
+        "source": "probe:App",
+        "title": "App is down",
+        "message": "https://app.example.test: HTTP 500 (expected 200)",
+        "acknowledged": false,
+        "opened_at": "TIME"
+      }
+    ]
+  },
+  "integrations": {
+    "items": [
+      {
+        "id": 1,
+        "name": "gateway",
+        "kind": "unifi",
+        "site": "Home",
+        "enabled": true,
+        "last_sync_at": null,
+        "error": ""
+      }
+    ]
+  },
+  "machines": {
+    "items": [
+      {
+        "id": 1,
+        "name": "web",
+        "address": "web.example.test",
+        "tags": [
+          "server"
+        ],
+        "notes": "In the hall",
+        "device_id": null,
+        "rack_id": null,
+        "enabled": true,
+        "remote_apply": false,
+        "nightly_updates": false,
+        "state": "offline",
+        "summary": "Can't be checked: connection refused",
+        "needs_you": false,
+        "updates": {
+          "packages": 0,
+          "packages_major": 0,
+          "aur_to_review": 0,
+          "dotfiles_behind": 0,
+          "setup_steps": 0,
+          "setup_needs_review": false,
+          "services_to_restart": 0,
+          "reboot_required": false,
+          "doctor_issues": 0
+        },
+        "checked_at": "TIME",
+        "reachable": false,
+        "error": "connection refused",
+        "os": "",
+        "arcus_version": "",
+        "tend_version": "",
+        "active_job": null
+      }
+    ]
+  },
+  "machines/1": {
+    "id": 1,
+    "name": "web",
+    "address": "web.example.test",
+    "tags": [
+      "server"
+    ],
+    "notes": "In the hall",
+    "device_id": null,
+    "rack_id": null,
+    "enabled": true,
+    "remote_apply": false,
+    "nightly_updates": false,
+    "state": "offline",
+    "summary": "Can't be checked: connection refused",
+    "needs_you": false,
+    "updates": {
+      "packages": 0,
+      "packages_major": 0,
+      "aur_to_review": 0,
+      "dotfiles_behind": 0,
+      "setup_steps": 0,
+      "setup_needs_review": false,
+      "services_to_restart": 0,
+      "reboot_required": false,
+      "doctor_issues": 0
+    },
+    "checked_at": "TIME",
+    "reachable": false,
+    "error": "connection refused",
+    "os": "",
+    "arcus_version": "",
+    "tend_version": "",
+    "active_job": null,
+    "jobs": [
+      {
+        "id": 2,
+        "machine_id": 1,
+        "machine": "web",
+        "kind": "preview",
+        "status": "succeeded",
+        "started_by": "api:script",
+        "error": "",
+        "created_at": "TIME",
+        "started_at": "TIME",
+        "finished_at": "TIME"
+      }
+    ]
+  },
+  "jobs/1": {
+    "id": 1,
+    "machine_id": 1,
+    "machine": "web",
+    "kind": "status",
+    "status": "failed",
+    "started_by": "api:script",
+    "error": "connection refused",
+    "created_at": "TIME",
+    "started_at": "TIME",
+    "finished_at": "TIME",
+    "plan": null
+  },
+  "jobs/2": {
+    "id": 2,
+    "machine_id": 1,
+    "machine": "web",
+    "kind": "preview",
+    "status": "succeeded",
+    "started_by": "api:script",
+    "error": "",
+    "created_at": "TIME",
+    "started_at": "TIME",
+    "finished_at": "TIME",
+    "plan": {
+      "needs_review": true,
+      "review_reasons": [
+        "changes /etc/fstab"
+      ],
+      "steps": [
+        {
+          "stage": "user setup",
+          "op": "link",
+          "module": "shell",
+          "root": false,
+          "names": [
+            "zsh"
+          ],
+          "description": "link .zshrc"
+        }
+      ],
+      "diffs": [
+        {
+          "path": "/etc/fstab",
+          "status": "diff",
+          "diff": "-a\n+b\n"
+        }
+      ],
+      "notes": []
+    }
+  }
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -533,6 +534,9 @@ func (s *Server) resolveWidget(ctx context.Context, w store.DashboardWidget) vie
 			return out
 		}
 		ports, _ := s.store.ListDevicePorts(ctx, dev.ID)
+		if !dev.GivesPower() {
+			ports = slices.DeleteFunc(ports, func(p store.DevicePort) bool { return p.Kind == "power" })
+		}
 		out.PortDevice = &dev
 		out.PortList = ports
 		if !s.isRackBlueprint(ctx, dev.RackID) {

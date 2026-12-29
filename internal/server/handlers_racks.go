@@ -418,6 +418,7 @@ func (s *Server) loadRackViewData(ctx context.Context, rackID int64, face string
 		SuggestedCables:  suggested,
 		Live:             live,
 		Summary:          store.SummarizeRack(rk, devs, cables, live.Devices),
+		Power:            store.NewPowerMap(devs, portsByDev, cables, live),
 		TotalPorts:       totalPorts,
 		FreePorts:        freePorts,
 		FreePortsBySpeed: freeBySpeed,

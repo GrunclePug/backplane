@@ -43,12 +43,25 @@ type IntegrationSnapshot struct {
 type LiveStore struct {
 	mu    sync.RWMutex
 	snaps map[int64]*IntegrationSnapshot
+	off   map[outletKey]time.Time // outlets that were just switched off or cycled, and until when they count as off
 }
+
+type outletKey struct {
+	integrationID int64
+	externalID    string
+	idx           int
+}
+
+// outletOffHold is how long an outlet that was switched off or cycled counts as off, whatever a poll says. A poll can
+// have read the old state just before the switch, and a controller can take a few seconds to do it and to report it. An
+// outlet that was switched on isn't held, because nothing may count on it when a poll says it is off.
+const outletOffHold = 20 * time.Second
 
 // NewLiveStore constructs an empty in-memory telemetry store.
 func NewLiveStore() *LiveStore {
 	return &LiveStore{
 		snaps: make(map[int64]*IntegrationSnapshot),
+		off:   make(map[outletKey]time.Time),
 	}
 }
 
@@ -132,6 +145,7 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 	for i, g := range payload.Guests {
 		g.IntegrationID = integrationID
 		g.SiteID = siteID
+		g.Stale = false
 		if g.UpdatedAt.IsZero() {
 			g.UpdatedAt = now
 		}
@@ -226,6 +240,13 @@ func (ls *LiveStore) ReplaceSuccess(integrationID, siteID int64, payload store.S
 	}
 
 	ls.mu.Lock()
+	for key, until := range ls.off {
+		if !now.Before(until) {
+			delete(ls.off, key)
+		} else if key.integrationID == integrationID {
+			setRelay(snap.OutletsByDev[key.externalID], key.idx, false)
+		}
+	}
 	if existing, ok := ls.snaps[integrationID]; ok {
 		cp := cloneSnapshot(existing)
 		prev = &cp
@@ -266,6 +287,9 @@ func (ls *LiveStore) MarkFailure(integrationID, siteID int64, pollErr error) Int
 		for i := range cs {
 			cs[i].Stale = true
 		}
+	}
+	for i := range snap.Guests {
+		snap.Guests[i].Stale = true
 	}
 	return cloneSnapshot(snap)
 }
@@ -416,6 +440,30 @@ func (ls *LiveStore) ListOutletsForDevice(integrationID int64, externalID string
 	return slices.Clone(snap.OutletsByDev[externalID])
 }
 
+// SetOutlet records that an outlet was switched. Confirmations rely on which outlets are on, and that must not wait
+// for the next poll or go back with an old one.
+func (ls *LiveStore) SetOutlet(integrationID int64, externalID string, idx int, on bool) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	key := outletKey{integrationID, externalID, idx}
+	if on {
+		delete(ls.off, key)
+	} else {
+		ls.off[key] = time.Now().Add(outletOffHold)
+	}
+	if snap, ok := ls.snaps[integrationID]; ok {
+		setRelay(snap.OutletsByDev[externalID], idx, on)
+	}
+}
+
+func setRelay(outlets []store.LiveOutlet, idx int, on bool) {
+	for i := range outlets {
+		if outlets[i].Index == idx {
+			outlets[i].RelayState = on
+		}
+	}
+}
+
 // ListContainers returns the containers of every host.
 func (ls *LiveStore) ListContainers() []store.LiveContainer {
 	ls.mu.RLock()
@@ -539,7 +587,8 @@ func (ls *LiveStore) ListGuests(integrationID int64, nodeName string) []store.Li
 	return out
 }
 
-// FindGuest verifies whether vmid exists on nodeName under integrationID and returns its snapshot.
+// FindGuest returns the guest with this vmid under integrationID, on nodeName or, if that is empty,
+// on any node.
 func (ls *LiveStore) FindGuest(integrationID int64, nodeName string, vmid int) (store.LiveGuest, bool) {
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
@@ -548,7 +597,7 @@ func (ls *LiveStore) FindGuest(integrationID int64, nodeName string, vmid int) (
 		return store.LiveGuest{}, false
 	}
 	for _, g := range snap.Guests {
-		if g.VMID == vmid && strings.EqualFold(g.NodeName, nodeName) {
+		if g.VMID == vmid && (nodeName == "" || strings.EqualFold(g.NodeName, nodeName)) {
 			return g, true
 		}
 	}

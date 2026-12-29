@@ -265,6 +265,23 @@ func defaultPortNamePrefix(kind string) string {
 // AddDevicePortsBatch atomically appends count new ports onto deviceID inside rackID.
 // When speedMbps < 0, a connector-aware default rated speed is chosen automatically.
 func (s *Store) AddDevicePortsBatch(ctx context.Context, rackID, deviceID int64, count int, kind string, speedMbps int, face string, poe bool, namePrefix string) ([]DevicePort, error) {
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin add ports batch tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	created, err := addPortsTx(ctx, tx, rackID, deviceID, count, kind, speedMbps, face, poe, namePrefix)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit add ports batch: %w", err)
+	}
+	return created, nil
+}
+
+func addPortsTx(ctx context.Context, tx *sql.Tx, rackID, deviceID int64, count int, kind string, speedMbps int, face string, poe bool, namePrefix string) ([]DevicePort, error) {
 	if count < 1 || count > 48 {
 		return nil, errors.New("port count must be between 1 and 48")
 	}
@@ -280,23 +297,21 @@ func (s *Store) AddDevicePortsBatch(ctx context.Context, rackID, deviceID int64,
 		}
 	}
 	normFace := normalizePortFace(face)
+
+	var dev Device
+	err := tx.QueryRowContext(ctx, `SELECT category FROM devices WHERE id = ? AND rack_id = ?`, deviceID, rackID).Scan(&dev.Category)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
 	prefix := strings.TrimSpace(namePrefix)
 	if prefix == "" {
 		prefix = defaultPortNamePrefix(normKind)
-	}
-
-	tx, err := s.write.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin add ports batch tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM devices WHERE id = ? AND rack_id = ?`, deviceID, rackID).Scan(&exists); err != nil {
-		return nil, err
-	}
-	if exists == 0 {
-		return nil, ErrNotFound
+		if normKind == "power" && !dev.GivesPower() {
+			prefix = "PSU"
+		}
 	}
 
 	var existingCount, maxIdx int
@@ -313,6 +328,14 @@ func (s *Store) AddDevicePortsBatch(ctx context.Context, rackID, deviceID int64,
 		var name string
 		if prefix == "K" {
 			name = fmt.Sprintf("K%02d", idx)
+		} else if prefix == "PSU" {
+			// Power supplies are numbered on their own: "PSU 1", whatever other ports the device has.
+			for n, taken := 1, true; taken; n++ {
+				name = fmt.Sprintf("PSU %d", n)
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM device_ports WHERE device_id = ? AND name = ?)`, deviceID, name).Scan(&taken); err != nil {
+					return nil, err
+				}
+			}
 		} else {
 			name = fmt.Sprintf("%s %d", prefix, idx)
 		}
@@ -335,9 +358,6 @@ func (s *Store) AddDevicePortsBatch(ctx context.Context, rackID, deviceID int64,
 			SpeedMbps:  max(0, speedMbps),
 			PoECapable: poe,
 		})
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit add ports batch: %w", err)
 	}
 	return created, nil
 }
