@@ -2,6 +2,7 @@ package store
 
 import (
 	"cmp"
+	"encoding/base64"
 	"errors"
 	"net/url"
 	"strings"
@@ -138,4 +139,38 @@ func WithoutURL(err error) error {
 		return errBadRedirect
 	}
 	return ue.Err
+}
+
+// Repeats reports whether text holds one of the secrets. Eight characters in a row are enough, because
+// a page may cut a long one short or escape some of its characters. A shorter one counts as a whole.
+func Repeats(text string, secrets ...string) bool {
+	for _, secret := range secrets {
+		n := min(len(secret), 8)
+		for i := 0; n > 0 && i+n <= len(secret); i++ {
+			if strings.Contains(text, secret[i:i+n]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// AddressParts are the parts of an address that can be its key, for Repeats: the pieces of its path, the
+// values of its query, and its sign-in, both as they are written and decoded.
+func AddressParts(u *url.URL) []string {
+	parts := strings.Split(u.EscapedPath()+"/"+u.Path, "/")
+	for pair := range strings.SplitSeq(u.RawQuery, "&") {
+		name, value, _ := strings.Cut(pair, "=")
+		written := cmp.Or(value, name) // "?KEY" has only a name
+		parts = append(parts, written)
+		if plain, err := url.QueryUnescape(written); err == nil {
+			parts = append(parts, plain)
+		}
+	}
+	if u.User != nil {
+		name := u.User.Username()
+		password, _ := u.User.Password()
+		parts = append(parts, name, password, base64.RawStdEncoding.EncodeToString([]byte(name+":"+password)))
+	}
+	return parts
 }

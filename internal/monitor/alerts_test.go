@@ -1,11 +1,19 @@
 package monitor
 
 import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"html"
 	"io"
+	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -195,11 +203,163 @@ func TestNotificationsSurviveWebhookOutage(t *testing.T) {
 	}
 }
 
-func TestWebhookErrorHidesToken(t *testing.T) {
+func TestWebhookErrorHidesItsAddress(t *testing.T) {
+	const (
+		token  = "aZ3-kQ9_vR7xLm2WpT5c"
+		path   = "/api/webhooks/1318402277451239476/" + token
+		signIn = "robot:hunter2/x"
+	)
+	page := func(answer http.HandlerFunc) func(*testing.T) string {
+		return func(t *testing.T) string {
+			srv := httptest.NewServer(answer)
+			t.Cleanup(srv.Close)
+			return srv.URL
+		}
+	}
+	says := func(status int, text func(r *http.Request) string) func(*testing.T) string {
+		return page(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, text(r))
+		})
+	}
+	plain := func(text string) func(*http.Request) string { return func(*http.Request) string { return text } }
+	const hidden = "the answer isn't shown, because it repeats a part of the webhook's address"
+
+	for _, tc := range []struct {
+		name   string
+		target func(*testing.T) string
+		path   string
+		want   string // the error
+	}{
+		{"the path", says(404, func(r *http.Request) string { return "Cannot POST " + r.URL.Path }), path, "webhook returned HTTP 404: " + hidden},
+		{"the path, refused for good", says(400, func(r *http.Request) string { return "Cannot POST " + r.URL.Path }), path, "rejected\nwebhook returned HTTP 400: " + hidden},
+		{"the path where the text is cut", says(404, func(r *http.Request) string { return strings.Repeat("-", 120) + r.URL.Path }), path, "webhook returned HTTP 404: " + hidden},
+		{"a key that the page cuts short", says(404, plain("no hook "+token[:10]+"...")), path, "webhook returned HTTP 404: " + hidden},
+		{"a short topic", says(403, func(r *http.Request) string { return "no access to " + r.URL.Path[1:] }), "/tüb&1", "webhook returned HTTP 403: " + hidden},
+		{"a short topic as it was sent", says(403, func(r *http.Request) string { return "no access to " + r.RequestURI }), "/tüb&1", "webhook returned HTTP 403: " + hidden},
+		{"a short topic in HTML", says(403, func(r *http.Request) string { return "no access to " + html.EscapeString(r.URL.Path[1:]) }), "/tüb&1", "webhook returned HTTP 403: " + hidden},
+		{"a value of the query", says(401, func(r *http.Request) string { return "wrong token " + r.URL.Query().Get("token") }), "/message?token=a%2Fb", "webhook returned HTTP 401: " + hidden},
+		{"a query that is only a key", says(401, func(r *http.Request) string { return "wrong token " + r.URL.RawQuery }), "/message?" + token, "webhook returned HTTP 401: " + hidden},
+		{"the sign-in", says(401, func(r *http.Request) string { return r.Header.Get("Authorization") }), "/", "webhook returned HTTP 401: " + hidden},
+		{"the password", says(401, func(r *http.Request) string { _, password, _ := r.BasicAuth(); return password }), "/", "webhook returned HTTP 401: " + hidden},
+		{"the address after a redirect", page(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/short" {
+				http.Redirect(w, r, path, http.StatusTemporaryRedirect)
+				return
+			}
+			http.Error(w, "Cannot POST "+r.URL.Path, 404)
+		}), "/short", "webhook returned HTTP 404: " + hidden},
+		{"an answer that isn't HTTP", func(t *testing.T) string {
+			return rawServer(t, func(line string) string { return line + "\r\n\r\n" })
+		}, path,
+			"net/http: HTTP/1.x transport connection broken: malformed HTTP status code (" + hidden + ")"},
+		{"nobody there", func(*testing.T) string { return "http://127.0.0.1:1" }, path, "dial tcp 127.0.0.1:1: connect: connection refused"},
+
+		// What the receiver has to say itself stays.
+		{"Discord doesn't know it", says(404, plain(`{"message": "Unknown Webhook", "code": 10015}`)), path, `webhook returned HTTP 404: {"message": "Unknown Webhook", "code": 10015}`},
+		{"Discord doesn't know its token", says(401, plain(`{"message": "Invalid Webhook Token", "code": 50027}`)), path, `webhook returned HTTP 401: {"message": "Invalid Webhook Token", "code": 50027}`},
+		{"Discord has enough", says(429, plain(`{"message": "You are being rate limited.", "retry_after": 0.529, "global": false}`)), path, `webhook returned HTTP 429: {"message": "You are being rate limited.", "retry_after": 0.529, "global": false}`},
+		{"ntfy refuses it", says(403, plain(`{"code":40301,"http":403,"error":"forbidden","link":"https://ntfy.sh/docs/publish/#authentication"}`)), "/rack-7h2k", `webhook returned HTTP 403: {"code":40301,"http":403,"error":"forbidden","link":"https://ntfy.sh/docs/publish/#authentication"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, r, it := newAlertEnv(t)
+			var out bytes.Buffer
+			r.logger = slog.New(slog.NewTextHandler(&out, nil))
+			address := strings.Replace(tc.target(t), "//", "//"+strings.Replace(signIn, "/", "%2F", 1)+"@", 1) + tc.path
+			if err := st.CreateAlertWebhook(t.Context(), "chat", "discord", address); err != nil {
+				t.Fatal(err)
+			}
+			r.HandleIntegrationPoll(t.Context(), it, integrations.IntegrationSnapshot{Failures: 3, LastError: "x"})
+			r.deliverDue(t.Context(), time.Now())
+			hooks, err := st.ListAlertWebhooks(t.Context())
+			if err != nil || len(hooks) != 1 {
+				t.Fatalf("webhooks = %v, %v", hooks, err)
+			}
+			if hooks[0].LastError != tc.want {
+				t.Errorf("stored %q\n  want %q", hooks[0].LastError, tc.want)
+			}
+			if err := r.TestWebhook(t.Context(), hooks[0]); err == nil || err.Error() != tc.want {
+				t.Errorf("the test says %v\n         want %q", err, tc.want)
+			}
+			if want := "err=" + strconv.Quote(tc.want); !strings.Contains(out.String(), want) {
+				t.Errorf("logged %s\n  want %s", out.String(), want)
+			}
+		})
+	}
+}
+
+// rawServer answers each request with what answer makes of its first line, which doesn't have to be HTTP.
+func rawServer(t *testing.T, answer func(line string) string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			if req, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
+				_, _ = io.Copy(io.Discard, req.Body)
+				_, _ = io.WriteString(c, answer(req.Method+" "+req.RequestURI+" HTTP/1.1"))
+				_, _ = c.Read(make([]byte, 1)) // until the other side closes the connection
+			}
+			_ = c.Close()
+		}
+	}()
+	return "http://" + l.Addr().String()
+}
+
+// On a connection that stays open, net/http logs what comes after an answer.
+func TestTextAfterTheAnswerIsNotLogged(t *testing.T) {
+	var out syncBuffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
 	_, r, _ := newAlertEnv(t)
-	err := r.TestWebhook(t.Context(), store.AlertWebhook{Name: "chat", Kind: "discord", URL: "http://127.0.0.1:1/api/webhooks/1/secret-token"})
-	if err == nil || strings.Contains(err.Error(), "secret-token") {
-		t.Fatalf("error = %v, want one without the webhook's token", err)
+	hook := rawServer(t, func(line string) string { return "HTTP/1.1 204 No Content\r\n\r\nCannot " + line })
+	if err := r.TestWebhook(t.Context(), store.AlertWebhook{Name: "chat", Kind: "generic", URL: hook + "/hooks/secret-token"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := out.String(); got != "" {
+		t.Fatalf("logged %q", got)
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Go names the address that a redirect came from to the one it leads to.
+func TestRedirectDoesNotTellTheWebhook(t *testing.T) {
+	var got http.Header
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.Header }))
+	defer other.Close()
+	hook := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer hook.Close()
+
+	_, r, _ := newAlertEnv(t)
+	if err := r.TestWebhook(t.Context(), store.AlertWebhook{Name: "chat", Kind: "generic", URL: hook.URL + "/hooks/secret-token"}); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || strings.Contains(fmt.Sprint(got), "secret-token") {
+		t.Fatalf("the other server got %v, want a request without the webhook's address", got)
 	}
 }
 

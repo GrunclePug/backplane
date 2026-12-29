@@ -1609,6 +1609,18 @@ func TestActivityLogHoldsNoAddressSecrets(t *testing.T) {
 	id = ints[slices.IndexFunc(ints, func(it store.Integration) bool { return it.Name == "nas" })].ID
 	post(fmt.Sprintf("/integrations/%d/update", id), source)
 
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Cannot POST "+r.RequestURI, http.StatusNotFound)
+	}))
+	defer echo.Close()
+	post("/alerts/webhooks", url.Values{"name": {"chat"}, "kind": {"generic"}, "url": {echo.URL + "/hooks/s3cret?key=s3cret"}})
+	hooks, err := st.ListAlertWebhooks(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = hooks[slices.IndexFunc(hooks, func(h store.AlertWebhook) bool { return h.Name == "chat" })].ID
+	post(fmt.Sprintf("/alerts/webhooks/%d/test", id), nil)
+
 	entries, err := st.ListAudit(t.Context(), 50)
 	if err != nil {
 		t.Fatal(err)
@@ -1620,6 +1632,7 @@ func TestActivityLogHoldsNoAddressSecrets(t *testing.T) {
 	for action, want := range map[string]string{
 		"create_probe": "http://127.0.0.1:1/health", "update_probe": "http://127.0.0.1:1/health",
 		"create_integration": "http://127.0.0.1:1/metrics", "update_integration": "http://127.0.0.1:1/metrics",
+		"create_webhook": "generic",
 	} {
 		if details[action] != want {
 			t.Errorf("%s is logged with %q, want %q", action, details[action], want)
