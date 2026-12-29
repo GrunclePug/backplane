@@ -19,8 +19,8 @@ key_mark='backplane-join'
 is_ours='index($0, key) || $NF ~ "^" mark "\r?$"' # for awk: a line with this key, or with the one from last time
 account_mark='Made by the Backplane join script'
 sudoers=/etc/sudoers.d/zz-backplane # the last file wins in sudo
-tend_url=https://github.com/grunclepug/tend/releases/download/v0.6.3/tend-linux-amd64
-tend_sha256=ec4b6bad91f193021205f97c40491b3a15ac794373e07026260c6553c1507551
+tend_url=https://github.com/grunclepug/tend/releases/download/v0.7.0/tend-linux-amd64
+tend_sha256=c1a201a6a23ebc87eb7eaf3bdef9db3367e4b0ced6d979a51f377c7fa0d77c7d
 
 die() {
 	echo "backplane: $*" >&2

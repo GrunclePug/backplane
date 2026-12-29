@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -188,6 +190,71 @@ func TestContainersOfAMachine(t *testing.T) {
 		}
 		if strings.Contains(wall, "private/image") || strings.Contains(wall, "4711") || strings.Contains(wall, "invalid") {
 			t.Error("the wall shows an image, a port or an address")
+		}
+	})
+}
+
+// Containers don't run on in a virtual machine that is stopped, and a wall hears about a new name.
+func TestContainersOfAStoppedGuest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var asked atomic.Int32
+		dialer := &stubDialer{fn: func(context.Context, bpssh.Target, string, bpssh.ExecOptions) (bpssh.ExecResult, error) {
+			if asked.Add(1) > 1 {
+				return bpssh.ExecResult{Stdout: `{"schema_version":2,"status":"no_answer"}`}, nil
+			}
+			return bpssh.ExecResult{Stdout: `{"schema_version":2,"status":"ok","containers":[{"name":"shop","image":"shop","state":"running","status":"Up 3 days"}]}`}, nil
+		}}
+		e := newHomeEnvWith(t, config.Config{SecureCookies: true, FleetPollInterval: 24 * time.Hour}, dialer)
+		demo, node := e.demoLab()
+		h := e.add(store.ManagedHostWithStatus{
+			Host: store.ManagedHost{Name: "harbor", Address: "harbor.invalid", SSHUser: "ops", Enabled: true,
+				Guest: &store.GuestRef{IntegrationID: demo.ID, VMID: 101}},
+			Snapshot: &store.ManagedHostSnapshot{Reachable: true, TendVersion: "0.7.0"},
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go e.srv.fleet.Start(ctx)
+		time.Sleep(61 * time.Second)
+		synctest.Wait()
+
+		pages := []string{fmt.Sprintf("/machines/%d", h.ID), fmt.Sprintf("/racks/%d/devices/%d/inspector", node.RackID, node.ID)}
+		for _, path := range pages {
+			if page := e.page(path); !strings.Contains(page, "Up 3 days") {
+				t.Errorf("%s doesn't show the container", path)
+			}
+		}
+		stopped := func() {
+			t.Helper()
+			if cs, problem := e.srv.machineContainers(h); len(cs) != 1 || !cs[0].Stale || problem != "" {
+				t.Errorf("in a stopped virtual machine: %+v, %q", cs, problem)
+			}
+		}
+		e.srv.ints.Live().ReplaceSuccess(demo.ID, demo.SiteID, store.SnapshotPayload{
+			Guests: []store.LiveGuest{{IntegrationID: demo.ID, NodeName: "pve-01", VMID: 101, Name: "apps-01", Status: "stopped"}},
+		})
+		stopped()
+		if page := e.page(pages[0]); strings.Contains(page, "Up 3 days") || !strings.Contains(page, "ot seen lately") {
+			t.Error("the page of the machine shows a container that runs in a stopped virtual machine")
+		}
+		time.Sleep(6 * time.Minute) // Docker is asked again, and doesn't answer
+		synctest.Wait()
+		if _, problem := e.srv.fleet.Docker(h); problem == "" {
+			t.Error("Docker wasn't asked again")
+		}
+		stopped()
+
+		ch, stop, err := e.srv.broker.Subscribe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+		e.post(fmt.Sprintf("/fleet/hosts/%d/update", h.ID), url.Values{"name": {"port"}, "address": {h.Address}, "ssh_user": {h.SSHUser}, "enabled": {"1"}})
+		live := false
+		for len(ch) > 0 {
+			live = live || (<-ch).Topic == "live"
+		}
+		if !live {
+			t.Error("nobody tells the walls about the new name")
 		}
 	})
 }
