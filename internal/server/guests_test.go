@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -223,6 +224,32 @@ func TestGuestPower2FA(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The number in the navigation and the API are worked out without the home page, and have to agree with it.
+func TestStoppedGuestOutsideTheHomePage(t *testing.T) {
+	e := newHomeEnv(t, true, nil)
+	demo, _ := e.demoLab()
+	m := box(1, "harbor", packages(2))
+	m.Host.Guest = &store.GuestRef{IntegrationID: demo.ID, VMID: 101}
+	h := e.add(m)
+	check := func(waits int, summary string) {
+		t.Helper()
+		if got := e.srv.waiting(httptest.NewRequest(http.MethodGet, "/", nil)); got != waits {
+			t.Errorf("the navigation counts %d, want %d", got, waits)
+		}
+		data, err := e.srv.homeData(t.Context(), store.Session{})
+		if err != nil || waiting(data) != waits {
+			t.Errorf("the home page lists %d, %v; want %d", waiting(data), err, waits)
+		}
+		machines, err := e.srv.loadAPIMachines(t.Context())
+		if err != nil || len(machines) != 1 || machines[0].Summary != summary {
+			t.Errorf("machines of the API: %+v, %v; want %q", machines, err, summary)
+		}
+	}
+	check(1, "2 updates ready")
+	e.post(fmt.Sprintf("/actions/machines/%d/vm", h.ID), url.Values{"op": {"vm_shutdown"}, "runs_on": {views.RunsOn(h)}})
+	check(0, "Stopped in Proxmox VE")
 }
 
 func TestUnlinkGuest(t *testing.T) {

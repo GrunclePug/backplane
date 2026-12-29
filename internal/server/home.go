@@ -52,19 +52,15 @@ func (m homeMachine) off() bool {
 	return m.Snapshot != nil && !m.Snapshot.Reachable && !m.Snapshot.Answered
 }
 
-// buildHome turns the state on record into decisions and one line per machine.
-func buildHome(in homeInput) views.HomeData {
-	in.now = in.now.Local()
-	var data views.HomeData
-
-	var machines []homeMachine
-	var checked []store.ManagedHostWithStatus // those whose AUR changes can be asked about
+// homeMachines works out what can be done on each machine.
+func homeMachines(in homeInput) []homeMachine {
 	missed := map[int64]bool{}
 	for _, a := range in.incidents {
 		if id, update := fleetIncident(a.SourceKey); update {
 			missed[id] = true
 		}
 	}
+	out := make([]homeMachine, 0, len(in.hosts))
 	for _, h := range in.hosts {
 		var live *fleet.LiveStageProgress
 		if p, ok := in.live[h.Host.ID]; ok {
@@ -75,6 +71,20 @@ func buildHome(in homeInput) views.HomeData {
 			m.guest = &g
 			noUpdateWhileDown(&m.v, m.guest)
 		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// buildHome turns the state on record into decisions and one line per machine.
+func buildHome(in homeInput) views.HomeData {
+	in.now = in.now.Local()
+	var data views.HomeData
+
+	var machines []homeMachine
+	var checked []store.ManagedHostWithStatus // those whose AUR changes can be asked about
+	for _, m := range homeMachines(in) {
+		h := m.ManagedHostWithStatus
 		data.Machines = append(data.Machines, machineLine(m, in.now, in.next))
 		if h.Host.Enabled && h.Host.RackMode != "blueprint" {
 			machines = append(machines, m)

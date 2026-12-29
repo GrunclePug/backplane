@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -980,6 +981,31 @@ func (j *FleetJob) Changing() bool {
 	return j != nil && j.IsActiveStatus() && IsMutationKind(j.Kind)
 }
 
+// mainJob returns the queued or running job of a host that matters most, or nil. An update that waits
+// for a check to finish matters more than the check, and what an API token started matters least.
+func mainJob(jobs []FleetJob) *FleetJob {
+	weight := func(j FleetJob) int {
+		w := 0
+		if IsMutationKind(j.Kind) {
+			w += 4
+		}
+		if !IsTokenActor(j.Actor) {
+			w += 2
+		}
+		if j.Status == "running" {
+			w++
+		}
+		return w
+	}
+	var main *FleetJob
+	for _, j := range jobs {
+		if j.IsActiveStatus() && (main == nil || weight(j) > weight(*main)) {
+			main = &j
+		}
+	}
+	return main
+}
+
 // ManagedHostWithStatus combines host config with its latest snapshot and key jobs for UI views.
 type ManagedHostWithStatus struct {
 	Host          ManagedHost
@@ -989,11 +1015,19 @@ type ManagedHostWithStatus struct {
 	LatestUnknown *FleetJob
 }
 
-// SetActiveJob records what is running on the host. A running check forgets whether tend is busy
-// until it has asked, and that doesn't make the host busy.
-func (h *ManagedHostWithStatus) SetActiveJob(j FleetJob) {
-	h.ActiveJob = &j
-	if j.Kind == "status" && j.Status == "running" && h.Snapshot != nil {
+// Occupied reports whether the host has a job that others should wait for. What an API token started
+// changes nothing and doesn't count, or a script that keeps checking a machine would hold up its
+// updates.
+func (h *ManagedHostWithStatus) Occupied() bool {
+	return h.ActiveJob != nil && !IsTokenActor(h.ActiveJob.Actor)
+}
+
+// SetActiveJob picks the job to show from the jobs of the host. A running check forgets whether tend
+// is busy until it has asked, and that doesn't make the host busy, even if another job is shown.
+func (h *ManagedHostWithStatus) SetActiveJob(jobs []FleetJob) {
+	h.ActiveJob = mainJob(jobs)
+	checking := func(j FleetJob) bool { return j.Kind == "status" && j.Status == "running" }
+	if h.Snapshot != nil && slices.ContainsFunc(jobs, checking) {
 		h.Snapshot.TendLockHeld, h.Snapshot.TendUnknown = false, false
 	}
 }

@@ -2432,6 +2432,13 @@
     focusActiveLockInput(card);
   }
 
+  // Behind the lock screen, nothing is within reach of the keyboard either.
+  function setBehindLock(ov, behind) {
+    for (const el of document.body.children) {
+      if (el !== ov) el.inert = behind;
+    }
+  }
+
   function showLockOverlay(reason = "manual") {
     const ov = document.getElementById("bp-lock-overlay");
     if (!ov) return;
@@ -2451,6 +2458,7 @@
     if (sseController) sseController.pause();
     lockKnown = false;
     document.body.classList.add("bp-locked");
+    setBehindLock(ov, true);
     ov.hidden = false;
     switchLockCardMethod(card, card?.dataset.lockDefaultMethod || "password");
   }
@@ -2464,6 +2472,7 @@
     setLockCardError(card, "");
     clearLockCardInputs(card);
     ov.hidden = true;
+    setBehindLock(ov, false);
     document.body.classList.remove("bp-locked");
     lastUserActivityAt = Date.now();
     lastServerPingAt = Date.now();

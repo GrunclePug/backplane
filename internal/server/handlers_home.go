@@ -20,6 +20,12 @@ func (s *Server) homeAsks(ctx context.Context) (in homeInput, err error) {
 	if in.hosts, err = s.store.ListManagedHostsWithStatus(ctx); err != nil {
 		return in, err
 	}
+	in.guests = map[int64]store.LiveGuest{}
+	for _, h := range in.hosts {
+		if g := s.liveGuest(h.Host); g != nil {
+			in.guests[h.Host.ID] = *g
+		}
+	}
 	if in.actions, err = s.store.ListLatestActions(ctx); err != nil {
 		return in, err
 	}
@@ -30,21 +36,22 @@ func (s *Server) homeAsks(ctx context.Context) (in homeInput, err error) {
 	return in, err
 }
 
-func (s *Server) homeData(ctx context.Context, sess store.Session) (views.HomeData, error) {
+// loadHome reads everything that homeInput holds.
+func (s *Server) loadHome(ctx context.Context) (homeInput, error) {
 	live := s.fleet.LiveStages()
 	in, err := s.homeAsks(ctx)
 	if err != nil {
-		return views.HomeData{}, err
+		return in, err
 	}
 	in.live, in.next = live, s.fleet.NextUpdate(in.now)
-	if in.runs, err = s.store.ListHostRuns(ctx); err != nil {
+	in.runs, err = s.store.ListHostRuns(ctx)
+	return in, err
+}
+
+func (s *Server) homeData(ctx context.Context, sess store.Session) (views.HomeData, error) {
+	in, err := s.loadHome(ctx)
+	if err != nil {
 		return views.HomeData{}, err
-	}
-	in.guests = map[int64]store.LiveGuest{}
-	for _, h := range in.hosts {
-		if g := s.liveGuest(h.Host); g != nil {
-			in.guests[h.Host.ID] = *g
-		}
 	}
 	room := homeRoom{hosts: in.hosts, systems: in.systems}
 	if room.racks, err = s.store.ListRacks(ctx); err != nil {
@@ -128,7 +135,7 @@ func (s *Server) handleHomeRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	var failed error
 	for _, h := range hosts {
-		if !h.Host.Enabled || h.Host.RackMode == "blueprint" || h.ActiveJob != nil {
+		if !h.Host.Enabled || h.Host.RackMode == "blueprint" || h.Occupied() {
 			continue
 		}
 		if _, err := s.fleet.EnqueueRefresh(r.Context(), h.Host.ID, currentSession(r).Username, h.Host.AllowRemoteApply); err != nil {
