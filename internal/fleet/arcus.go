@@ -427,6 +427,17 @@ func ParseFetchOutput(stdout string) (FetchResult, error) {
 			}
 		}
 	}
+	res.DirtyFiles = strings.Split(dirtyPart, "\n")
+	res.IncomingLog = strings.Split(logPart, "\n")
+	res, err := cleanFetchResult(res)
+	if err == nil && !sawBehind {
+		res.Behind = len(res.IncomingLog)
+	}
+	return res, err
+}
+
+// cleanFetchResult checks what a machine said about its dotfiles, and makes the lists safe to show.
+func cleanFetchResult(res FetchResult) (FetchResult, error) {
 	if res.Branch == "" {
 		return FetchResult{}, errors.New("fetch output missing branch")
 	}
@@ -436,7 +447,9 @@ func ParseFetchOutput(stdout string) (FetchResult, error) {
 	if err := store.ValidateHexSHA(res.UpstreamCommit, 40); err != nil {
 		return FetchResult{}, fmt.Errorf("invalid upstream commit SHA: %w", err)
 	}
-	for _, raw := range strings.Split(dirtyPart, "\n") {
+	dirty, incoming := res.DirtyFiles, res.IncomingLog
+	res.DirtyFiles, res.IncomingLog = nil, nil
+	for _, raw := range dirty {
 		l := strings.TrimRight(StripControlChars(raw), "\r")
 		if strings.TrimSpace(l) == "" {
 			continue
@@ -449,13 +462,10 @@ func ParseFetchOutput(stdout string) (FetchResult, error) {
 	if len(res.DirtyFiles) > 0 {
 		res.Dirty = true
 	}
-	for _, line := range strings.Split(strings.TrimSpace(logPart), "\n") {
+	for _, line := range incoming {
 		if l := strings.TrimSpace(StripControlChars(line)); l != "" {
 			res.IncomingLog = append(res.IncomingLog, capRunes(l, 200))
 		}
-	}
-	if !sawBehind {
-		res.Behind = len(res.IncomingLog)
 	}
 	return res, nil
 }

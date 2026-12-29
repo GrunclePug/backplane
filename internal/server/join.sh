@@ -3,8 +3,9 @@
 #
 #   curl -fsS https://backplane.example/join | sudo sh -s -- https://backplane.example CODE
 #
-# On Debian and Ubuntu, Backplane gets its own account, which can start the normal package upgrade
-# as root and nothing else. On Arch with arcus, it uses your login and can do what root can.
+# On Debian and Ubuntu, Backplane gets its own account. As root, it can start the normal package
+# upgrade, list Docker's containers, and restart the machine if you allow that in a file of its own.
+# On Arch with arcus, it uses your login and can do what root can.
 #
 # It asks Backplane before it changes anything. Running it again gives the same result, and the last
 # lines it prints say how to undo it.
@@ -15,6 +16,7 @@ export PATH LC_ALL=C
 
 key='@PUBLIC_KEY@'
 key_mark='backplane-join'
+is_ours='index($0, key) || $NF ~ "^" mark "\r?$"' # for awk: a line with this key, or with the one from last time
 account_mark='Made by the Backplane join script'
 sudoers=/etc/sudoers.d/zz-backplane # the last file wins in sudo
 tend_url=https://github.com/grunclepug/tend/releases/download/v0.6.3/tend-linux-amd64
@@ -108,7 +110,11 @@ ask() {
 		--data-urlencode "port=$port" \
 		--data-urlencode "boot_id=$(cat /proc/sys/kernel/random/boot_id)" \
 		"$url$path") || die "$url doesn't answer"
-	[ "$status" = 200 ] || die "$(head -c 1000 "$tmp/answer") ($status)"
+	[ "$status" = 200 ] && return
+	case $path$status in
+	/join4??) restore_key || true ;; # Backplane refused. After any other answer it may have saved this machine.
+	esac
+	die "$(head -c 1000 "$tmp/answer") ($status)"
 }
 
 is_tend() {
@@ -136,6 +142,8 @@ allow() {
 rules() {
 	echo "# Made by the Backplane join script, which replaces this file when it runs again."
 	allow "$tend exec-system -proto 1 -op probe"
+	allow "$tend exec-system -proto 1 -op containers" # also for a Docker that is installed later
+	allow "$tend exec-system -proto 1 -op reboot"     # does nothing until root allows it in /etc/tend/reboot.toml
 	if [ "$system" != 'arch with arcus' ]; then
 		allow "$tend exec-system -proto 1 -op apt-upgrade"
 	else
@@ -149,21 +157,54 @@ rules() {
 	fi
 }
 
+# find_gate leaves the options for Backplane's key in $options. Where tend has a gate, the key can only
+# start that: it knows every command Backplane sends and refuses all others. A key that could only read
+# stays that way, and one that was limited never gets a shell back.
+find_gate() {
+	options=restrict
+	old=$(runuser -u "$user" -- awk -v key="${key#* }" -v mark="$key_mark" "$is_ours" "$home/.ssh/authorized_keys" 2>/dev/null) || true
+	if runuser -u "$user" -- env SSH_ORIGINAL_COMMAND=true "$tend" gate >/dev/null 2>&1; then
+		gate="$tend gate"
+		case $old in *command=*gate*--read-only*) gate="$gate --read-only" ;; esac
+		options="restrict,command=\"$gate\""
+		return
+	fi
+	case $old in
+	*command=*gate*) die "Backplane's key can only start 'tend gate' here, but this tend has none. Update tend first, or remove the line with that key from $home/.ssh/authorized_keys to give it a shell again." ;;
+	esac
+	echo "This tend can't limit Backplane's key, which can run any command as $user. Use Connect again when there is a newer tend."
+}
+
 # add_key runs as the account. It replaces the line from last time and any other one with this key.
+# The file from before stays as $file.before-join. That is a link, so it needs no space on a full disk.
 add_key() {
 	runuser -u "$user" -- sh -euc '
 		umask 077
 		mkdir -p "$1/.ssh"
 		file=$(readlink -f "$1/.ssh/authorized_keys")
 		touch "$file"
+		rm -f "$file.before-join"
+		ln "$file" "$file.before-join"
 		new=$(mktemp "$file.XXXXXX")
-		awk -v key="${2#* }" -v mark="$3" "
-			{ ours = \$NF == mark; for (i = 1; i <= NF; i++) if (\$i == key) ours = 1 }
-			!ours
-		" "$file" >"$new"
-		echo "restrict $2 $3" >>"$new"
+		trap "rm -f \"\$new\"" EXIT
+		awk -v key="${2#* }" -v mark="$3" "!($5)" "$file" >"$new"
+		echo "$4 $2 $3" >>"$new"
 		mv -f "$new" "$file"
-	' sh "$home" "$key" "$key_mark"
+	' sh "$home" "$key" "$key_mark" "$options" "$is_ours"
+}
+
+restore_key() {
+	runuser -u "$user" -- sh -euc '
+		file=$(readlink -f "$1/.ssh/authorized_keys")
+		mv -f "$file.before-join" "$file"
+	' sh "$home"
+}
+
+forget_old_key() {
+	runuser -u "$user" -- sh -euc '
+		file=$(readlink -f "$1/.ssh/authorized_keys")
+		rm -f "$file.before-join"
+	' sh "$home"
 }
 
 undo() {
@@ -198,16 +239,19 @@ main() {
 	trap 'rm -rf "$tmp"; undo' EXIT
 	getent passwd "$user" >/dev/null || useradd --system --user-group --password '*' --comment "$account_mark" \
 		--create-home --home-dir "$home" --shell /bin/sh "$user"
-	add_key
 	if [ -e "$tmp/tend" ]; then
 		install -o root -g root -m 0755 "$tmp/tend" "$tend.new"
 		mv -f "$tend.new" "$tend"
 	fi
+	find_gate
 	install -o root -g root -m 0440 "$tmp/sudoers" "$sudoers.new" # sudo skips names with a dot
 	mv -f "$sudoers.new" "$sudoers"
 	[ "$(runuser -u "$user" -- sudo -k -n "$tend" exec-system -proto 1 -op probe)" = ok ] ||
 		die "sudo doesn't let $user start tend"
 
+	# Without an answer the new line stays, because Backplane may have saved this machine.
+	trap 'rm -rf "$tmp"; forget_old_key || true; undo' EXIT
+	add_key
 	ask /join
 	cat "$tmp/answer"
 }

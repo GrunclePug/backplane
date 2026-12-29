@@ -50,8 +50,8 @@ func (c *Coordinator) NextUpdate(now time.Time) Window {
 }
 
 // tick does everything that happens without being asked for: routine checks, nightly updates,
-// and working out which hosts have a problem. It runs once a minute and keeps no plan of its
-// own, so a restart changes nothing.
+// looking at containers, and working out which hosts have a problem. It runs once a minute and
+// keeps no plan of its own, so a restart changes nothing.
 func (c *Coordinator) tick(ctx context.Context, now time.Time) {
 	if c.dialer == nil {
 		return
@@ -87,6 +87,7 @@ func (c *Coordinator) tick(ctx context.Context, now time.Time) {
 	for _, h := range stale {
 		c.refreshInBackground(ctx, h)
 	}
+	c.pollDocker(now, hosts)
 }
 
 func managedLive(hosts []store.ManagedHostWithStatus) []store.ManagedHostWithStatus {

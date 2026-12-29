@@ -438,7 +438,9 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 	}
 
 	var fleetHostPtr *views.FleetRackSummaryData
+	var containers []store.LiveContainer
 	if !rk.IsBlueprint() {
+		containers = s.containersOn(ctx, dev, liveState)
 		if mh, err := s.store.GetManagedHostByDeviceID(ctx, dev.ID); err == nil {
 			if sum, sErr := s.buildFleetRackSummary(ctx, mh.ID); sErr == nil {
 				fleetHostPtr = sum
@@ -490,7 +492,7 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		Guests:            liveState.Guests[dev.ID],
 		GuestMachines:     guestMachines,
 		Require2FAOnFleet: sessionFromContext(ctx).Effective2FAOnFleet(),
-		Containers:        liveState.Containers[dev.ID],
+		Containers:        containers,
 		Pools:             liveState.Pools[dev.ID],
 		Probes:            liveState.ProbesByDev[dev.ID],
 		DNSNames:          dnsNames,

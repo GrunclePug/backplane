@@ -10,15 +10,20 @@ import (
 )
 
 // containerList is for the inspector, where nothing is left out. A long list starts folded, with
-// the lamp of the container that is worst off.
-templ containerList(cs []store.LiveContainer) {
+// the lamp of the container that is worst off. place is what the page is about: their host is named
+// if it is another one, like a guest of this server.
+templ containerList(cs []store.LiveContainer, place string) {
 	{{ cs = containersByNeed(cs) }}
 	{{ number, rest := containersRunning(cs) }}
+	{{ several := severalHosts(cs) }}
 	<details class="group" open?={ len(cs) <= 8 }>
 		<summary class="fold">
 			@chevron("transition-transform group-open:rotate-90")
 			@lamp(containerLamp(cs[0]))
 			{ number } { rest }
+			if !several && !strings.EqualFold(cs[0].Host, place) {
+				on { cs[0].Host }
+			}
 		</summary>
 		<div class="rows mt-1">
 			for _, c := range cs {
@@ -28,7 +33,12 @@ templ containerList(cs []store.LiveContainer) {
 						<div class="min-w-0">
 							<div class="flex flex-wrap items-baseline gap-x-2">
 								<span class="font-medium break-all">{ c.Name }</span>
-								<span class="text-xs text-mute">{ projectOf(c) }</span>
+								<span class="text-xs text-mute">
+									{ projectOf(c) }
+									if several {
+										on { c.Host }
+									}
+								</span>
 							</div>
 							<div class="text-xs text-mute break-all">{ c.Image }</div>
 							if len(c.Ports) > 0 {
@@ -36,9 +46,7 @@ templ containerList(cs []store.LiveContainer) {
 							}
 						</div>
 					</div>
-					if s := c.ShownState(); s != "running" {
-						<span class="shrink-0 text-mute">{ containerState(s) }</span>
-					}
+					<span class="shrink-0 text-right text-mute">{ containerAge(c) }</span>
 				</div>
 			}
 		</div>
@@ -52,7 +60,7 @@ templ containersTile(cs []store.LiveContainer) {
 	} else {
 		@tileFigure(containersRunning(cs))
 	}
-	{{ oneHost := !slices.ContainsFunc(cs, func(c store.LiveContainer) bool { return c.Host != cs[0].Host }) }}
+	{{ several := severalHosts(cs) }}
 	<ul class="tile-rows tile-pairs">
 		for _, c := range containersByNeed(cs) {
 			<li>
@@ -61,7 +69,7 @@ templ containersTile(cs []store.LiveContainer) {
 					<strong>{ c.Name }</strong>
 					<span class="tile-more">
 						{ projectOf(c) }
-						if !oneHost {
+						if several {
 							on { c.Host }
 						}
 					</span>
@@ -72,6 +80,10 @@ templ containersTile(cs []store.LiveContainer) {
 			</li>
 		}
 	</ul>
+}
+
+func severalHosts(cs []store.LiveContainer) bool {
+	return slices.ContainsFunc(cs, func(c store.LiveContainer) bool { return c.Host != cs[0].Host })
 }
 
 // projectOf names the project of a container whose own name doesn't start with it.
@@ -111,20 +123,40 @@ func containerLamp(c store.LiveContainer) string {
 	switch c.ShownState() {
 	case "running":
 		return "ok"
-	case "starting", "created", "stale":
+	case "starting", "created", "paused", "killed", "stale":
 		return "wait"
-	case "crashed":
+	case "crashed", "unhealthy", "restarting", "dead":
 		return "bad"
 	}
 	return "off"
+}
+
+// containerAge says how a container is, and since when if that is known.
+func containerAge(c store.LiveContainer) string {
+	state := c.ShownState()
+	switch {
+	case state == "running" && c.Since == "":
+		return ""
+	case state == "running":
+		return "Up " + strings.ToLower(c.Since)
+	case (state == "exited" || state == "crashed" || state == "killed") && c.Since != "":
+		return containerState(state) + " " + strings.ToLower(c.Since) + " ago"
+	}
+	return containerState(state)
 }
 
 func containerState(state string) string {
 	switch state {
 	case "starting":
 		return "Not healthy yet"
+	case "unhealthy":
+		return "Not healthy"
+	case "restarting":
+		return "Keeps restarting"
 	case "exited":
 		return "Stopped"
+	case "killed":
+		return "Was killed"
 	case "crashed":
 		return "Stopped with an error"
 	case "created":
