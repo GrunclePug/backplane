@@ -409,14 +409,15 @@ func TestRedirectKeepsTheNotification(t *testing.T) {
 	}{
 		{"http instead of https", "http://chat.example/hooks/" + key, 301, "https://chat.example/hooks/" + key, "its address has to start with https://"},
 		{"another host", "http://chat.example/hooks/" + key, 301, "https://new.example/hooks/" + key, "its address has moved to new.example, so enter the new one"},
-		{"another path", "http://chat.example/hooks/" + key, 302, "/hooks/" + key + "/", "its address has moved to another one on the same host, so enter the new one"},
-		{"a sign-in page", "http://chat.example/hooks/" + key, 302, "http://login.example/?next=" + key, "its address has moved to login.example, so enter the new one"},
+		{"another path", "http://chat.example/hooks/" + key, 301, "/hooks/" + key + "/", "its address has moved to another one on the same host, so enter the new one"},
+		{"a sign-in page", "http://chat.example/hooks/" + key, 302, "http://login.example/?next=" + key, "it leads to login.example instead of taking the message, so check the address"},
+		{"a sign-in page for a form", "http://chat.example/hooks/" + key, 303, "http://login.example/?next=" + key, "it leads to login.example instead of taking the message, so check the address"},
+		{"a page on the same host", "http://chat.example/hooks/" + key, 303, "/login", "it leads to chat.example instead of taking the message, so check the address"},
 		{"a host that repeats the key", "http://chat.example/hooks/" + key, 301, "http://" + key + ".example/", noDetails},
 		{"nowhere", "http://chat.example/hooks/" + key, 302, "", "webhook returned HTTP 302"},
 		{"the POST stays", "http://chat.example/hooks/" + key, 308, "https://new.example/hooks/" + key, ""},
-		{"taken already", "http://chat.example/hooks/" + key, 303, "/result", ""},
 		{"Google Apps Script has run", "http://script.google.com/macros/s/" + key + "/exec", 302, "http://script.googleusercontent.com/macros/echo", ""},
-		{"Google asks to sign in", "http://script.google.com/macros/s/" + key + "/exec", 302, "http://accounts.google.com/ServiceLogin", "its address has moved to accounts.google.com, so enter the new one"},
+		{"Google asks to sign in", "http://script.google.com/macros/s/" + key + "/exec", 302, "http://accounts.google.com/ServiceLogin", "it leads to accounts.google.com instead of taking the message, so check the address"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, r, it := newAlertEnv(t)

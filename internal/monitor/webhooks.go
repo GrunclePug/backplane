@@ -138,10 +138,10 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 		}
 		// Go goes on with a GET, which leaves the notification behind.
 		from := via[len(via)-1].URL
-		if taken = takenBefore(from, next); taken {
+		if taken = scriptRan(from, next); taken {
 			return http.ErrUseLastResponse
 		}
-		return moved(from, next.URL)
+		return moved(from, next)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -171,25 +171,23 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 	return err
 }
 
-// takenBefore reports whether a receiver that answers with the redirect to next has taken the
-// notification. A 303 says so. Google Apps Script runs the script and then leads to what it has written.
-func takenBefore(from *url.URL, next *http.Request) bool {
-	switch next.Response.StatusCode {
-	case http.StatusSeeOther:
-		return true
-	case http.StatusFound:
-		return from.Hostname() == "script.google.com" && next.URL.Hostname() == "script.googleusercontent.com"
-	}
-	return false
+// scriptRan reports whether Google Apps Script took the notification: it runs the script and then
+// leads to what that has written. Nobody else's redirect counts as delivered, because a sign-in page
+// is reached the same way.
+func scriptRan(from *url.URL, next *http.Request) bool {
+	return next.Response.StatusCode == http.StatusFound &&
+		from.Hostname() == "script.google.com" && next.URL.Hostname() == "script.googleusercontent.com"
 }
 
 // moved says what to change about an address that leads to another one.
-func moved(from, to *url.URL) error {
-	switch {
+func moved(from *url.URL, next *http.Request) error {
+	switch to := next.URL; {
+	case from.Hostname() == to.Hostname() && from.Scheme == "http" && to.Scheme == "https":
+		return errors.New("its address has to start with https://")
+	case next.Response.StatusCode != http.StatusMovedPermanently:
+		return fmt.Errorf("it leads to %s instead of taking the message, so check the address", to.Hostname())
 	case from.Hostname() != to.Hostname():
 		return fmt.Errorf("its address has moved to %s, so enter the new one", to.Hostname())
-	case from.Scheme == "http" && to.Scheme == "https":
-		return errors.New("its address has to start with https://")
 	}
 	return errors.New("its address has moved to another one on the same host, so enter the new one")
 }
