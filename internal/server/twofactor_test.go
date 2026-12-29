@@ -17,6 +17,7 @@ import (
 // With 2FA required, a stolen session must not be able to take the database, which holds
 // the 2FA secret, or to give itself more remote access.
 func TestSensitiveActionsNeed2FACode(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
 	u, err := st.CreateInitialUser(ctx, "admin", "password123")
@@ -114,6 +115,7 @@ func TestSensitiveActionsNeed2FACode(t *testing.T) {
 
 // Saving a device while its source has no data must not unlink it.
 func TestDeviceSettingsKeepSilentSource(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
 	u, err := st.CreateInitialUser(ctx, "admin", "password123")
@@ -151,6 +153,7 @@ func TestDeviceSettingsKeepSilentSource(t *testing.T) {
 
 // After a switch is replaced or relinked, the address saved on the device is the old one's.
 func TestControllerActionsUseTheLiveAddress(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := newTestServer(t)
 	devices, err := st.ListAllDevices(t.Context())
 	if err != nil {

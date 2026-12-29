@@ -16,6 +16,7 @@ Keeps your homelab machines up to date, and shows your racks, network and servic
 * **A home page that shows your racks**: every machine sits where it stands, with its state and its update button, next to the few decisions that need you.
 * **Reviews that count for every machine**: AUR changes show their diff, warnings and optional AI advice before you approve them once for all machines with [`aurlock`](https://github.com/grunclepug/aurlock).
 * **Interactive rack studio**: three-pane front, rear, and split front/rear U-elevation bench with multi-U drag-and-drop smart swap/reflow (including 1U nudging and full-depth rail preservation), top-anchored smart height resizing, resizable **rack monitors** and **rack shelves** that host attached/mounted child devices (e.g., Raspberry Pi behind a monitor or ISP modem on a shelf with clickable patchable ports and live telemetry), click-to-mount empty slots, searchable hardware palette with a custom template builder, zoom, keyboard shortcuts (`F`/`R`/`S`, `C`, `P`, `/`, `Esc`), and power/weight/space rollups.
+* **Rack power**: the rated watts of a rack against its budget, next to what its PDUs, plugs and UPSes (`UPS-MIB`) measure right now.
 * **Rack pictures**: save the front, the rear or both sides of a rack or blueprint as a standalone SVG for documents and printing, with or without the cables, and without live data or addresses.
 * **In-place live updates**: SSE signals re-render the home page, rack elevations, and inspectors with htmx morph swaps, so port LEDs, PoE badges, LCM screens, CPU/RAM bars, and probe status dots update in place without resetting zoom, selection, drag state, or patch mode.
 * **Live patch cabling**: interactive rubber-band Bezier cable patching between physical ports with one-cable-per-port validation, a check that keeps power and data apart, one-click LLDP-discovered cable suggestions, hover cable tracing, and instant port hover telemetry cards (including SFP optical DOM RX/TX dBm and LLDP neighbors).
@@ -214,7 +215,7 @@ curl -fsS https://backplane.example/join | sudo sh -s -- https://backplane.examp
 
 The code works once, for 15 minutes. A fresh Debian may need `apt install curl sudo` first. The machine then shows up on the home page with its first check running. Nightly updates stay off until you turn them on.
 
-This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` and a package of `tend`, on x86_64. The script asks Backplane whether the machine may join, and then changes four things:
+This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` (in `/usr/bin` or `/usr/local/bin`) and a package of `tend`, on x86_64. The script asks Backplane whether the machine may join, and then changes four things:
 
 | | Debian and Ubuntu | Arch with `arcus` |
 | --- | --- | --- |
@@ -225,7 +226,7 @@ This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` and a 
 
 At the end it prints how to undo this. To read it first, open `/join` in a browser.
 
-**Connect again** in the settings of a machine shows such a line for a machine Backplane already knows. Use it after you reinstalled the machine, to update `tend` on Debian and Ubuntu, or to repair any of the four things. The machine keeps its name, history and settings.
+**Connect again** in the settings of a machine shows such a line for a machine Backplane already knows. Use it after you reinstalled the machine, to update `tend` on Debian and Ubuntu, or to repair any of the four things. Use it too when `arcus` has moved from `/usr/local/bin` to `/usr/bin`, where its package puts it: Backplane finds it there, but the sudo rule still names the old path. The machine keeps its name, history and settings.
 
 Backplane signs in at the address the machine had when it was added, which you can change in its settings. It doesn't read `~/.ssh/config`, so `ProxyJump` and host aliases don't work. It only accepts the host key it has saved for that machine. `BACKPLANE_SSH_KNOWN_HOSTS` is for machines you added before Backplane saved host keys. Keep that file as long as you may go back to an older version, which needs it and can't reach machines that were added later.
 
@@ -260,11 +261,11 @@ Configure, edit, and test integrations under **Settings**, **Integrations**:
 * **Proxmox VE**: enter your Proxmox base URL (for example `https://pve.example.local:8006`), the token ID (`user@pam!tokenname`) and the token secret. To see updates, the token needs the role `PVEAuditor` on `/`. Uses `/cluster/resources` for cluster-aware node/VM/LXC discovery (filtering templates) and polls task UPIDs to confirm guest start, graceful shutdown, force stop, and reboot.
 * **TrueNAS (25.04+ / 25.10+)**: enter an `https://` or `wss://` URL (for example `https://nas.example.local`), a user name if it needs one (`auth.login_ex`), and an API key of a user with the role Readonly Admin, which includes updates. Plain `http://`/`ws://` is refused because TrueNAS 25.04+ revokes plaintext API keys. Read-only host info, ZFS pool health/capacity, active alerts of level Warning or higher, and the containers of its apps with their state, image and published ports, via WebSocket JSON-RPC 2.0 (`/api/current`).
 * **Prometheus / `node_exporter` (`/metrics`)**: enter an exporter base URL (for example `http://host.example.local:9100`, auto-appends `/metrics` if omitted), with a user name and password (HTTP Basic Auth) or only a token (Bearer) if it needs one. Works with `node_exporter` and Telegraf's `outputs.prometheus_client`.
-* **SNMP (`v2c` / `v3`)**: enter a host or `host:161`. Choose `v2c` with its community (`public` if you leave it empty), or `v3` with a user name and the protocols and passphrases to sign and encrypt with. Polls system identity, CPU/RAM, temperatures, physical interfaces (`ifXTable` 64-bit counters), PoE (`POWER-ETHERNET-MIB`), LLDP neighbors (`LLDP-MIB`), fixed disks, and UPS telemetry (`UPS-MIB`).
+* **SNMP (`v2c` / `v3`)**: enter a host or `host:161`. Choose `v2c` with its community (`public` if you leave it empty), or `v3` with a user name and the protocols and passphrases to sign and encrypt with. Polls system identity, CPU/RAM, temperatures, physical interfaces (`ifXTable` 64-bit counters), PoE (`POWER-ETHERNET-MIB`, shown on a port only where `BRIDGE-MIB` leaves no doubt which one it is), LLDP neighbors (`LLDP-MIB`, also used for cable suggestions), fixed disks, and UPS telemetry (`UPS-MIB`).
 
 ## Dashboards on a Wall
 
-A dashboard is a page of tiles you choose under **Dashboards**. At first, only you can see it. Turn on **Show it without signing in** to open it at `/d/<slug>` on a rack monitor, a wall display or in an iframe. If you set an access token, the address needs `?token=<value>`. A public dashboard only shows things and never has a control. A tile with containers gives their names and states, not their images or ports. It updates live, and closes at once when you make it private again or change its token.
+A dashboard is a page of tiles you choose under **Dashboards**. At first, only you can see it. Turn on **Show it without signing in** to open it at `/d/<slug>` on a rack monitor, a wall display or in an iframe. If you set an access token, the address needs `?token=<value>`. A public dashboard only shows things and never has a control. A tile with containers gives their names, projects and states, and which host they're on if it shows several, but not their images or ports. It updates live, and closes at once when you make it private again or change its token.
 
 ## Development
 

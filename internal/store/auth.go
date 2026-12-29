@@ -1038,14 +1038,14 @@ func (s *Store) TouchSessionActivity(ctx context.Context, tokenHash string, now 
 	)
 }
 
-// LockSession immediately marks the current session locked on the server.
+// LockSession immediately marks the current session locked on the server. It reports false if it was locked already.
 func (s *Store) LockSession(ctx context.Context, currentSessionRaw string) (bool, error) {
 	if currentSessionRaw == "" {
 		return false, nil
 	}
 	now := time.Now().UTC()
 	res, err := s.write.ExecContext(ctx,
-		`UPDATE sessions SET locked_at = ? WHERE token_hash = ? AND expires_at > ?`,
+		`UPDATE sessions SET locked_at = ? WHERE token_hash = ? AND expires_at > ? AND locked_at IS NULL`,
 		now, hashToken(currentSessionRaw), now,
 	)
 	if err != nil {

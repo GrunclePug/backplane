@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/store/storetest"
 )
 
 func TestProxmoxTaskResult(t *testing.T) {
@@ -223,6 +224,7 @@ func TestUniFiCallersShareOneLogin(t *testing.T) {
 func TestLastSyncIsStoredOnlyOnChange(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "sync.db")
+	storetest.Create(t, path)
 	st, err := store.Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)

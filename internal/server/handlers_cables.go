@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,55 +23,31 @@ func isCage(kind string) bool {
 	return false
 }
 
-func (s *Server) computeSuggestedRackCables(devs []store.Device, portsByDev map[int64][]store.DevicePort, existing []store.Cable) []views.SuggestedCable {
-	type bindKey struct {
-		intID int64
-		extID string
-	}
-	devByBind := make(map[bindKey]store.Device, len(devs))
-	portLookup := make(map[int64]map[int]store.DevicePort, len(devs))
-	for _, d := range devs {
-		if d.IntegrationID != nil && d.ExternalID != "" {
-			devByBind[bindKey{*d.IntegrationID, d.ExternalID}] = d
-		}
-		pm := make(map[int]store.DevicePort, len(portsByDev[d.ID]))
-		for _, p := range portsByDev[d.ID] {
-			pm[p.PortIdx] = p
-		}
-		portLookup[d.ID] = pm
-	}
-
+// computeSuggestedRackCables turns the links that the network reports between devices of a rack into
+// cables, as far as both ports are still free. A port that two links lead to is offered once.
+func (s *Server) computeSuggestedRackCables(n *netDevices, rackID int64, existing []store.Cable) []views.SuggestedCable {
 	occupied := make(map[int64]bool, len(existing)*2)
 	for _, c := range existing {
 		occupied[c.PortAID] = true
 		occupied[c.PortBID] = true
 	}
+	freePort := func(at netPort) (store.DevicePort, bool) {
+		i := slices.IndexFunc(at.d.ports, func(p store.DevicePort) bool { return p.PortIdx == at.number })
+		if i < 0 || at.d.rack.RackID != rackID {
+			return store.DevicePort{}, false
+		}
+		p := at.d.ports[i]
+		return p, !occupied[p.ID] && store.NormalizePortKind(p.Kind) != "power"
+	}
 
 	var out []views.SuggestedCable
-	seenPair := make(map[string]bool)
-	for _, lk := range s.ints.Live().ListAllLinks() {
-		devA, okA := devByBind[bindKey{lk.IntegrationID, lk.DeviceAExtID}]
-		devB, okB := devByBind[bindKey{lk.IntegrationID, lk.DeviceBExtID}]
-		if !okA || !okB || devA.ID == devB.ID {
+	for _, l := range s.reportedLinks(n) {
+		portA, okA := freePort(l.a)
+		portB, okB := freePort(l.b)
+		if !okA || !okB {
 			continue
 		}
-		portA, okPA := portLookup[devA.ID][lk.PortAIdx]
-		portB, okPB := portLookup[devB.ID][lk.PortBIdx]
-		if !okPA || !okPB || occupied[portA.ID] || occupied[portB.ID] {
-			continue
-		}
-		if store.NormalizePortKind(portA.Kind) == "power" || store.NormalizePortKind(portB.Kind) == "power" {
-			continue
-		}
-		aID, bID := portA.ID, portB.ID
-		if aID > bID {
-			aID, bID = bID, aID
-		}
-		pairKey := fmt.Sprintf("%d-%d", aID, bID)
-		if seenPair[pairKey] {
-			continue
-		}
-		seenPair[pairKey] = true
+		occupied[portA.ID], occupied[portB.ID] = true, true
 
 		// Only two cages take a DAC. An RJ45 or keystone end means copper, with a transceiver in the other end if needed.
 		cType := "cat6a"
@@ -82,14 +59,14 @@ func (s *Server) computeSuggestedRackCables(devs []store.Device, portsByDev map[
 		out = append(out, views.SuggestedCable{
 			PortAID:     portA.ID,
 			PortBID:     portB.ID,
-			DeviceAName: devA.Name,
+			DeviceAName: l.a.d.rack.Name,
 			PortAName:   portA.Name,
-			DeviceBName: devB.Name,
+			DeviceBName: l.b.d.rack.Name,
 			PortBName:   portB.Name,
-			SpeedMbps:   lk.SpeedMbps,
+			SpeedMbps:   l.mbps,
 			CableType:   cType,
 			Color:       color,
-			Source:      lk.Source,
+			Source:      l.source,
 		})
 	}
 	return out
@@ -371,14 +348,18 @@ func (s *Server) handleApplySuggestedCables(w http.ResponseWriter, r *http.Reque
 		redirectWithMsg(w, r, fmt.Sprintf("/racks/%d", rackID), "err", msg)
 		return
 	}
-	devs, err := s.store.ListRackDevices(r.Context(), rackID)
+	rk, err := s.store.GetRack(r.Context(), rackID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	network, err := s.siteDevices(r.Context(), rk.SiteID)
 	if err != nil {
 		redirectWithMsg(w, r, fmt.Sprintf("/racks/%d", rackID), "err", err.Error())
 		return
 	}
-	portsByDev, _ := s.store.ListRackPorts(r.Context(), rackID)
 	existing, _ := s.store.ListRackCables(r.Context(), rackID)
-	suggestions := s.computeSuggestedRackCables(devs, portsByDev, existing)
+	suggestions := s.computeSuggestedRackCables(network, rackID, existing)
 
 	applyAll := r.FormValue("apply_all") == "1"
 	wantA, _ := strconv.ParseInt(r.FormValue("port_a_id"), 10, 64)

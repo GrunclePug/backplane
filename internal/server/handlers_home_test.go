@@ -1,11 +1,13 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -479,6 +481,38 @@ func TestDiffOfAnotherChangeIsRefused(t *testing.T) {
 	if strings.Contains(body, "/fleet/aur/approve") || !strings.Contains(body, "different change") || !strings.Contains(body, "Try again") {
 		t.Errorf("diff = %s", body)
 	}
+}
+
+// The number in the navigation is worked out without the page, and has to agree with it.
+func TestBadgeCountsWhatThePageLists(t *testing.T) {
+	t.Parallel()
+	e := newHomeEnv(t, true, nil)
+	badge := regexp.MustCompile(`id="bp-home-badge"[^>]*>\s*(\d*)`)
+	check := func(want string) {
+		t.Helper()
+		data, err := e.srv.homeData(t.Context(), store.Session{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(waiting(data)); got != want {
+			t.Errorf("the page lists %s, want %s: %+v", got, want, data.Asks)
+		}
+		for _, path := range []string{"/", "/settings", "/home/badge"} {
+			got := badge.FindStringSubmatch(e.do(http.MethodGet, path, nil).Body.String())
+			if got == nil || cmp.Or(got[1], "0") != want {
+				t.Errorf("GET %s shows %q, want %s", path, got, want)
+			}
+		}
+	}
+
+	e.add(box(1, "pc"))
+	check("0")
+	e.add(box(2, "laptop", packages(3)))
+	check("1")
+	e.add(box(3, "nas", dirty))
+	e.add(box(4, "attic", nightly, review(2, "touches sshd")))
+	e.add(box(5, "studio", services(`{"name":"syncthing"}`)))
+	check("3")
 }
 
 func TestBadgeIsNoActivity(t *testing.T) {

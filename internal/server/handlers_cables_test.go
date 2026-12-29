@@ -12,6 +12,7 @@ import (
 )
 
 func TestCableRefusesPowerToEthernet(t *testing.T) {
+	t.Parallel()
 	e := newHomeEnv(t, false, nil)
 	ctx := t.Context()
 	site, err := e.st.CreateSite(ctx, "Home", "", "")
@@ -61,9 +62,16 @@ func TestCableRefusesPowerToEthernet(t *testing.T) {
 	if got, _ := e.st.GetCableInRack(ctx, rk.ID, list[0].ID); got.PortBID != ports[2].ID || got.CableType != "power" {
 		t.Fatalf("a refused edit changed the cable: %+v", got)
 	}
+
+	// The same goes for the port at the end of a cable.
+	rec = e.do(http.MethodPost, fmt.Sprintf("/racks/%d/devices/%d/ports/%s/update", rk.ID, dev.ID, id(1)), url.Values{"kind": {"rj45"}, "from": {"port"}}, "HX-Request")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "take the cable off PSU 1 before you change its connector") {
+		t.Fatalf("change the connector: %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestSuggestedCableTypes(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newTestServer(t)
 	links := srv.ints.Live().ListAllLinks()
 	if len(links) == 0 {
@@ -83,10 +91,10 @@ func TestSuggestedCableTypes(t *testing.T) {
 		{"qsfp28", "sfp28", "dac"}, // as an import may spell it
 		{"rj45", "Power", ""},
 	} {
-		got := srv.computeSuggestedRackCables(devs, map[int64][]store.DevicePort{
+		got := srv.computeSuggestedRackCables(srv.netDevicesOf(devs, map[int64][]store.DevicePort{
 			1: {{ID: 1, PortIdx: lk.PortAIdx, Kind: tc.kindA}},
 			2: {{ID: 2, PortIdx: lk.PortBIdx, Kind: tc.kindB}},
-		}, nil)
+		}), 0, nil)
 		if tc.want == "" && len(got) == 0 {
 			continue
 		}

@@ -389,22 +389,6 @@ func (s *Store) DeleteAlertWebhook(ctx context.Context, id int64) error {
 	return err
 }
 
-// RecordAlert inserts a new standalone alert event.
-func (s *Store) RecordAlert(ctx context.Context, severity, source, title, message string) (int64, error) {
-	if severity == "" {
-		severity = "warning"
-	}
-	res, err := s.write.ExecContext(ctx,
-		`INSERT INTO alert_events (severity, source, title, message) VALUES (?, ?, ?, ?)`,
-		severity, source, title, message,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("insert alert: %w", err)
-	}
-	id, _ := res.LastInsertId()
-	return id, nil
-}
-
 // ListAlerts returns recent alert events (open and resolved).
 func (s *Store) ListAlerts(ctx context.Context, limit int) ([]AlertEvent, error) {
 	if limit <= 0 || limit > 200 {

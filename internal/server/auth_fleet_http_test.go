@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -237,6 +238,7 @@ func TestHTTP2FALoginFlowRateLimitAndSSESessionRevocation(t *testing.T) {
 }
 
 func TestPasswordChangeDoesNotResetTOTPLimiter(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
 	u, err := st.CreateInitialUser(ctx, "admin", "password123")
@@ -306,19 +308,20 @@ func TestPasswordChangeDoesNotResetTOTPLimiter(t *testing.T) {
 }
 
 func TestHTTPFleetHTTPSGuardAndRackArcusTab(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	planHash := "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 	commitSHA := "4444444444444444444444444444444444444444"
 
 	dialer := &stubDialer{fn: func(_ context.Context, _ bpssh.Target, cmd string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {
-		if strings.HasPrefix(cmd, fleet.ArcusBinary+" status -json") {
+		if strings.HasPrefix(cmd, fleet.ArcusBinaryPackage+" status -json") {
 			b, _ := json.Marshal(fleet.ArcusStatus{
 				SchemaVersion: 1, ArcusVersion: "0.21.0", OSBackend: "pacman", SudoProbed: true, SudoReady: true,
 				Dot: fleet.DotStatus{Tracked: true, RepoRoot: "/home/ops/dot", Branch: "master", Commit: commitSHA},
 			})
 			return bpssh.ExecResult{Stdout: string(b)}, nil
 		}
-		if strings.HasPrefix(cmd, fleet.ArcusBinary+" apply -n -json") {
+		if strings.HasPrefix(cmd, fleet.ArcusBinaryPackage+" apply -n -json") {
 			b, _ := json.Marshal(fleet.ArcusPreview{
 				SchemaVersion: 1, Action: "apply", PlanHash: planHash, StepsHash: planHash,
 				Dot: fleet.DotStatus{Tracked: true, Commit: commitSHA},
@@ -407,6 +410,7 @@ func TestSafeRelativeNextAndRedirectFragmentOrder(t *testing.T) {
 }
 
 func TestClientIPTrustedProxiesHardening(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newConfiguredTestServer(t, config.Config{
 		TrustedProxies: []netip.Prefix{
 			netip.MustParsePrefix("127.0.0.1/32"),
@@ -450,6 +454,7 @@ func TestClientIPTrustedProxiesHardening(t *testing.T) {
 }
 
 func TestInspectorHidesStalePreviewAfterHostRetarget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
 	u, _ := st.CreateInitialUser(ctx, "admin", "password123")
@@ -504,6 +509,7 @@ func TestInspectorHidesStalePreviewAfterHostRetarget(t *testing.T) {
 }
 
 func TestInspectorHidesStaleFetchLogAfterDotCommitAdvances(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
 	u, _ := st.CreateInitialUser(ctx, "admin", "password123")
@@ -552,7 +558,63 @@ func TestInspectorHidesStaleFetchLogAfterDotCommitAdvances(t *testing.T) {
 	}
 }
 
+// A page learns from every answer after how many minutes its session locks, and from a refusal whether that is why.
+func TestLockedAnswerTellsWhy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
+	u, err := st.CreateInitialUser(ctx, "admin", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st.CreateSession(ctx, u.ID, time.Hour, "ua", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func() (int, string, string) {
+		req := httptest.NewRequest(http.MethodGet, "/home/badge", nil)
+		req.Header.Set("HX-Request", "true")
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec.Code, rec.Header().Get("X-Backplane-Locked"), rec.Header().Get("X-Backplane-Idle-Lock")
+	}
+	if code, why, mins := ask(); code != http.StatusOK || why != "" || mins != "15" {
+		t.Errorf("open session: %d %q %q, want 200, no reason and 15 minutes", code, why, mins)
+	}
+	letIdle(t, srv.cfg.DBPath, 20*time.Minute)
+	if code, why, mins := ask(); code != http.StatusLocked || why != "idle" || mins != "15" {
+		t.Errorf("idle session: %d %q %q, want 423 idle and 15 minutes", code, why, mins)
+	}
+	if err := st.UpdateAuthPolicies(ctx, u.ID, store.AuthPolicyUpdate{IdleLockMinutes: 0}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if code, why, mins := ask(); code != http.StatusOK || why != "" || mins != "0" {
+		t.Errorf("idle lock turned off: %d %q %q, want 200, no reason and 0 minutes", code, why, mins)
+	}
+	if _, err := st.LockSession(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	if code, why, _ := ask(); code != http.StatusLocked || why != "true" {
+		t.Errorf("locked session: %d %q, want 423 true", code, why)
+	}
+}
+
+// letIdle puts the last activity of all sessions that long ago.
+func letIdle(t *testing.T, dbPath string, ago time.Duration) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.ExecContext(t.Context(), `UPDATE sessions SET last_activity_at = ?`, time.Now().UTC().Add(-ago)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHTTPIdleLockPINUnlockAndPublicDashboardExemption(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srv, st, _ := newConfiguredTestServer(t, config.Config{SecureCookies: true}, nil)
 	u, _ := st.CreateInitialUser(ctx, "admin", "password123")

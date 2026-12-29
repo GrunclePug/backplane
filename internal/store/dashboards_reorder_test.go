@@ -10,6 +10,7 @@ import (
 // Concurrent reorders must serialize: the result is one of the two serial
 // outcomes, never a lost update where one move overwrites the other.
 func TestReorderDashboardWidgetConcurrent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for range 20 {
 		st := openTestStore(t)

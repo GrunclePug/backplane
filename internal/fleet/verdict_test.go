@@ -106,6 +106,16 @@ func TestEvaluateHostVerdictsAndEligibility(t *testing.T) {
 	}
 }
 
+// A report that doesn't say whether tend is busy may not count as free.
+func TestTendCheckWithoutLockState(t *testing.T) {
+	for in, want := range map[string]bool{`,"lock_held":true`: true, `,"lock_held":false`: false, ``: true, `,"lock_held":null`: true} {
+		rep, err := ParseTendCheck(`{"schema_version":2,"tend_version":"0.6.0","packages_count":3` + in + `}`)
+		if err != nil || rep.LockHeld != want || rep.PackagesCount != 3 {
+			t.Errorf("%q: held %v, %d packages, %v; want held %v", in, rep.LockHeld, rep.PackagesCount, err, want)
+		}
+	}
+}
+
 func TestParseTendStageMarkerAndResiduals(t *testing.T) {
 	if st, ok := ParseTendStageMarker("==> [packages]"); !ok || st != "packages" {
 		t.Fatalf("ParseTendStageMarker packages = %q %v", st, ok)
@@ -175,6 +185,7 @@ func TestEnqueueFleetUpdateParallelAndControllerLast(t *testing.T) {
 	var startedOrder []string
 	var finishedNonCtrl atomic.Int32
 	var ctrlSawNonCtrlDone bool
+	bothRun := make(chan struct{})
 
 	dialer := &fakeDialer{
 		fn: func(_ context.Context, target bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
@@ -198,13 +209,20 @@ func TestEnqueueFleetUpdateParallelAndControllerLast(t *testing.T) {
 					mu.Lock()
 					startedOrder = append(startedOrder, target.Address)
 					mu.Unlock()
+					if cur == 2 {
+						close(bothRun)
+					}
+					select { // however slowly the other one starts
+					case <-bothRun:
+					case <-time.After(10 * time.Second):
+					}
 					time.Sleep(80 * time.Millisecond)
 					inFlight.Add(-1)
 					finishedNonCtrl.Add(1)
 				}
 				return bpssh.ExecResult{Stdout: `{"schema_version":2,"tend_version":"0.3.0","run_id":"ok","status":"completed","stages":[{"stage":"packages","outcome":"ok"}]}`}, nil
 			}
-			if strings.HasPrefix(cmd, ArcusBinary+" status") {
+			if strings.HasPrefix(cmd, ArcusBinaryLocal+" status") {
 				return bpssh.ExecResult{Stdout: `{"schema_version":1,"arcus_version":"0.22.0","os_backend":"arch","dot":{"tracked":true,"repo_root":"/opt/dot","branch":"master","commit":"` + sha + `","dirty":false},"plan":{"steps":[]},"doctor":{"issues":0}}`}, nil
 			}
 			if strings.HasPrefix(cmd, "/bin/sh -s") {

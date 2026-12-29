@@ -24,6 +24,7 @@ import (
 
 	"github.com/grunclepug/backplane/internal/events"
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/store/storetest"
 )
 
 func TestUniFiV1PaginationSFPPlusPartialErrorsAndClassicEnrichment(t *testing.T) {
@@ -453,6 +454,11 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 				switch apps.Load() {
 				case "gone":
 					return
+				case "RUNNING", "UNCONFIGURED", "STOPPED":
+					respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[]}`, req.ID)
+				case "flood":
+					app := `{"name":"a","state":"STOPPED"}`
+					respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":[%s]}`, req.ID, app+strings.Repeat(","+app, maxContainers))
 				case "refused":
 					respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32001,"message":"Method call error","data":{"error":13,"errname":"EACCES","reason":"Not authorized"}}}`, req.ID)
 				case "broken":
@@ -465,6 +471,8 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 							{"service_name":"db","image":"postgres:18","state":"crashed","port_config":[]}]}},
 						{"name":"wiki","state":"STOPPED","active_workloads":{"container_details":[]}}]}`, req.ID)
 				}
+			case "docker.status":
+				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"status":%q,"description":""}}`, req.ID, apps.Load())
 			default:
 				respJSON = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32601,"message":"Method not found"}}`, req.ID)
 			}
@@ -521,7 +529,7 @@ func TestTrueNASWebSocketJSONRPCAndPlaintextRefusal(t *testing.T) {
 	for _, tt := range []struct {
 		mode              string
 		containers, fault int
-	}{{"refused", 0, 0}, {"broken", 3, 1}, {"gone", 3, 1}} {
+	}{{"refused", 0, 0}, {"broken", 3, 1}, {"gone", 3, 1}, {"RUNNING", 0, 0}, {"UNCONFIGURED", 0, 0}, {"STOPPED", 3, 1}, {"flood", 3, 1}} {
 		apps.Store(tt.mode)
 		got, err := tn.Poll(context.Background(), nil, store.Integration{
 			ID: 3, SiteID: 1, Kind: "truenas", BaseURL: tnSrv.URL, APIKey: "1-secret", InsecureTLS: true,
@@ -613,7 +621,9 @@ func writeServerWSFrame(w *bufio.Writer, fin bool, op byte, payload []byte) erro
 
 func TestManagerLiveStoreAuditIntentAndDemoActions(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "mgr.db"))
+	path := filepath.Join(t.TempDir(), "mgr.db")
+	storetest.Create(t, path)
+	st, err := store.Open(ctx, path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

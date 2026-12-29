@@ -359,7 +359,7 @@ func (c *Coordinator) scheduleReconcileWatch(hostID int64) {
 				return
 			}
 			if !c.isHostBusy(hostID) {
-				if _, err := c.EnqueueRefresh(c.bgCtx, hostID, "reconciler", "", false); err != nil {
+				if _, err := c.EnqueueRefresh(c.bgCtx, hostID, "reconciler", false); err != nil {
 					if errors.Is(err, ErrShuttingDown) {
 						return
 					}
@@ -371,8 +371,8 @@ func (c *Coordinator) scheduleReconcileWatch(hostID int64) {
 
 // EnqueueRefresh schedules a full read-only check of a host: `arcus status`, a `git fetch` when it
 // has a tracked dot repository, and `tend check`. probeSudo also tests the sudo rules of hosts that
-// allow remote apply, which only checks someone asked for do.
-func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor, batchID string, probeSudo bool) (store.FleetJob, error) {
+// allow remote apply, which only checks someone asked for do, and one that finds arcus in another place.
+func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor string, probeSudo bool) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
@@ -395,7 +395,6 @@ func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor, b
 	}
 	job, err := c.store.CreateFleetJob(ctx, store.FleetJob{
 		HostID:            host.ID,
-		BatchID:           batchID,
 		Kind:              "status",
 		Actor:             actor,
 		Status:            "queued",
@@ -412,7 +411,7 @@ func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor, b
 }
 
 // EnqueuePreview schedules a read-only `arcus apply|on|off|rollback -n -json` preview.
-func (c *Coordinator) EnqueuePreview(ctx context.Context, hostID int64, actor, batchID, action, target string, force bool) (store.FleetJob, error) {
+func (c *Coordinator) EnqueuePreview(ctx context.Context, hostID int64, actor, action, target string, force bool) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
@@ -434,7 +433,6 @@ func (c *Coordinator) EnqueuePreview(ctx context.Context, hostID int64, actor, b
 	}
 	job, err := c.store.CreateFleetJob(ctx, store.FleetJob{
 		HostID:            host.ID,
-		BatchID:           batchID,
 		Kind:              "preview",
 		Actor:             actor,
 		Status:            "queued",
@@ -454,7 +452,7 @@ func (c *Coordinator) EnqueuePreview(ctx context.Context, hostID int64, actor, b
 
 // EnqueueMergePlan atomically verifies all shared mutation preconditions and that pinnedSHA matches
 // this host's latest succeeded fetch, then schedules `git merge --ff-only <pinnedSHA>` + `arcus apply -n -json`.
-func (c *Coordinator) EnqueueMergePlan(ctx context.Context, hostID int64, actor, sessionTokenHash, batchID, pinnedSHA string) (store.FleetJob, error) {
+func (c *Coordinator) EnqueueMergePlan(ctx context.Context, hostID int64, actor, sessionTokenHash, pinnedSHA string) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
@@ -467,7 +465,7 @@ func (c *Coordinator) EnqueueMergePlan(ctx context.Context, hostID int64, actor,
 	if err := c.reserveSlot(); err != nil {
 		return store.FleetJob{}, err
 	}
-	job, err := c.store.CreateMergePlanJob(ctx, hostID, actor, sessionTokenHash, batchID, pinnedSHA)
+	job, err := c.store.CreateMergePlanJob(ctx, hostID, actor, sessionTokenHash, pinnedSHA)
 	if err != nil {
 		c.releaseSlot()
 		return store.FleetJob{}, err
@@ -478,7 +476,7 @@ func (c *Coordinator) EnqueueMergePlan(ctx context.Context, hostID int64, actor,
 
 // EnqueueApplyPreview atomically claims a reviewed preview/merge_plan job row and schedules its
 // non-interactive `-plan-hash`-bound execution.
-func (c *Coordinator) EnqueueApplyPreview(ctx context.Context, previewJobID int64, actor, sessionTokenHash, batchID string) (store.FleetJob, error) {
+func (c *Coordinator) EnqueueApplyPreview(ctx context.Context, previewJobID int64, actor, sessionTokenHash string) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
@@ -488,7 +486,7 @@ func (c *Coordinator) EnqueueApplyPreview(ctx context.Context, previewJobID int6
 	if err := c.reserveSlot(); err != nil {
 		return store.FleetJob{}, err
 	}
-	job, err := c.store.ClaimPreviewForApply(ctx, previewJobID, actor, sessionTokenHash, batchID, func(host store.ManagedHost, snap store.ManagedHostSnapshot, preview store.FleetJob) error {
+	job, err := c.store.ClaimPreviewForApply(ctx, previewJobID, actor, sessionTokenHash, func(host store.ManagedHost, snap store.ManagedHostSnapshot, preview store.FleetJob) error {
 		if c.isHostBlocked(host.ID) {
 			return fmt.Errorf("%w: host mutations are blocked after a database finalization failure; restart backplane to reconcile", store.ErrConflict)
 		}
@@ -526,7 +524,7 @@ func validatePreviewForRemoteApply(host store.ManagedHost, _ store.ManagedHostSn
 	} else if action == "" {
 		action = "apply"
 	}
-	if _, err := BuildApplyCmd(action, targetRef, preview.ResultPlanHash, forceFlag); err != nil {
+	if _, err := BuildApplyArgs(action, targetRef, preview.ResultPlanHash, forceFlag); err != nil {
 		return fmt.Errorf("%w: %v", store.ErrConflict, err)
 	}
 	return nil
@@ -734,7 +732,7 @@ func (c *Coordinator) runJob(job store.FleetJob) {
 		c.execTendRun(context.Background(), host, job, handle)
 	case "tend_approve_aur":
 		c.execTendApproveAUR(context.Background(), host, job, handle)
-	case "tend_restart_service", "tend_restart_t3":
+	case "tend_restart_service":
 		c.execTendRestartService(context.Background(), host, job, handle)
 	default:
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
@@ -781,6 +779,22 @@ func (c *Coordinator) mutOpts(h *runningHandle) bpssh.ExecOptions {
 	}
 }
 
+// runArcus runs arcus on a host and returns the path it was at: lastBin, where the last check found
+// it, or the other one when it isn't there. The path is empty when arcus isn't installed. Where the
+// shell finds no arcus nothing has run, so a change can go on to the other path too.
+func (c *Coordinator) runArcus(ctx context.Context, host store.ManagedHost, lastBin, args string, opts bpssh.ExecOptions) (bin string, res bpssh.ExecResult, err error) {
+	for _, bin := range ArcusProbeOrderFor(lastBin) {
+		res, err = c.dialer.Run(ctx, sshTarget(host), bin+" "+args, opts)
+		if !isNotInstalledErr(res, err) {
+			return bin, res, err
+		}
+		if opts.OnDetachReady != nil {
+			opts.OnDetachReady(nil) // that connection is closed
+		}
+	}
+	return "", res, err
+}
+
 func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, job store.FleetJob) {
 	st, res, err := c.check(ctx, host, job.TargetRef == "probe-sudo" && host.AllowRemoteApply)
 	comp := store.FleetJobCompletion{
@@ -820,7 +834,8 @@ func (c *Coordinator) markUnreachable(host store.ManagedHost, reason string, ans
 // check, because nothing else shows that the host works. An error stores nothing.
 func (c *Coordinator) check(ctx context.Context, host store.ManagedHost, probeSudo bool) (ArcusStatus, bpssh.ExecResult, error) {
 	started := time.Now()
-	res, err := c.dialer.Run(ctx, sshTarget(host), BuildStatusCmd(probeSudo), c.readOpts())
+	last, _ := c.store.GetManagedHostSnapshot(ctx, host.ID) // empty before the first check
+	arcusBin, res, err := c.runArcus(ctx, host, last.ArcusBin, BuildStatusArgs(probeSudo), c.readOpts())
 	if host.HostKey == "" && res.HostKey != "" {
 		// known_hosts vouched for it. From now on, only this key counts.
 		if err := c.store.SaveHostKey(context.Background(), host.ID, host.ConfigVersion, res.HostKey); err != nil {
@@ -828,12 +843,12 @@ func (c *Coordinator) check(ctx context.Context, host store.ManagedHost, probeSu
 		}
 		host.HostKey = res.HostKey
 	}
-	if isNotInstalledErr(res, err) {
+	if arcusBin == "" {
 		tend, err := c.askTend(ctx, host, probeSudo)
 		if err != nil {
 			return ArcusStatus{}, tend.res, err
 		}
-		_ = c.store.UpsertManagedHostSnapshot(context.Background(), snapshotFromStatus(host.ID, ArcusStatus{}, ""), host.ConfigVersion)
+		_ = c.store.UpsertManagedHostSnapshot(context.Background(), snapshotFromStatus(host.ID, "", ArcusStatus{}, ""), host.ConfigVersion)
 		if c.storeTend(host, tend) && tend.bin != "" {
 			c.markComplete(host, started)
 		}
@@ -849,7 +864,11 @@ func (c *Coordinator) check(ctx context.Context, host store.ManagedHost, probeSu
 	if err != nil {
 		return ArcusStatus{}, res, err
 	}
-	_ = c.store.UpsertManagedHostSnapshot(context.Background(), snapshotFromStatus(host.ID, st, res.Stdout), host.ConfigVersion)
+	if last.SudoProbed && arcusBin != last.ArcusBin && !st.Busy && host.AllowRemoteApply && !probeSudo {
+		// Sudo rules name the path of arcus, so what the last test said doesn't count any more.
+		return c.check(ctx, host, true)
+	}
+	_ = c.store.UpsertManagedHostSnapshot(context.Background(), snapshotFromStatus(host.ID, arcusBin, st, res.Stdout), host.ConfigVersion)
 	if st.Busy {
 		return st, res, nil
 	}
@@ -905,7 +924,7 @@ func (c *Coordinator) runInlineDotFetch(ctx context.Context, host store.ManagedH
 	)
 }
 
-func snapshotFromStatus(hostID int64, st ArcusStatus, rawJSON string) store.ManagedHostSnapshot {
+func snapshotFromStatus(hostID int64, arcusBin string, st ArcusStatus, rawJSON string) store.ManagedHostSnapshot {
 	lastErr := ""
 	if st.Plan.Error != "" {
 		lastErr = st.Plan.Error
@@ -931,6 +950,7 @@ func snapshotFromStatus(hostID int64, st ArcusStatus, rawJSON string) store.Mana
 		SudoProbed:          st.SudoProbed,
 		SudoReady:           st.SudoReady,
 		ArcusVersion:        st.ArcusVersion,
+		ArcusBin:            arcusBin,
 		OSBackend:           st.OSBackend,
 		StateDir:            st.StateDir,
 		DotTracked:          st.Dot.Tracked,
@@ -954,7 +974,7 @@ func (c *Coordinator) execPreview(ctx context.Context, host store.ManagedHost, j
 	if action == "" {
 		action = "apply"
 	}
-	cmd, err := BuildPreviewCmd(action, job.TargetRef, job.ForceFlag)
+	args, err := BuildPreviewArgs(action, job.TargetRef, job.ForceFlag)
 	if err != nil {
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 			Status:    "failed",
@@ -962,7 +982,8 @@ func (c *Coordinator) execPreview(ctx context.Context, host store.ManagedHost, j
 		})
 		return
 	}
-	res, runErr := c.dialer.Run(ctx, sshTarget(host), cmd, c.readOpts())
+	snap, _ := c.store.GetManagedHostSnapshot(ctx, host.ID)
+	_, res, runErr := c.runArcus(ctx, host, snap.ArcusBin, args, c.readOpts())
 	if runErr != nil || res.StdoutTruncated {
 		status := "failed"
 		errText := formatSSHError(runErr, res)
@@ -1084,8 +1105,8 @@ func (c *Coordinator) execMergePlan(ctx context.Context, host store.ManagedHost,
 	}
 
 	// Merge succeeded and flock is released! Now run `arcus apply -n -json` and verify dot commit == pinnedSHA.
-	planCmd, _ := BuildPreviewCmd("apply", "", false)
-	planRes, planErr := c.dialer.Run(ctx, sshTarget(host), planCmd, c.readOpts())
+	planArgs, _ := BuildPreviewArgs("apply", "", false)
+	_, planRes, planErr := c.runArcus(ctx, host, snap.ArcusBin, planArgs, c.readOpts())
 	if planErr != nil || planRes.StdoutTruncated {
 		errText := "dot merged to " + shortSHA(pinnedSHA) + ", but apply preview failed: " + formatSSHError(planErr, planRes)
 		if planRes.StdoutTruncated {
@@ -1147,7 +1168,7 @@ func (c *Coordinator) execApply(ctx context.Context, host store.ManagedHost, job
 	if action == "" {
 		action = job.Kind
 	}
-	cmd, err := BuildApplyCmd(action, job.TargetRef, job.ExpectedPlanHash, job.ForceFlag)
+	args, err := BuildApplyArgs(action, job.TargetRef, job.ExpectedPlanHash, job.ForceFlag)
 	if err != nil {
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 			Status:    "failed",
@@ -1166,7 +1187,8 @@ func (c *Coordinator) execApply(ctx context.Context, host store.ManagedHost, job
 		return
 	}
 
-	res, runErr := c.dialer.Run(ctx, sshTarget(host), cmd, c.mutOpts(handle))
+	snap, _ := c.store.GetManagedHostSnapshot(ctx, host.ID)
+	_, res, runErr := c.runArcus(ctx, host, snap.ArcusBin, args, c.mutOpts(handle))
 	handle.setDetach(nil)
 	if runErr != nil {
 		status := "failed"
@@ -1255,7 +1277,7 @@ func (c *Coordinator) refreshSnapshotQuietly(ctx context.Context, host store.Man
 		return
 	}
 	// Give post-run refresh a full 60s budget so tend check (which runs up to 50s)
-	// never gets cut off mid-flight and leaves tend_lock_held=1.
+	// never gets cut off mid-flight and leaves it unknown whether tend is busy.
 	rCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	_, _, _ = c.check(rCtx, host, false)

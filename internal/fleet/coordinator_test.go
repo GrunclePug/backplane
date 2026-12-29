@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,12 +24,21 @@ import (
 	"github.com/grunclepug/backplane/internal/store/storetest"
 )
 
+// fakeDialer answers for hosts that have arcus in /usr/local/bin only, unless arcusBin says otherwise.
 type fakeDialer struct {
-	fn func(ctx context.Context, target bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error)
+	arcusBin string
+	fn       func(ctx context.Context, target bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error)
 }
 
 func (f *fakeDialer) Run(ctx context.Context, target bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
+	if bin, _, _ := strings.Cut(cmd, " "); path.Base(bin) == "arcus" && bin != cmp.Or(f.arcusBin, ArcusBinaryLocal) {
+		return notInstalled(bin)
+	}
 	return f.fn(ctx, target, cmd, opts)
+}
+
+func notInstalled(bin string) (bpssh.ExecResult, error) {
+	return bpssh.ExecResult{ExitCode: 127, Stderr: "sh: 1: " + bin + ": not found"}, errors.New("exit status 127")
 }
 
 func openFleetTestEnv(t *testing.T, dialer bpssh.Dialer) (*store.Store, *Coordinator, store.Session, string) {
@@ -65,8 +76,8 @@ func openFleetTestEnv(t *testing.T, dialer bpssh.Dialer) (*store.Store, *Coordin
 
 func waitJobTerminal(t *testing.T, st *store.Store, jobID int64) store.FleetJob {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.Now().Add(30 * time.Second)
+	for wait := time.Millisecond; time.Now().Before(deadline); wait = min(2*wait, 100*time.Millisecond) {
 		j, err := st.GetFleetJob(context.Background(), jobID)
 		if err != nil {
 			t.Fatalf("GetFleetJob: %v", err)
@@ -74,13 +85,19 @@ func waitJobTerminal(t *testing.T, st *store.Store, jobID int64) store.FleetJob 
 		if !j.IsActiveStatus() {
 			return j
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(wait)
 	}
 	t.Fatalf("timed out waiting for job %d", jobID)
 	return store.FleetJob{}
 }
 
 func TestFleetFullWorkflow_StatusFetchMergePlanApplyAndReconcile(t *testing.T) {
+	for _, arcusBin := range []string{ArcusBinaryPackage, ArcusBinaryLocal} {
+		t.Run(arcusBin, func(t *testing.T) { testFleetFullWorkflow(t, arcusBin) })
+	}
+}
+
+func testFleetFullWorkflow(t *testing.T, arcusBin string) {
 	ctx := context.Background()
 	shaBefore := "1111111111111111111111111111111111111111"
 	shaAfter := "2222222222222222222222222222222222222222"
@@ -90,10 +107,10 @@ func TestFleetFullWorkflow_StatusFetchMergePlanApplyAndReconcile(t *testing.T) {
 	currentCommit.Store(shaBefore)
 	var seenApplyCmd atomic.Value
 
-	dialer := &fakeDialer{fn: func(_ context.Context, _ bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
+	dialer := &fakeDialer{arcusBin: arcusBin, fn: func(_ context.Context, _ bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
 		cur := currentCommit.Load().(string)
 		switch {
-		case strings.HasPrefix(cmd, ArcusBinary+" status -json"):
+		case strings.HasPrefix(cmd, arcusBin+" status -json"):
 			probe := strings.Contains(cmd, "-probe-sudo")
 			st := ArcusStatus{
 				SchemaVersion: 1,
@@ -120,7 +137,7 @@ func TestFleetFullWorkflow_StatusFetchMergePlanApplyAndReconcile(t *testing.T) {
 			currentCommit.Store(shaAfter)
 			out := fmt.Sprintf("BRANCH=master\nBEFORE=%s\nAFTER=%s\n", shaBefore, shaAfter)
 			return bpssh.ExecResult{Stdout: out}, nil
-		case strings.HasPrefix(cmd, ArcusBinary+" apply -n -json"):
+		case strings.HasPrefix(cmd, arcusBin+" apply -n -json"):
 			p := ArcusPreview{
 				SchemaVersion: 1,
 				Action:        "apply",
@@ -131,7 +148,7 @@ func TestFleetFullWorkflow_StatusFetchMergePlanApplyAndReconcile(t *testing.T) {
 			}
 			b, _ := json.Marshal(p)
 			return bpssh.ExecResult{Stdout: string(b)}, nil
-		case strings.HasPrefix(cmd, ArcusBinary+" apply -non-interactive"):
+		case strings.HasPrefix(cmd, arcusBin+" apply -non-interactive"):
 			seenApplyCmd.Store(cmd)
 			return bpssh.ExecResult{Stdout: "applied ok\n"}, nil
 		default:
@@ -148,7 +165,7 @@ func TestFleetFullWorkflow_StatusFetchMergePlanApplyAndReconcile(t *testing.T) {
 	}
 
 	// 1. Check with probeSudo=true sets sudo_ready=true and dot_repo_root.
-	jCheck, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	jCheck, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatalf("EnqueueRefresh: %v", err)
 	}
@@ -166,7 +183,7 @@ func TestFleetFullWorkflow_StatusFetchMergePlanApplyAndReconcile(t *testing.T) {
 	}
 
 	// 3. Merge & Plan merges pinned shaAfter and produces an unconsumed preview matching the bumped mutation_seq!
-	jMerge, err := coord.EnqueueMergePlan(ctx, host.ID, "admin", sess.TokenHash, "", shaAfter)
+	jMerge, err := coord.EnqueueMergePlan(ctx, host.ID, "admin", sess.TokenHash, shaAfter)
 	if err != nil {
 		t.Fatalf("EnqueueMergePlan: %v", err)
 	}
@@ -177,7 +194,7 @@ func TestFleetFullWorkflow_StatusFetchMergePlanApplyAndReconcile(t *testing.T) {
 
 	// 4. Apply by reviewed preview job ID succeeds, executes exact -non-interactive -plan-hash command,
 	//    and follow-up status check preserves cached sudo_ready!
-	jApply, err := coord.EnqueueApplyPreview(ctx, rMerge.ID, "admin", sess.TokenHash, "")
+	jApply, err := coord.EnqueueApplyPreview(ctx, rMerge.ID, "admin", sess.TokenHash)
 	if err != nil {
 		t.Fatalf("EnqueueApplyPreview: %v", err)
 	}
@@ -204,7 +221,7 @@ func TestFleetDetachMarksOutcomeUnknownAndRequiresFreshReconcile(t *testing.T) {
 	detachedCh := make(chan struct{})
 
 	dialer := &fakeDialer{fn: func(_ context.Context, _ bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
-		if strings.HasPrefix(cmd, ArcusBinary+" status -json") {
+		if strings.HasPrefix(cmd, ArcusBinaryLocal+" status -json") {
 			st := ArcusStatus{
 				SchemaVersion: 1, ArcusVersion: "0.21.0", SudoProbed: true, SudoReady: true,
 				Dot: DotStatus{Tracked: true, RepoRoot: "/home/ops/dot", Branch: "master", Commit: sha},
@@ -244,7 +261,7 @@ func TestFleetDetachMarksOutcomeUnknownAndRequiresFreshReconcile(t *testing.T) {
 		Status: "succeeded", ResultPlanHash: planHash, PlanJSON: string(previewJSON),
 	})
 
-	jApply, err := coord.EnqueueApplyPreview(ctx, prev.ID, "admin", sess.TokenHash, "")
+	jApply, err := coord.EnqueueApplyPreview(ctx, prev.ID, "admin", sess.TokenHash)
 	if err != nil {
 		t.Fatalf("EnqueueApplyPreview: %v", err)
 	}
@@ -274,7 +291,7 @@ func TestFleetDetachMarksOutcomeUnknownAndRequiresFreshReconcile(t *testing.T) {
 
 	// Run fresh check after outcome_unknown, then clear reconcile succeeds.
 	time.Sleep(15 * time.Millisecond)
-	jCheck, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	jCheck, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatalf("EnqueueRefresh: %v", err)
 	}
@@ -307,10 +324,10 @@ func TestBuildCopyableSSHCommandOmitsPlanHashWhenInteractive(t *testing.T) {
 	}
 
 	// Force flag (-f) must be permitted for apply and rollback (only rejected for on).
-	if cmdForce, err := BuildApplyCmd("apply", "", hash, true); err != nil || !strings.Contains(cmdForce, " -f") {
+	if cmdForce, err := BuildApplyArgs("apply", "", hash, true); err != nil || !strings.Contains(cmdForce, " -f") {
 		t.Fatalf("expected apply -f allowed, got (%q, %v)", cmdForce, err)
 	}
-	if cmdRbForce, err := BuildPreviewCmd("rollback", "1111111111111111111111111111111111111111", true); err != nil || !strings.Contains(cmdRbForce, " -f ") {
+	if cmdRbForce, err := BuildPreviewArgs("rollback", "1111111111111111111111111111111111111111", true); err != nil || !strings.Contains(cmdRbForce, " -f ") {
 		t.Fatalf("expected rollback -f allowed, got (%q, %v)", cmdRbForce, err)
 	}
 }
@@ -417,6 +434,7 @@ func TestFetchAndMergeScriptsRealPOSIXShellExecution(t *testing.T) {
 }
 
 func TestMergePlanFailsClosedWithoutBranchMetadata(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	sshCalled := false
 	dialer := &fakeDialer{fn: func(_ context.Context, _ bpssh.Target, _ string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {
@@ -458,6 +476,7 @@ func TestMergePlanFailsClosedWithoutBranchMetadata(t *testing.T) {
 }
 
 func TestInterruptedStartCancelsRealJobID(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "shutdown-lock.db")
 	storetest.Create(t, dbPath)
@@ -572,7 +591,7 @@ func TestFleetUnifiedRefreshUpdatesDotFreshnessAndEnablesMergePlan(t *testing.T)
 	dialer := &fakeDialer{fn: func(_ context.Context, _ bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
 		cur := currentCommit.Load().(string)
 		switch {
-		case strings.HasPrefix(cmd, ArcusBinary+" status -json"):
+		case strings.HasPrefix(cmd, ArcusBinaryLocal+" status -json"):
 			probe := strings.Contains(cmd, "-probe-sudo")
 			st := ArcusStatus{
 				SchemaVersion: 1,
@@ -594,7 +613,7 @@ func TestFleetUnifiedRefreshUpdatesDotFreshnessAndEnablesMergePlan(t *testing.T)
 		case cmd == "/bin/sh -s" && strings.Contains(opts.Stdin, "merge --ff-only"):
 			currentCommit.Store(shaAfter)
 			return bpssh.ExecResult{Stdout: fmt.Sprintf("BRANCH=master\nBEFORE=%s\nAFTER=%s\n", shaBefore, shaAfter)}, nil
-		case strings.HasPrefix(cmd, ArcusBinary+" apply -n -json"):
+		case strings.HasPrefix(cmd, ArcusBinaryLocal+" apply -n -json"):
 			b, _ := json.Marshal(ArcusPreview{
 				SchemaVersion: 1, Action: "apply", PlanHash: planHash, StepsHash: planHash,
 				Dot: DotStatus{Tracked: true, RepoRoot: "/home/ops/builds/dot", Branch: "master", Commit: cur},
@@ -614,7 +633,7 @@ func TestFleetUnifiedRefreshUpdatesDotFreshnessAndEnablesMergePlan(t *testing.T)
 	}
 
 	// 1. Single EnqueueRefresh runs arcus status AND inline git fetch, populating snapshot behind count and recording a fetch job!
-	jRef, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	jRef, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatalf("EnqueueRefresh: %v", err)
 	}
@@ -630,7 +649,7 @@ func TestFleetUnifiedRefreshUpdatesDotFreshnessAndEnablesMergePlan(t *testing.T)
 	}
 
 	// 2. Merge & Plan works immediately after unified Refresh (no separate Fetch needed).
-	jMerge, err := coord.EnqueueMergePlan(ctx, host.ID, "admin", sess.TokenHash, "", shaAfter)
+	jMerge, err := coord.EnqueueMergePlan(ctx, host.ID, "admin", sess.TokenHash, shaAfter)
 	if err != nil {
 		t.Fatalf("EnqueueMergePlan after unified Refresh: %v", err)
 	}
@@ -640,7 +659,7 @@ func TestFleetUnifiedRefreshUpdatesDotFreshnessAndEnablesMergePlan(t *testing.T)
 
 	// 3. When inline git fetch fails (offline remote), Refresh still succeeds on arcus status and surfaces DotFetchError!
 	failFetch.Store(true)
-	jRef2, err := coord.EnqueueRefresh(ctx, host.ID, "admin", "", true)
+	jRef2, err := coord.EnqueueRefresh(ctx, host.ID, "admin", true)
 	if err != nil {
 		t.Fatalf("EnqueueRefresh (fetch fail): %v", err)
 	}

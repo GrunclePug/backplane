@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/store/storetest"
 )
 
 func collectFaceplatePortIDs(fp *UniFiFaceplate) []int64 {
@@ -49,7 +50,9 @@ func makeDevicePortsFromTemplate(tp []store.TemplatePort) []store.DevicePort {
 
 func TestEveryBuiltinUbiquitiPresetHasExactLosslessLayout(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	path := filepath.Join(t.TempDir(), "test.db")
+	storetest.Create(t, path)
+	st, err := store.Open(ctx, path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -122,7 +125,9 @@ func TestEveryBuiltinUbiquitiPresetHasExactLosslessLayout(t *testing.T) {
 
 func TestUbiquitiPresetGeometryContracts(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "geom.db"))
+	path := filepath.Join(t.TempDir(), "geom.db")
+	storetest.Create(t, path)
+	st, err := store.Open(ctx, path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
