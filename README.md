@@ -212,7 +212,6 @@ Turn on **Update every night** for machines that are always on. From 04:00 (`BAC
 * If a machine isn't back within ten minutes, an alert goes out and no other machine restarts until a check finds that one in order. Backplane doesn't try it a second time by itself.
 * A machine whose last update failed isn't restarted.
 * After a week without the restart it needs, the home page says what holds it back.
-* Debian only notices that a new kernel waits for a restart if `unattended-upgrades` is installed, which is the default.
 
 A failed update, a night without one, and a machine with the switch on that can't be reached or checked for an hour each open an incident. It shows on the home page, goes to your webhooks, and closes by itself when the problem is gone. If Backplane's own machine doesn't come back from its restart, nothing is left to tell you, so let something on another machine watch Backplane.
 

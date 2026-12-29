@@ -21,8 +21,8 @@ is_ours='index($0, key) || $NF ~ "^" mark "\r?$"' # for awk: a line with this ke
 account_mark='Made by the Backplane join script'
 sudoers=/etc/sudoers.d/zz-backplane # the last file wins in sudo
 reboot_file=/etc/tend/reboot.toml   # says that tend may restart this machine, and what it has to wait for
-tend_url=https://github.com/grunclepug/tend/releases/download/v0.7.0/tend-linux-amd64
-tend_sha256=c1a201a6a23ebc87eb7eaf3bdef9db3367e4b0ced6d979a51f377c7fa0d77c7d
+tend_url=https://github.com/grunclepug/tend/releases/download/v0.7.1/tend-linux-amd64
+tend_sha256=0100b71f7bd39588ca7dc9b9593571e90aec5bf9d36a3f7918e67c24c4c05c03
 
 die() {
 	echo "backplane: $*" >&2
