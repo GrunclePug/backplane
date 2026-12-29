@@ -240,7 +240,7 @@ enabled = true
 
 [[busy]]
 name = "backup"
-run  = ["sh", "-c", "! systemctl is-active backup.service"]
+run  = ["sh", "-c", "systemctl show -P ActiveState backup | grep -qxE 'inactive|failed'"]
 ```
 
 Each check is a command that `tend` runs before a restart, as the account Backplane uses. On Debian and Ubuntu, that is `backplane`, which is in no group and can't read the files of others. If the command fails or takes too long, the machine counts as busy, so run it once as that account. An empty field never changes a file that is there already, and a new text keeps the old file next to it.

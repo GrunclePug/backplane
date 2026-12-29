@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,34 @@ func TestNightlyRestart(t *testing.T) {
 		l.wantRestart(m, "succeeded", "")
 	})
 
+	// What a check found half an hour ago may not hold any more.
+	night(t, "an update by hand fails while a busy machine waits", func(l *lab) {
+		m := l.addDue("alpha", func(m *machine) { m.busyWith = "3 people" })
+		l.start()
+		l.at(10 * time.Minute)
+		l.wantRestart(m, "cancelled", "it was busy: players: 3 people")
+		l.change(m, func(m *machine) {
+			m.busyWith, m.runState = "", fmt.Sprintf(`{"schema_version":2,"status":"failed","started_at":%q}`, time.Now().Format(time.RFC3339))
+		})
+		l.at(4 * time.Hour)
+		l.wantRestart(m, "cancelled", "its last update failed")
+		if n := len(l.seen(m).asked); n != 1 {
+			l.t.Errorf("asked %d times, want only before the update", n)
+		}
+	})
+
+	night(t, "it becomes a laptop right before", func(l *lab) {
+		m := l.addDue("alpha", func(m *machine) { m.busyWith = "3 people" })
+		l.start()
+		l.at(10 * time.Minute)
+		l.change(m, func(m *machine) { m.busyWith, m.profile = "", "work-laptop" })
+		l.at(4 * time.Hour)
+		l.wantRestart(m, "cancelled", "it's a laptop")
+		if n := len(l.seen(m).asked); n != 1 {
+			l.t.Errorf("asked %d times, want only before the change", n)
+		}
+	})
+
 	night(t, "no answer to the question", func(l *lab) {
 		m := l.addDue("alpha", func(m *machine) { m.answer = "-" })
 		l.start()
@@ -240,6 +269,21 @@ func TestRestartGoesWrong(t *testing.T) {
 		l.wantRestart(b, "succeeded", "")
 	})
 
+	night(t, "deleting the machine doesn't free the others the same night", func(l *lab) {
+		a := l.addDue("alpha", func(m *machine) { m.downFor = 100 * time.Hour })
+		b := l.addDue("beta", nil)
+		l.start()
+		l.at(30 * time.Minute)
+		if err := l.st.DeleteManagedHost(l.t.Context(), a.id); err != nil {
+			l.t.Fatal(err)
+		}
+		l.at(4 * time.Hour)
+		l.wantAsked(b, "")
+		l.wantIncident("restart", "")
+		l.at(26 * time.Hour)
+		l.wantRestart(b, "succeeded", "")
+	})
+
 	night(t, "an error in tend's config doesn't pass for good news", func(l *lab) {
 		a := l.addDue("alpha", nil)
 		l.start()
@@ -293,7 +337,7 @@ func TestRestartOfOwnMachine(t *testing.T) {
 		time.Sleep(40 * time.Minute)
 		l.restart()
 		time.Sleep(3 * time.Minute)
-		l.wantRestart(m, "failed", "It was only back after 39 minutes.")
+		l.wantRestart(m, "failed", "It was only back after 38 minutes.")
 		l.at(4 * time.Hour)
 		l.wantIncident("restart", "") // a later check found nothing wrong
 		if n := len(l.seen(m).asked); n != 1 {

@@ -32,7 +32,7 @@ const rebootExample = `enabled = true
 
 [[busy]]
 name = "backup"
-run  = ["sh", "-c", "! systemctl is-active backup.service"]`
+run  = ["sh", "-c", "systemctl show -P ActiveState backup | grep -qxE 'inactive|failed'"]`
 
 // joinForm shows the line below its button. Refreshes of the page leave the line alone.
 templ joinForm(f JoinForm) {

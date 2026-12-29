@@ -60,7 +60,7 @@ func TestTellDecisions(t *testing.T) {
 		{"both are new", true, open("a", "b"), "dead: a b, good: a b"},
 		{"only the dead webhook hears it again", true, open("a", "b"), "dead: a b"},
 		{"one more, and one that an alert has told", true, open("a", "b", "c", "known d"), "dead: a b c, good: c"},
-		{"that one isn't told later either", true, open("a", "b", "c", "d"), "dead: a b c"},
+		{"that one is told the next day if it's still there", true, open("a", "b", "c", "d"), "dead: a b c d, good: d"},
 		{"gone, but the machine is off", false, open("a"), "dead: a"},
 		{"back again", true, open("a", "b", "c"), "dead: a b c"},
 		{"gone for sure", true, open("a"), "dead: a"},

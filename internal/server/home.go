@@ -445,14 +445,14 @@ func askOverdue(m homeMachine, broken string, now time.Time) (views.HomeAsk, boo
 		return views.HomeAsk{}, false
 	}
 	since := *m.Snapshot.RestartDueSince
-	if last != nil && last.CreatedAt.After(since) && fleet.RestartAnswer(last).Status == "blocked" {
+	weeks := int(now.Sub(since) / (7 * 24 * time.Hour))
+	if last != nil && last.CreatedAt.After(since) && now.Sub(last.CreatedAt) < fleet.LastNight && fleet.RestartAnswer(last).Status == "blocked" {
 		return views.HomeAsk{
-			ID: fmt.Sprintf("cantrestart-%d", h.ID), Kind: "blocked", HostID: h.ID, Reconnect: true,
+			ID: fmt.Sprintf("cantrestart-%d-%d", h.ID, weeks), Kind: "blocked", HostID: h.ID, Reconnect: true,
 			Title:  h.Name + " can't restart at night",
 			Detail: views.FullStop(last.ErrorText) + " Correct /etc/tend/reboot.toml there, or connect the machine again if it's about a sudo rule or the key. It's asked again the next night.",
 		}, true
 	}
-	weeks := int(now.Sub(since) / (7 * 24 * time.Hour))
 	if weeks < 1 {
 		return views.HomeAsk{}, false
 	}

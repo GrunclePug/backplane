@@ -170,6 +170,18 @@ func (s *Store) RestartRunning(ctx context.Context) (bool, error) {
 	return running, nil
 }
 
+// RestartFailedSince reports whether the restart of any host went wrong since then, also of one that was
+// deleted or put in order in the meantime.
+func (s *Store) RestartFailedSince(ctx context.Context, since time.Time) (bool, error) {
+	var failed bool
+	err := s.read.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM alert_events WHERE source_key LIKE 'fleet:%:restart' AND created_at >= ?)`, since.UTC()).Scan(&failed)
+	if err != nil {
+		return false, fmt.Errorf("look for failed restarts: %w", err)
+	}
+	return failed, nil
+}
+
 // RestartIncident is the alert about a host whose nightly restart went wrong.
 func RestartIncident(h ManagedHost) Incident {
 	return Incident{

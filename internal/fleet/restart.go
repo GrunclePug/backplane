@@ -16,6 +16,7 @@ import (
 
 // restartTimes are the time limits of nightly restarts.
 type restartTimes struct {
+	check   time.Duration // for one complete check
 	answer  time.Duration // for tend to say whether the host restarts; its checks can take over a minute
 	every   time.Duration // between two looks whether the host is back
 	stillUp time.Duration // tend restarts within seconds, so one that is still due after this never happened
@@ -24,7 +25,7 @@ type restartTimes struct {
 }
 
 var defaultRestartTimes = restartTimes{
-	answer: 2 * time.Minute, every: 15 * time.Second, stillUp: 3 * time.Minute, back: 10 * time.Minute, resumed: 3 * time.Minute,
+	check: time.Minute, answer: 2 * time.Minute, every: 15 * time.Second, stillUp: 3 * time.Minute, back: 10 * time.Minute, resumed: 3 * time.Minute,
 }
 
 const (
@@ -196,6 +197,13 @@ func (c *Coordinator) restartNightly(ctx context.Context, now time.Time, hosts [
 	if len(ready) == 0 {
 		return
 	}
+	// A host that was deleted since took its jobs with it, but not the alert about its restart.
+	if failed, err := c.store.RestartFailedSince(ctx, w.Open); failed || err != nil {
+		if err != nil {
+			c.logger.Error("nightly restart", "err", err)
+		}
+		return
+	}
 	batch, err := c.store.CreateScheduledBatch(ctx, newFleetBatchID(), w.Close)
 	if err != nil {
 		c.logger.Error("nightly restart", "err", err)
@@ -238,9 +246,12 @@ func RestartAnswer(job *store.FleetJob) TendRebootReport {
 	return rep
 }
 
+// LastNight is how long what a night found out is still worth showing. The next one has its own by then.
+const LastNight = 36 * time.Hour
+
 // RestartHeldBack says what keeps a host from a restart that is due, as far as that is known.
 func RestartHeldBack(h store.ManagedHostWithStatus, r store.HostRuns, v HostVerdict, now time.Time) string {
-	night := Window{Open: now.Add(-24 * time.Hour)}
+	night := Window{Open: now.Add(-LastNight)}
 	last := restartTonight(r, night)
 	switch {
 	case !v.Features.Reboot:
@@ -331,7 +342,7 @@ func (c *Coordinator) resumeRestarts(hosts []store.ManagedHostWithStatus) {
 			}
 			c.logger.Info("still waiting for a host to be back", "host", h.Host.Name)
 			// Nobody knows any more when it answered, so it gets the longest time that can have taken.
-			asked, until := job.StartedAt.Add(c.restart.answer), time.Now().Add(c.restart.resumed)
+			asked, until := job.StartedAt.Add(c.restart.check+c.restart.answer), time.Now().Add(c.restart.resumed)
 			if full := asked.Add(c.restart.back); full.After(until) {
 				until = full
 			}
@@ -348,6 +359,10 @@ func (c *Coordinator) execTendReboot(ctx context.Context, host store.ManagedHost
 	cancel := func(reason string, rep TendRebootReport) {
 		answer, _ := json.Marshal(rep)
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{Status: "cancelled", ErrorText: reason, PlanJSON: string(answer)})
+	}
+	if reason := c.lookAgain(ctx, host); reason != "" {
+		cancel(reason, TendRebootReport{})
+		return
 	}
 	tendBin, _, _ := c.hostTendContext(ctx, host.ID)
 	cmd, err := BuildTendRebootCmd(tendBin)
@@ -392,6 +407,42 @@ func (c *Coordinator) execTendReboot(ctx context.Context, host store.ManagedHost
 	}
 	_ = c.store.UpdateAudit(ctx, auditID, "ok", detail)
 	c.awaitRestart(job, time.Now(), time.Now().Add(c.restart.back))
+}
+
+// lookAgain checks a host right before it restarts and says why it doesn't after all. Since the restart
+// was planned, an update may have failed there, or a new profile may have made it a laptop.
+func (c *Coordinator) lookAgain(ctx context.Context, host store.ManagedHost) (reason string) {
+	due, err := c.checkRestarted(ctx, host)
+	if err != nil {
+		if errors.Is(err, bpssh.ErrNotConnected) {
+			c.markUnreachable(host, err.Error(), !errors.Is(err, bpssh.ErrNoAnswer))
+			return "it couldn't be reached: " + err.Error()
+		}
+		return err.Error()
+	}
+	if !due {
+		return TendRebootReport{Status: "not_due"}.refusal()
+	}
+	snap, err := c.store.GetManagedHostSnapshot(ctx, host.ID)
+	if err != nil {
+		return err.Error()
+	}
+	runs, err := c.store.ListHostRuns(ctx)
+	if err != nil {
+		return err.Error()
+	}
+	h := store.ManagedHostWithStatus{Host: host, Snapshot: &snap}
+	v := EvaluateHost(h, nil, nil)
+	if why := v.NeverRestarts(host); why != "" {
+		return why
+	}
+	if !v.Features.Reboot {
+		return TendRebootReport{Status: "off"}.refusal()
+	}
+	if !lastUpdateFine(h, runs[host.ID], lastWindow(time.Now().Local(), c.cfg.FleetUpdateAt)) {
+		return "its last update failed"
+	}
+	return ""
 }
 
 // awaitRestart checks a host that was asked to restart until it is back, and ends the job with the
@@ -451,7 +502,7 @@ func (c *Coordinator) awaitRestart(job store.FleetJob, asked, until time.Time) {
 
 // checkRestarted checks a host completely and reports whether it still needs a restart.
 func (c *Coordinator) checkRestarted(ctx context.Context, host store.ManagedHost) (due bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, c.restart.check)
 	defer cancel()
 	started := time.Now()
 	if _, res, err := c.check(ctx, host, false); err != nil {

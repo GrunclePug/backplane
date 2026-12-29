@@ -12,6 +12,7 @@ import (
 )
 
 const (
+	dailyAfter    = 5 * time.Minute // the nightly window, so that the alerts about this night are out
 	dailyPatience = time.Hour       // for changes that still run when the nightly window has closed
 	dailyWarmup   = 5 * time.Minute // for Proxmox VE and TrueNAS to say what they have on offer
 	dailyLines    = 15
@@ -40,7 +41,7 @@ func (s *Server) RunDaily(ctx context.Context) {
 
 // tellDecisions queues the message about the last night, unless every webhook has had it.
 func (s *Server) tellDecisions(ctx context.Context, now time.Time) error {
-	night := s.fleet.LastClosed(now).Close
+	night := s.fleet.LastClosed(now.Add(-dailyAfter)).Close
 	hooks, err := s.store.ListAlertWebhooks(ctx)
 	if err != nil {
 		return err
@@ -101,12 +102,18 @@ func decisions(in homeInput) []store.Decision {
 // saidByAlert reports whether an alert of this night already gave the reason that this decision is about.
 // The text of an older one may have changed since it was sent.
 func saidByAlert(in homeInput, m homeMachine, kind string) bool {
+	why := m.v.UpdateBlocked
+	if kind == "dotfiles" {
+		why = m.v.DotProblem
+	} else if why == m.v.DotProblem {
+		why = ""
+	}
 	return slices.ContainsFunc(in.incidents, func(a store.AlertEvent) bool {
 		id, update := fleetIncident(a.SourceKey)
 		if id == 0 || id != m.Host.ID || store.IsRestartIncident(a.SourceKey) || in.now.Sub(a.CreatedAt) > 20*time.Hour {
 			return false
 		}
-		return !update || kind == "lost" || m.v.UpdateBlocked != "" && strings.Contains(a.Message, m.v.UpdateBlocked)
+		return kind == "lost" || !update && kind == "blocked" || why != "" && strings.Contains(a.Message, why)
 	})
 }
 

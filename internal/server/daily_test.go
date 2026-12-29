@@ -51,6 +51,8 @@ func TestHomeRestarts(t *testing.T) {
 			"overdue | nas still waits for the restart that finishes an update | It has been due since 2 March. The machine itself doesn't allow it. | link=/machines/1 host=1"}},
 		{"tend can't do it", box(1, "nas", restarts(day)), blocked, "ok", "Restarts tonight to finish an update", []string{
 			"blocked | nas can't restart at night | tend can't restart it: line 3: unknown key. Correct /etc/tend/reboot.toml there, or connect the machine again if it's about a sudo rule or the key. It's asked again the next night. | host=1 reconnect"}},
+		{"tend couldn't do it two nights ago", box(1, "nas", restarts(3*day)),
+			asked(48*time.Hour, "cancelled", "tend can't restart it: line 3: unknown key", `{"schema_version":2,"status":"blocked"}`), "ok", "Restarts tonight to finish an update", nil},
 		{"tend couldn't do an older one", box(1, "nas", restarts(time.Hour)), blocked, "ok", "Restarts tonight to finish an update", nil},
 	} {
 		in := input(tt.m)
@@ -85,6 +87,7 @@ func TestDecisions(t *testing.T) {
 		box(4, "arch", aur(aurJSON("demo", shaA, `"clean_bump":false`))),
 		box(5, "slow", restarts(15*24*time.Hour)),
 		box(6, "old", nightly, noSudo),
+		box(7, "both", nightly, noSudo, dirty),
 	)
 	in.systems = []integrations.System{vault}
 	alert := func(id int64, kind, message string, ago time.Duration) {
@@ -93,6 +96,7 @@ func TestDecisions(t *testing.T) {
 		in.incidents = append(in.incidents, a)
 	}
 	alert(2, "update", "No nightly update ran on Tue 10 Mar. Right now tend's sudo rule is missing.", time.Hour)
+	alert(7, "update", "No nightly update ran on Tue 10 Mar. Right now tend's sudo rule is missing.", time.Hour)
 	alert(3, "restart", "It isn't back after 10 minutes.", time.Hour)
 	alert(6, "update", "No nightly update ran on Tue 10 Mar. Right now tend's sudo rule is missing.", 50*time.Hour)
 	var got []string
@@ -103,7 +107,9 @@ func TestDecisions(t *testing.T) {
 		"known host:2: nas can't be updated: tend's sudo rule is missing",
 		"host:3: web can't be updated: tend's sudo rule is missing",
 		"host:6: old can't be updated: tend's sudo rule is missing",
+		"known host:7: both can't be updated: tend's sudo rule is missing",
 		"host:1: pc has unsaved dotfiles",
+		"host:7: both has unsaved dotfiles", // which the alert doesn't mention
 		"hosts: demo has a change to review",
 		"host:5: slow still waits for the restart that finishes an update",
 		"integration:7: TrueNAS 25.10.9 is out for vault",
@@ -227,14 +233,19 @@ func TestTellDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	tell(closed.Add(time.Minute))
+	tell(closed.Add(6 * time.Minute))
 	if n := len(queued()); n != 0 {
 		t.Fatalf("%d messages while something changes", n)
 	}
 	if err := e.st.CompleteFleetJob(context.WithoutCancel(ctx), running.ID, store.FleetJobCompletion{Status: "succeeded"}); err != nil {
 		t.Fatal(err)
 	}
-	tell(closed.Add(2 * time.Minute))
-	tell(closed.Add(3 * time.Minute))
+	tell(closed.Add(4 * time.Minute))
+	if n := len(queued()); n != 0 {
+		t.Fatalf("%d messages before the alerts about this night can be out", n)
+	}
+	tell(closed.Add(7 * time.Minute))
+	tell(closed.Add(8 * time.Minute))
 	got := queued()
 	if len(got) != 1 || got[0].Title != "One new thing needs you" || got[0].Message != "• pc has unsaved dotfiles" || got[0].Webhook.HomeURL != "https://backplane.example" {
 		t.Fatalf("queued %+v", got)
@@ -242,7 +253,7 @@ func TestTellDecisions(t *testing.T) {
 	if err := e.st.FinishAlertDelivery(ctx, got[0], ""); err != nil {
 		t.Fatal(err)
 	}
-	tell(closed.Add(24*time.Hour + time.Minute))
+	tell(closed.Add(24*time.Hour + 7*time.Minute))
 	if n := len(queued()); n != 0 {
 		t.Fatalf("%d messages about the same thing", n)
 	}

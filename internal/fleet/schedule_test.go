@@ -27,12 +27,13 @@ type machine struct {
 	dropsRun  bool // answers checks, but is off by the time an update connects
 	locked    bool // someone runs tend on it by hand
 	arcusBusy bool
-	noFetch   bool // its dotfiles can't be fetched
-	noTend    bool // tend check fails
-	noArcus   bool // answers, but can't be checked at all
-	bare      bool // arcus isn't installed
-	noTendBin bool // tend isn't installed
-	dirty     bool // unsaved dotfiles
+	noFetch   bool   // its dotfiles can't be fetched
+	noTend    bool   // tend check fails
+	noArcus   bool   // answers, but can't be checked at all
+	bare      bool   // arcus isn't installed
+	noTendBin bool   // tend isn't installed
+	dirty     bool   // unsaved dotfiles
+	profile   string // of arcus
 	packages  int
 	runState  string // the last run tend knows about, as JSON
 	result    string // how an update ends, "completed" unless set
@@ -263,7 +264,8 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 			return bpssh.ExecResult{ExitCode: 127, Stderr: "sh: 1: " + ArcusBinaryLocal + ": not found"}, errors.New("exit status 127")
 		}
 		return reply(ArcusStatus{SchemaVersion: 1, ArcusVersion: "0.22.0", Busy: see.arcusBusy,
-			Dot: DotStatus{Tracked: true, RepoRoot: "/opt/dot", Branch: "master", Commit: testSHA, Dirty: see.dirty}})
+			Profiles: []ProfileInfo{{Name: see.profile, On: true}},
+			Dot:      DotStatus{Tracked: true, RepoRoot: "/opt/dot", Branch: "master", Commit: testSHA, Dirty: see.dirty}})
 	case strings.HasPrefix(cmd, "/bin/sh -s"):
 		if see.noFetch {
 			return fail("could not resolve host")

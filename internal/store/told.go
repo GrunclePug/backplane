@@ -15,7 +15,7 @@ type Decision struct {
 	Key    string // stays the same as long as it's the same decision
 	Source string // the machine or integration it comes from
 	Text   string
-	Known  bool // an alert has said it already, so it only counts as told
+	Known  bool // an alert has just said it, so it can wait for the next message
 }
 
 // TellDecisions queues a notification for every webhook that hasn't heard of some of these decisions, and
@@ -45,9 +45,8 @@ func (s *Store) TellDecisions(ctx context.Context, night time.Time, open []Decis
 					delete(told, d.Key)
 					continue
 				}
-				fresh = append(fresh, d)
 				if !d.Known {
-					texts = append(texts, d.Text)
+					fresh, texts = append(fresh, d), append(texts, d.Text)
 				}
 			}
 			for key, t := range told {
@@ -73,13 +72,9 @@ func (s *Store) TellDecisions(ctx context.Context, night time.Time, open []Decis
 				queued++
 			}
 			for _, d := range fresh {
-				id := delivery
-				if d.Known {
-					id = 0
-				}
 				if _, err := tx.ExecContext(ctx,
 					`INSERT INTO told_decisions (webhook_id, key, source, delivery_id, seen_at) VALUES (?, ?, ?, ?, ?)
-					 ON CONFLICT (webhook_id, key) DO NOTHING`, h.ID, d.Key, d.Source, id, now); err != nil {
+					 ON CONFLICT (webhook_id, key) DO NOTHING`, h.ID, d.Key, d.Source, delivery, now); err != nil {
 					return fmt.Errorf("record told decision: %w", err)
 				}
 			}
