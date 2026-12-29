@@ -617,7 +617,7 @@ func TestFleetRequestsNoPageSends(t *testing.T) {
 	merge := func(h store.ManagedHost) string {
 		return e.post(fmt.Sprintf("/fleet/hosts/%d/merge-plan", h.ID), url.Values{"pinned_sha": {strings.Repeat("2", 40)}})
 	}
-	if out := merge(with); out != "err: conflict: with gets its dotfiles with an update" {
+	if out := merge(with); out != "err: conflict: tend updates the dotfiles of with, if its config.toml names them" {
 		t.Errorf("a merge on a machine with tend: %s", out)
 	}
 	if out := merge(without); !strings.HasPrefix(out, "ok: ") {

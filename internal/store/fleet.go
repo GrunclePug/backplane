@@ -1281,7 +1281,7 @@ func (s *Store) CreateMergePlanJob(
 		return FleetJob{}, fmt.Errorf("%w: check the machine first", ErrConflict)
 	}
 	if snap.TendVersion != "" {
-		return FleetJob{}, fmt.Errorf("%w: %s gets its dotfiles with an update", ErrConflict, host.Name)
+		return FleetJob{}, fmt.Errorf("%w: tend updates the dotfiles of %s, if its config.toml names them", ErrConflict, host.Name)
 	}
 	if snap.DotDirty {
 		return FleetJob{}, fmt.Errorf("%w: host %s has uncommitted local changes in dot", ErrConflict, host.Name)
@@ -1386,7 +1386,7 @@ func (s *Store) StartMutationJob(ctx context.Context, jobID int64) (FleetJob, Ma
 			return failTx(fmt.Errorf("%w: host snapshot missing tracked dot_repo_root or state_dir", ErrConflict))
 		}
 		if snap.TendVersion != "" {
-			return failTx(fmt.Errorf("%w: %s gets its dotfiles with an update", ErrConflict, host.Name))
+			return failTx(fmt.Errorf("%w: tend updates the dotfiles of %s, if its config.toml names them", ErrConflict, host.Name))
 		}
 		if snap.DotDirty {
 			return failTx(fmt.Errorf("%w: host %s has uncommitted local changes in dot", ErrConflict, host.Name))
