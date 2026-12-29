@@ -207,7 +207,8 @@ Turn on **Update every night** for machines that are always on. From 04:00 (`BAC
 
 **Restarts.** Some updates, such as a new kernel, only count after a restart. **Restart at night when an update needs it** is a switch of its own, for machines nobody sits at. It can't be turned on for laptops, desktops and Proxmox VE. Once the updates of the night are done, Backplane asks these machines one after the other, and the one it runs on last.
 
-* The machine has the last word. `tend` 0.7.0 or newer restarts it only if its own file `/etc/tend/reboot.toml` allows that, and if none of the [checks](https://github.com/grunclepug/tend#restarting-the-machine) in that file says that something important is running. A busy machine is asked again every half hour, and then the next night.
+* The machine needs systemd 254 or newer, as in Debian 13 and Ubuntu 24.04, and `tend` 0.7.0 or newer.
+* The machine has the last word. `tend` restarts it only if its own file `/etc/tend/reboot.toml` allows that, and if none of the [checks](https://github.com/grunclepug/tend#restarting-the-machine) in that file says that something important is running. A busy machine is asked again every half hour, and then the next night.
 * The next machine waits until the last one is back, needs no restart any more, and has had seven minutes to start its services. Until it's back, and for five minutes after that, no monitor opens a new problem, because what runs on that machine is gone for a moment.
 * If a machine isn't back within ten minutes, an alert goes out and no other machine restarts until a check finds that one in order. Backplane doesn't try it a second time by itself.
 * A machine whose last update failed isn't restarted.

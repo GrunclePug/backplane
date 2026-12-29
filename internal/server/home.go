@@ -111,7 +111,7 @@ func buildHome(in homeInput) views.HomeData {
 	var lost, blocked, dotfiles, arcus, services, overdue []views.HomeAsk
 	explained := map[int64]bool{} // machines with a decision that says why no update can run
 	for _, a := range in.incidents {
-		if id, update := fleetIncident(a.SourceKey); id != 0 && !update {
+		if id, update := fleetIncident(a.SourceKey); id != 0 && !update && !store.IsRestartIncident(a.SourceKey) {
 			explained[id] = true
 		}
 	}

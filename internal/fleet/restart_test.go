@@ -392,6 +392,12 @@ func TestRestartGoesWrong(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 		l.change(a, func(m *machine) { m.configErr = "unknown key" })
+		for l.hostRuns(a).LastRestart.Status == "running" {
+			time.Sleep(time.Second)
+		}
+		if snap, err := l.st.GetManagedHostSnapshot(l.t.Context(), a.id); err != nil || !snap.Reachable {
+			l.t.Errorf("it answers, but counts as unreachable: %v", err)
+		}
 		l.at(30 * time.Minute)
 		l.wantRestart(a, "failed", "tend can't say whether it still needs a restart: unknown key")
 		l.at(3 * time.Hour)

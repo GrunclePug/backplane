@@ -296,6 +296,9 @@ func lastUpdateFine(h store.ManagedHostWithStatus, r store.HostRuns, w Window) b
 	}
 	// The host itself also knows the updates that Backplane didn't start, and names its newest one. One that began
 	// before Backplane was done with its own can be newer all the same, which only a check after that tells.
+	if h.Snapshot == nil {
+		return false
+	}
 	if chk, err := ParseTendCheck(h.Snapshot.TendJSON); err == nil && chk.RunState != nil && chk.RunState.Status != "completed" &&
 		(chk.RunState.StartedAt.After(done) || h.Snapshot.CompleteAt != nil && !h.Snapshot.CompleteAt.Before(done)) {
 		return false
@@ -426,9 +429,9 @@ func (c *Coordinator) lookAgain(ctx context.Context, host store.ManagedHost) (re
 	if err != nil {
 		if errors.Is(err, bpssh.ErrNotConnected) {
 			c.markUnreachable(host, err.Error(), !errors.Is(err, bpssh.ErrNoAnswer))
-			return "it couldn't be reached: " + err.Error()
+			return "it couldn't be reached: " + short(err)
 		}
-		return err.Error()
+		return short(err)
 	}
 	if !due {
 		return TendRebootReport{Status: "not_due"}.refusal()
@@ -466,6 +469,9 @@ func (c *Coordinator) lookAgain(ctx context.Context, host store.ManagedHost) (re
 	return ""
 }
 
+// short is the text of an error as it's shown. Some of it can come from the host.
+func short(err error) string { return capRunes(StripControlChars(err.Error()), 300) }
+
 // awaitRestart checks a host that was asked to restart until it is back, and ends the job with the
 // result. It gives up at until. When Backplane stops, the job stays as it is, and resumeRestarts takes
 // it up again later.
@@ -487,16 +493,12 @@ func (c *Coordinator) awaitRestart(job store.FleetJob, asked, until time.Time) {
 			return
 		case <-time.After(c.restart.every):
 		}
+		took, due := time.Since(asked), false // a check that began in time counts, however long it takes
 		// Every edit of the host makes checks with its older version worthless.
 		host, err := c.store.GetManagedHost(ctx, job.HostID)
-		if err != nil {
-			if ctx.Err() == nil {
-				c.logger.Warn("wait for a restart", "host", job.HostName, "err", err)
-			}
-			continue
+		if err == nil {
+			due, err = c.checkRestarted(ctx, host)
 		}
-		took := time.Since(asked) // a check that began in time counts, however long it takes
-		due, err := c.checkRestarted(ctx, host)
 		if ctx.Err() != nil {
 			return
 		}
@@ -511,10 +513,12 @@ func (c *Coordinator) awaitRestart(job store.FleetJob, asked, until time.Time) {
 			end(store.FleetJobCompletion{Status: "failed", RestartProblem: "It answers, but still needs a restart."})
 			return
 		case err != nil && !time.Now().Before(until):
-			c.markUnreachable(host, err.Error(), !errors.Is(err, bpssh.ErrNoAnswer))
+			if errors.Is(err, bpssh.ErrNotConnected) {
+				c.markUnreachable(host, err.Error(), !errors.Is(err, bpssh.ErrNoAnswer))
+			}
 			end(store.FleetJobCompletion{
 				Status:         "failed",
-				RestartProblem: fmt.Sprintf("It isn't back after %d minutes: %s.", int(time.Since(asked).Minutes()), strings.TrimSuffix(capRunes(err.Error(), 300), ".")),
+				RestartProblem: fmt.Sprintf("It isn't back after %d minutes: %s.", int(time.Since(asked).Minutes()), strings.TrimSuffix(short(err), ".")),
 			})
 			return
 		}

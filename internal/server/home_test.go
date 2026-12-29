@@ -212,6 +212,16 @@ func TestHomeDecisions(t *testing.T) {
 			}
 			return in
 		}(), []string{"incident | Can't reach nas | No contact since Tue 10 Mar 03:00. | link=/machines/1 host=1 alert=41 check"}},
+		{"missed update and a restart that went wrong", func() homeInput {
+			in := input(box(1, "nas", nightly))
+			in.incidents = []store.AlertEvent{
+				fleetIncidentOf(1, "restart", "The restart of nas went wrong", "It isn't back."),
+				fleetIncidentOf(1, "update", "nas wasn't updated", "No update ran."),
+			}
+			return in
+		}(), []string{
+			"incident | The restart of nas went wrong | It isn't back. | link=/machines/1 host=1 alert=41 check",
+			"incident | nas wasn't updated | No update ran. | link=/machines/1 host=1 update=[1] alert=41"}},
 		{"missed update explained by another decision", func() homeInput {
 			in := input(box(1, "nas", nightly, noSudo))
 			in.incidents = []store.AlertEvent{fleetIncidentOf(1, "update", "nas wasn't updated", "No update ran.")}
