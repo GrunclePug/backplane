@@ -342,6 +342,7 @@ func TestSNMPv2cAndSNMPv3AuthPrivPoll(t *testing.T) {
 		{oidPethPsePortAdminEnable + ".1.1", encodeBERInt(1)},
 		{oidPethPsePortDetectStatus + ".1.1", encodeBERInt(3)},
 		{oidPethMainPseConsumption + ".1", berUintTLV(berTagGauge32, 42)},
+		{oidDot1dBasePortIfIndex + ".1", encodeBERInt(2)},
 		{oidLLDPRemSysName + ".0.1.1", encodeBEROctetString([]byte("gw-core-01"))},
 		{oidLLDPRemPortID + ".0.1.1", encodeBEROctetString([]byte("Port 10"))},
 		{oidLLDPRemChassisID + ".0.1.1", encodeBEROctetString([]byte{0x02, 0x00, 0x5e, 0x00, 0x00, 0x01})},
@@ -491,6 +492,82 @@ func TestSNMPNeighboursAreOnTheirInterface(t *testing.T) {
 			}
 			if !maps.Equal(got, tc.want) {
 				t.Errorf("neighbours = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// PoE ports have numbers of their own. They show on an interface only when the switch leaves no doubt
+// which one it is.
+func TestSNMPPoEIsOnItsInterface(t *testing.T) {
+	type iface struct {
+		index int
+		name  string
+	}
+	run := func(first int, names ...string) (out []iface) {
+		for i, name := range names {
+			out = append(out, iface{first + i, name})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name       string
+		interfaces []iface
+		portTable  map[int]int // ifIndex by port number
+		poe        []string    // box.port; a * gives power, the others could
+		want       []string
+	}{
+		{"port numbers after a loopback", run(1, "lo", "swp1", "swp2", "swp3"), map[int]int{1: 2, 2: 3, 3: 4}, []string{"1.1", "1.2*", "1.3"}, []string{"swp1", "swp2*", "swp3"}},
+		{"port numbers, interfaces from 10101", run(10101, "Gi0/1", "Gi0/2", "Gi0/3"), map[int]int{1: 10101, 2: 10102, 3: 10103}, []string{"1.1", "1.2*"}, []string{"Gi0/1", "Gi0/2*"}},
+		{"the ifIndexes", run(10101, "Gi0/1", "Gi0/2", "Gi0/3"), map[int]int{1: 10101, 2: 10102, 3: 10103}, []string{"1.10101", "1.10103*"}, []string{"Gi0/1", "Gi0/3*"}},
+		{"port numbers that are the ifIndexes", run(1, "1", "2", "3"), map[int]int{1: 1, 2: 2, 3: 3}, []string{"1.1", "1.2*"}, []string{"1", "2*"}},
+		{"one port isn't in the table", run(1, "1", "2", "3"), map[int]int{1: 1, 3: 3}, []string{"1.1*", "1.2*", "1.3"}, []string{"1*", "3"}},
+		{"could be either", run(1, "mgmt", "port1", "port2", "port3"), map[int]int{1: 2, 2: 3, 3: 4}, []string{"1.1", "1.2*"}, nil},
+		{"could be either, up to the last port", run(1, "lo", "swp1", "swp2", "swp3"), map[int]int{1: 2, 2: 3, 3: 4}, []string{"1.3*"}, nil},
+		{"could be either, with half a table", run(1, "mgmt", "port1", "port2", "port3"), map[int]int{2: 3}, []string{"1.1", "1.3*"}, nil},
+		{"two ports are one interface", run(11, "1", "2", "bond"), map[int]int{1: 11, 2: 13, 3: 13}, []string{"1.1", "1.2", "1.3*"}, []string{"1"}},
+		{"no table", run(1, "1", "2", "3"), nil, []string{"1.1", "1.2*"}, nil},
+		{"a stack that counts from 1 in each box", run(1, "1/1", "1/2", "2/1", "2/2"), map[int]int{1: 1, 2: 2, 3: 3, 4: 4}, []string{"1.1", "1.2", "2.1*", "2.2"}, nil},
+		{"a stack where only the second box has PoE", run(1, "1/1", "1/2", "2/1", "2/2"), map[int]int{1: 1, 2: 2, 3: 3, 4: 4}, []string{"2.1*", "2.2"}, nil},
+		{"a chassis that counts on in the next module", []iface{{1, "A1"}, {2, "A2"}, {33, "B1"}, {34, "B2"}}, map[int]int{1: 1, 2: 2, 33: 33, 34: 34}, []string{"1.1", "1.2*", "2.33", "2.34*"}, []string{"A1", "A2*", "B1", "B2*"}},
+		{"a stack with ifIndexes", []iface{{1001, "1/1"}, {2001, "2/1"}}, map[int]int{1: 1001, 2: 2001}, []string{"1.1001", "2.2001*"}, []string{"1/1", "2/1*"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := []mockSNMPEntry{{oidSysDescr, encodeBEROctetString([]byte("switch"))}, {oidSysName, encodeBEROctetString([]byte("sw"))}}
+			for _, in := range tc.interfaces {
+				at, kind := fmt.Sprintf(".%d", in.index), int64(6)
+				if in.name == "lo" {
+					kind = 24
+				}
+				entries = append(entries, mockSNMPEntry{oidIFDescr + at, encodeBEROctetString([]byte(in.name))}, mockSNMPEntry{oidIFType + at, encodeBERInt(kind)})
+			}
+			for port, index := range tc.portTable {
+				entries = append(entries, mockSNMPEntry{fmt.Sprintf("%s.%d", oidDot1dBasePortIfIndex, port), encodeBERInt(int64(index))})
+			}
+			for _, p := range tc.poe {
+				at, active := strings.CutSuffix(p, "*")
+				status := int64(2) // searching
+				if active {
+					status = 3
+				}
+				entries = append(entries, mockSNMPEntry{oidPethPsePortAdminEnable + "." + at, encodeBERInt(1)}, mockSNMPEntry{oidPethPsePortDetectStatus + "." + at, encodeBERInt(status)})
+			}
+			addr, stop := startMockSNMPAgent(t, "lab", "none", snmpAuthSHA256, "AuthSecret!123", snmpPrivAES128, "PrivSecret!456", entries)
+			defer stop()
+			snap, err := newSNMPProvider().Poll(t.Context(), nil, store.Integration{ID: 60, SiteID: 1, Kind: "snmp", BaseURL: addr, SiteRef: "v2c", APIKey: "lab"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, p := range snap.Ports {
+				if p.PoEActive {
+					got = append(got, p.Name+"*")
+				} else if p.PoEEnabled {
+					got = append(got, p.Name)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("PoE on %q, want %q", got, tc.want)
 			}
 		})
 	}
