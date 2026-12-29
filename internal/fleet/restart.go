@@ -385,8 +385,21 @@ func (c *Coordinator) execTendReboot(ctx context.Context, host store.ManagedHost
 		cancel("failed to record audit intent before dispatch: "+err.Error(), TendRebootReport{})
 		return
 	}
-	giveUp := time.AfterFunc(c.restart.answer, func() { handle.triggerDetach() })
-	_, res, runErr := c.runTend(ctx, host, cmd, c.mutOpts(handle))
+	late := make(chan struct{})
+	giveUp := time.AfterFunc(c.restart.answer, func() {
+		close(late)
+		handle.triggerDetach()
+	})
+	opts := c.mutOpts(handle)
+	opts.OnDetachReady = func(detach func()) {
+		handle.setDetach(detach)
+		select {
+		case <-late: // the time ran out between two connections
+			handle.triggerDetach()
+		default:
+		}
+	}
+	_, res, runErr := c.runTend(ctx, host, cmd, opts)
 	giveUp.Stop()
 	handle.setDetach(nil)
 

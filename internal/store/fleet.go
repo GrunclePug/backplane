@@ -324,6 +324,11 @@ func (s *Store) UpdateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 		}
 		return ManagedHost{}, fmt.Errorf("update managed host: %w", err)
 	}
+	if !h.AllowRemoteApply || !h.Enabled {
+		if err := dropRestartIncidentTx(ctx, tx, h.ID, time.Now().UTC()); err != nil {
+			return ManagedHost{}, err
+		}
+	}
 
 	if targetChanged {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM managed_host_snapshots WHERE host_id = ?`, h.ID); err != nil {

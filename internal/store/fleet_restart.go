@@ -37,6 +37,9 @@ func (s *Store) SetHostAutoRestart(ctx context.Context, hostID int64, on bool) e
 		`UPDATE managed_hosts SET auto_restart = ?, restart_problem = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, boolToInt(on), hostID); err != nil {
 		return fmt.Errorf("switch nightly restart of host %d: %w", hostID, err)
 	}
+	if err := dropRestartIncidentTx(ctx, tx, hostID, time.Now().UTC()); err != nil {
+		return err
+	}
 	if on { // a restart that has been due for long only starts to be late now
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE managed_host_snapshots SET restart_due_since = ? WHERE host_id = ? AND restart_due_since IS NOT NULL`, time.Now().UTC(), hostID); err != nil {
@@ -185,7 +188,7 @@ func (s *Store) RestartFailedSince(ctx context.Context, since time.Time) (bool, 
 // RestartIncident is the alert about a host whose nightly restart went wrong.
 func RestartIncident(h ManagedHost) Incident {
 	return Incident{
-		Key: fmt.Sprintf("fleet:%d:restart", h.ID), Severity: "critical", Source: h.Name,
+		Key: restartKey(h.ID), Severity: "critical", Source: h.Name,
 		Title: "The restart of " + h.Name + " went wrong",
 		Message: h.RestartProblem + "\nNo machine restarts at night until a check finds this one in order. " +
 			"If it's fine otherwise, restart it yourself or turn off its nightly restart.",
@@ -222,7 +225,7 @@ func (s *Store) SyncRestartIncidents(ctx context.Context) (changed bool, err err
 				continue
 			}
 			if gone := err != nil || !host.AutoRestart || !host.Enabled || host.RackMode == "blueprint"; gone {
-				_, err = tx.ExecContext(ctx, `UPDATE alert_events SET resolved_at = ? WHERE source_key = ? AND resolved_at IS NULL`, now, inc.Key)
+				err = dropRestartIncidentTx(ctx, tx, id, now)
 			} else {
 				_, err = resolveProblemTx(ctx, tx, inc, now)
 			}
@@ -235,6 +238,18 @@ func (s *Store) SyncRestartIncidents(ctx context.Context) (changed bool, err err
 	})
 	return changed && err == nil, err
 }
+
+// dropRestartIncidentTx ends the alert about the restart of a host without a word, because nobody has found out
+// whether the host is in order.
+func dropRestartIncidentTx(ctx context.Context, tx *sql.Tx, hostID int64, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE alert_events SET resolved_at = ? WHERE source_key = ? AND resolved_at IS NULL`,
+		now, restartKey(hostID)); err != nil {
+		return fmt.Errorf("drop the alert about the restart of host %d: %w", hostID, err)
+	}
+	return nil
+}
+
+func restartKey(hostID int64) string { return fmt.Sprintf("fleet:%d:restart", hostID) }
 
 // IsRestartIncident reports whether an incident is about a restart that went wrong.
 func IsRestartIncident(key string) bool {

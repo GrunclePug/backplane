@@ -313,7 +313,7 @@ forget_old_key() {
 
 # is_set reports whether $reboot_file already has the text it should get.
 is_set() {
-	[ "$(cat "$tmp/reboot.toml")" = "$(cat "$reboot_file" 2>/dev/null)" ]
+	[ -e "$reboot_file" ] && [ "$(cat "$tmp/reboot.toml")" = "$(cat "$reboot_file")" ]
 }
 
 # set_nights allows restarts in $reboot_file. A file that is there already stays, unless Backplane sent
@@ -395,6 +395,8 @@ main() {
 		as_login "$tend" reboot -h >/dev/null 2>&1 || die "this tend can't restart the machine: update it to 0.7.0 or newer first"
 	fi
 	read_old_key
+	[ -z "$nights" ] || [ "$held" != read-only ] ||
+		die "Backplane's key can only read here, so nobody can look after this machine at night. Remove '--read-only' from its line in $home/.ssh/authorized_keys, or get a line without that tick."
 	rules >"$tmp/sudoers"
 	visudo -cf "$tmp/sudoers" >/dev/null || die "sudo doesn't accept the rules for tend"
 

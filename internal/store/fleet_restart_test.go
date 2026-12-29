@@ -129,14 +129,13 @@ func TestRestartIncidentEndsWithItsProblem(t *testing.T) {
 		}
 		return titles
 	}
-	if err := st.SetHostAutoRestart(ctx, h.ID, false); err != nil {
-		t.Fatal(err)
+	for _, on := range []bool{false, true} { // too fast for a sync in between
+		if err := st.SetHostAutoRestart(ctx, h.ID, on); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if changed, err := st.SyncRestartIncidents(ctx); !changed || err != nil || open() != 0 || len(told()) != 0 {
-		t.Fatalf("switched off: changed %v, %v, %d open, told %q", changed, err, open(), told())
-	}
-	if err := st.SetHostAutoRestart(ctx, h.ID, true); err != nil {
-		t.Fatal(err)
+	if changed, err := st.SyncRestartIncidents(ctx); changed || err != nil || open() != 0 || len(told()) != 0 {
+		t.Fatalf("switched off and on: changed %v, %v, %d open, told %q", changed, err, open(), told())
 	}
 	job = addJob(t, st, FleetJob{HostID: h.ID, Kind: RestartKind, Actor: ActorSchedule}, "queued", true)
 	if err := st.CompleteFleetJob(ctx, job, FleetJobCompletion{Status: "failed", RestartProblem: "It isn't back."}); err != nil {
