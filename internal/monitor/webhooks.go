@@ -9,6 +9,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -123,6 +124,7 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 	// The address usually holds a key, so neither the target of a redirect nor the reason of a failure
 	// may tell it.
 	parts := store.AddressParts(req.URL)
+	taken := false
 	client := *r.client
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -131,7 +133,15 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 		next.Header.Del("Referer")
 		next.Close = true
 		parts = append(parts, store.AddressParts(next.URL)...)
-		return nil
+		if next.Method == http.MethodPost {
+			return nil
+		}
+		// Go goes on with a GET, which leaves the notification behind.
+		from := via[len(via)-1].URL
+		if taken = takenBefore(from, next); taken {
+			return http.ErrUseLastResponse
+		}
+		return moved(from, next.URL)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -145,7 +155,7 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 || taken {
 		return nil
 	}
 	err = fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
@@ -159,6 +169,29 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 		return errors.Join(errRejected, err)
 	}
 	return err
+}
+
+// takenBefore reports whether a receiver that answers with the redirect to next has taken the
+// notification. A 303 says so. Google Apps Script runs the script and then leads to what it has written.
+func takenBefore(from *url.URL, next *http.Request) bool {
+	switch next.Response.StatusCode {
+	case http.StatusSeeOther:
+		return true
+	case http.StatusFound:
+		return from.Hostname() == "script.google.com" && next.URL.Hostname() == "script.googleusercontent.com"
+	}
+	return false
+}
+
+// moved says what to change about an address that leads to another one.
+func moved(from, to *url.URL) error {
+	switch {
+	case from.Hostname() != to.Hostname():
+		return fmt.Errorf("its address has moved to %s, so enter the new one", to.Hostname())
+	case from.Scheme == "http" && to.Scheme == "https":
+		return errors.New("its address has to start with https://")
+	}
+	return errors.New("its address has moved to another one on the same host, so enter the new one")
 }
 
 const noDetails = "no details, because they repeat a part of the webhook's address"

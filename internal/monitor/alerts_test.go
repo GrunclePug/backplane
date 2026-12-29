@@ -397,6 +397,65 @@ func TestRedirectDoesNotTellTheWebhook(t *testing.T) {
 	}
 }
 
+// Go follows most redirects with a GET, which leaves the notification behind and often gets a 200.
+func TestRedirectKeepsTheNotification(t *testing.T) {
+	const key = "7f3a9c2e5b714d8e"
+	for _, tc := range []struct {
+		name     string
+		address  string // where the webhook points to
+		status   int
+		location string
+		want     string // the reason why it's still queued, or "" if it was delivered
+	}{
+		{"http instead of https", "http://chat.example/hooks/" + key, 301, "https://chat.example/hooks/" + key, "its address has to start with https://"},
+		{"another host", "http://chat.example/hooks/" + key, 301, "https://new.example/hooks/" + key, "its address has moved to new.example, so enter the new one"},
+		{"another path", "http://chat.example/hooks/" + key, 302, "/hooks/" + key + "/", "its address has moved to another one on the same host, so enter the new one"},
+		{"a sign-in page", "http://chat.example/hooks/" + key, 302, "http://login.example/?next=" + key, "its address has moved to login.example, so enter the new one"},
+		{"a host that repeats the key", "http://chat.example/hooks/" + key, 301, "http://" + key + ".example/", noDetails},
+		{"nowhere", "http://chat.example/hooks/" + key, 302, "", "webhook returned HTTP 302"},
+		{"the POST stays", "http://chat.example/hooks/" + key, 308, "https://new.example/hooks/" + key, ""},
+		{"taken already", "http://chat.example/hooks/" + key, 303, "/result", ""},
+		{"Google Apps Script has run", "http://script.google.com/macros/s/" + key + "/exec", 302, "http://script.googleusercontent.com/macros/echo", ""},
+		{"Google asks to sign in", "http://script.google.com/macros/s/" + key + "/exec", 302, "http://accounts.google.com/ServiceLogin", "its address has moved to accounts.google.com, so enter the new one"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, r, it := newAlertEnv(t)
+			r.client.Transport = roundTripper(func(req *http.Request) *http.Response {
+				rec := httptest.NewRecorder()
+				if req.URL.String() == tc.address {
+					if tc.location != "" {
+						rec.Header().Set("Location", tc.location)
+					}
+					rec.WriteHeader(tc.status)
+				} else if req.Method != http.MethodPost || req.ContentLength <= 0 {
+					t.Errorf("%s %s got no notification", req.Method, req.URL.Host)
+				}
+				return rec.Result()
+			})
+			if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", tc.address); err != nil {
+				t.Fatal(err)
+			}
+			r.HandleIntegrationPoll(t.Context(), it, integrations.IntegrationSnapshot{Failures: 3, LastError: "x"})
+			r.deliverDue(t.Context(), time.Now())
+			hooks, err := st.ListAlertWebhooks(t.Context())
+			if err != nil || len(hooks) != 1 {
+				t.Fatalf("webhooks = %v, %v", hooks, err)
+			}
+			waiting := 0
+			if tc.want != "" {
+				waiting = 1
+			}
+			if h := hooks[0]; h.LastError != tc.want || h.Pending != waiting {
+				t.Errorf("%d waiting because %q, want %d because %q", h.Pending, h.LastError, waiting, tc.want)
+			}
+		})
+	}
+}
+
+type roundTripper func(*http.Request) *http.Response
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+
 func TestRepeatedKeyStaysOutOfAlerts(t *testing.T) {
 	const key = "7f3a9c2e-5b71-4d8e-9a60-c01be2d4f583"
 	// Something in between refuses every request and shows what it got.
