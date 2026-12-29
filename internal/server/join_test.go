@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"html"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -177,14 +178,22 @@ func (e *joinEnv) curl(path string, form url.Values) (int, string) {
 
 var joinLineRe = regexp.MustCompile(`data-join-line>curl -fsS https://example\.com/join \| sudo sh -s -- https://example\.com ([A-Z2-7]{26})<`)
 
+func joinPath(hostID int64) string {
+	if hostID == 0 {
+		return "/fleet/join"
+	}
+	return fmt.Sprintf("/fleet/hosts/%d/join", hostID)
+}
+
 // code asks for a line, for a new machine or for the one with this ID.
 func (e *joinEnv) code(hostID int64) string {
 	e.t.Helper()
-	path := "/fleet/join"
-	if hostID != 0 {
-		path = fmt.Sprintf("/fleet/hosts/%d/join", hostID)
-	}
-	rec := e.do(http.MethodPost, path, nil, "HX-Request")
+	return e.codeWith(hostID, nil)
+}
+
+func (e *joinEnv) codeWith(hostID int64, form url.Values) string {
+	e.t.Helper()
+	rec := e.do(http.MethodPost, joinPath(hostID), form, "HX-Request")
 	m := joinLineRe.FindStringSubmatch(rec.Body.String())
 	if rec.Code != http.StatusOK || m == nil {
 		e.t.Fatalf("no line: %d %s", rec.Code, rec.Body.String())
@@ -560,6 +569,85 @@ func TestConnectAgain(t *testing.T) {
 	if status, answer := e.curl("/join", moved.form(code, "nas")); status != http.StatusConflict || len(e.hosts()) != 0 {
 		t.Errorf("after it was deleted: %d %s", status, answer)
 	}
+}
+
+// With the box ticked, the machine gets its /etc/tend/reboot.toml and both switches.
+func TestJoinForNights(t *testing.T) {
+	ctx := t.Context()
+	e := newJoinEnv(t)
+	const text = "# é\nenabled = true\n\n[[busy]]\nname = \"backup\"\nrun = [\"false\"]"
+	nights := func(text string) url.Values { return url.Values{"nights": {"1"}, "reboot_file": {text}} }
+
+	m := e.machine()
+	code := e.codeWith(0, nights("\r\n"+strings.ReplaceAll(text, "\n", "\r\n")+"\r\n"))
+	if status, answer := e.curl("/join/check", m.form(code, "nas")); status != http.StatusOK || answer != "This machine may join.\nIt restarts at night.\n"+text {
+		t.Fatalf("check: %d %q", status, answer)
+	}
+	status, answer := e.curl("/join", m.form(code, "nas"))
+	if status != http.StatusOK || answer != "Added nas. It updates itself every night, and restarts when an update needs it. Backplane is checking it now." {
+		t.Fatalf("join: %d %s", status, answer)
+	}
+	e.settle()
+	h := e.hosts()[0]
+	if h.AutoUpdateSince == nil || !h.AutoRestart || e.audited("fleet_nightly_on") != 1 || e.audited("fleet_restarts_on") != 1 {
+		t.Errorf("the switches: %+v", h)
+	}
+
+	// An empty box changes no file, so the script hears that there is no text.
+	if _, answer := e.curl("/join/check", m.form(e.codeWith(h.ID, nights(" ")), "nas")); answer != "This machine may join.\nIt restarts at night." {
+		t.Errorf("without a text: %q", answer)
+	}
+	// Without the tick, the text counts for nothing and the switches stay as they are.
+	code = e.codeWith(h.ID, url.Values{"reboot_file": {"no matter what"}})
+	if _, answer := e.curl("/join/check", m.form(code, "nas")); answer != "This machine may join." {
+		t.Errorf("without the tick: %q", answer)
+	}
+	if err := e.st.SetHostAutoUpdate(ctx, h.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if status, answer := e.curl("/join", m.form(code, "nas")); status != http.StatusOK || strings.Contains(answer, "night") {
+		t.Errorf("join without the tick: %d %q", status, answer)
+	}
+	e.settle()
+	if h, _ = e.st.GetManagedHost(ctx, h.ID); h.AutoUpdateSince != nil || !h.AutoRestart {
+		t.Errorf("without the tick, the switches changed: %+v", h)
+	}
+
+	for name, text := range map[string]string{
+		"not switched on": "[[busy]]\nname = \"backup\"\nrun = [\"false\"]",
+		"switched off":    "enabled = false",
+		"a comment":       "# enabled = true",
+		"control":         "enabled = true\x1b[2J",
+		"not UTF-8":       "enabled = true\xff",
+		"too long":        "enabled = true\n#" + strings.Repeat("x", 8<<10),
+	} {
+		if out := e.post("/fleet/join", nights(text)); !strings.HasPrefix(out, "err: The text for reboot.toml") {
+			t.Errorf("%s: %s", name, out)
+		}
+	}
+
+	// Some machines can't be looked after at night, and the page of each says why.
+	refused := func(why string) {
+		t.Helper()
+		if out := e.post(joinPath(h.ID), nights("")); out != "err: "+why {
+			t.Errorf("%s: %s", why, out)
+		}
+		page := html.UnescapeString(e.do(http.MethodGet, fmt.Sprintf("/machines/%d?tab=settings", h.ID), nil).Body.String())
+		if !strings.Contains(page, why) || strings.Contains(page, `name="nights"`) {
+			t.Errorf("the page doesn't say %q, or has the box anyway", why)
+		}
+		e.code(h.ID) // connecting it again works all the same
+	}
+	h.Tags = "work-laptop"
+	if h, err := e.st.UpdateManagedHost(ctx, h); err != nil || h.Tags == "" {
+		t.Fatal(h, err)
+	}
+	refused("Backplane can't look after nas at night, because it's a laptop.")
+	h.Tags, h.AllowRemoteApply = "", false
+	if _, err := e.st.UpdateManagedHost(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	refused("Backplane can only look after nas at night when remote apply is allowed above.")
 }
 
 func TestJoinCodeNeedsPermission(t *testing.T) {

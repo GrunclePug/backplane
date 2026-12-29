@@ -419,7 +419,7 @@ templ FleetHostTendSection(data FleetHostViewData) {
 				if !(v.TendProxmox && v.Features.Packages) || data.Host.AutoUpdateSince != nil {
 					<div class="max-w-[44ch] space-y-3">
 						@nightlySwitch(data.Host.ID, data.Host.Name, data.Host.AutoUpdateSince != nil, data.Host.AllowRemoteApply, home.CanChange, home.NeedCode)
-						@restartSwitch(data.Host.ID, data.Host.Name, data.Host.AutoRestart, !v.Features.Reboot, data.Host.AllowRemoteApply, home.CanChange, home.NeedCode)
+						@restartSwitch(RestartSwitchOf(data.Host, v), home.CanChange, home.NeedCode)
 					</div>
 				}
 			</div>

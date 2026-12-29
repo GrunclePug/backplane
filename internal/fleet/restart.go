@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
@@ -87,6 +89,38 @@ func (r TendRebootReport) refusal() string {
 	return ""
 }
 
+// Form tells the machines someone sits in front of, a laptop or a desktop, from servers. A word in one
+// of the host's tags says so, or in one of its arcus profiles, like "work-laptop". Only the tag "server"
+// overrules that.
+func (v HostVerdict) Form(h store.ManagedHost) string {
+	tags := h.TagList()
+	if slices.ContainsFunc(tags, func(t string) bool { return strings.EqualFold(t, "server") }) {
+		return ""
+	}
+	for _, name := range slices.Concat(tags, v.Profiles) {
+		for _, word := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.IsLetter(r) }) {
+			switch word {
+			case "laptop", "laptops", "notebook", "notebooks":
+				return "laptop"
+			case "desktop", "desktops", "pc", "pcs", "workstation", "workstations":
+				return "desktop"
+			}
+		}
+	}
+	return ""
+}
+
+// NeverRestarts says why Backplane doesn't restart a host, whatever its switch says, or nothing if it may.
+func (v HostVerdict) NeverRestarts(h store.ManagedHost) string {
+	if v.TendProxmox {
+		return "it runs Proxmox VE"
+	}
+	if form := v.Form(h); form != "" {
+		return "it's a " + form
+	}
+	return ""
+}
+
 // restartNightly asks the next host to restart that needs it. It works that out again every minute from
 // the last restart of each host on record, so it needs no list of its own. Only one host restarts at a
 // time, after the updates of this night, and the one Backplane runs on goes last. Hosts that have to be
@@ -96,57 +130,69 @@ func (c *Coordinator) restartNightly(ctx context.Context, now time.Time, hosts [
 	if !now.Before(w.Close.Add(-c.restart.back)) || !c.cfg.FleetMutationTransportAllowed() {
 		return
 	}
+	over := false
+	for _, r := range runs { // also those of hosts that were turned off since
+		if last := restartTonight(r, w); last != nil && last.StartedAt != nil {
+			over = over || last.Status == "failed" || last.Status == "succeeded" && now.Sub(*last.FinishedAt) < store.RestartSettles
+		}
+	}
 	for _, h := range hosts {
 		r := runs[h.Host.ID]
 		last := restartTonight(r, w)
 		switch {
-		case h.ActiveJob.Changing() || updateRuns(h, now) || h.Host.RestartFailed(),
-			last != nil && last.Status == "failed" && last.StartedAt != nil,
+		case h.Host.RestartFailed(): // which only a check can end
+			over = true
+			checkSoon(h, now, stale)
+		case h.ActiveJob.Changing() || updateRuns(h, now),
 			last != nil && last.Status == "succeeded" && isControllerHost(h.Host),
 			now.Sub(w.Open) < updatePatience && updateToCome(h, r, w, approved):
-			return
+			over = true
 		}
 	}
-	var next, own *store.ManagedHostWithStatus
-	var asked time.Time // when next was last asked this night
+	if over {
+		return
+	}
+	type candidate struct {
+		host  store.ManagedHost
+		asked time.Time // last, in this night
+	}
+	var ready []candidate
+	var own *candidate
 	othersWait := false
 	for _, h := range hosts {
 		r, snap := runs[h.Host.ID], h.Snapshot
 		last := restartTonight(r, w)
-		if !h.Host.AutoRestart || h.Host.NeedsReconcile || snap == nil || !snap.Reachable ||
-			last != nil && last.Status == "succeeded" || !lastUpdateFine(h, r, w) {
+		if !h.Host.AutoRestart || h.Host.NeedsReconcile || last != nil && (last.Status == "succeeded" || RestartAnswer(last).Status == "blocked") {
 			continue
 		}
 		isOwn := isControllerHost(h.Host)
-		if snap.CompleteAt == nil || snap.CompleteAt.Before(w.Open) {
-			othersWait = othersWait || !isOwn
-			if !h.Occupied() && now.Sub(snap.CheckedAt) >= retryEvery {
-				stale[h.Host.ID] = h.Host
-			}
+		if snap == nil || !snap.Reachable || snap.CompleteAt == nil || snap.CompleteAt.Before(w.Open) {
+			othersWait = othersWait || !isOwn && snap != nil && snap.Reachable
+			checkSoon(h, now, stale)
 			continue
 		}
 		v := EvaluateHost(h, approved, nil)
-		if !v.RebootRequired || !v.Features.Reboot || v.TendProxmox {
+		if !v.RebootRequired || !v.Features.Reboot || v.NeverRestarts(h.Host) != "" || !lastUpdateFine(h, r, w) {
 			continue
 		}
-		var at time.Time
+		this := candidate{host: h.Host}
 		if last != nil {
-			at = last.CreatedAt
+			this.asked = last.CreatedAt
 		}
-		switch ready := !h.Occupied() && now.Sub(at) >= askAgainAfter; {
-		case isOwn && ready:
-			own = &h
-		case isOwn:
-		case ready && (next == nil || at.Before(asked)):
-			next, asked, othersWait = &h, at, true
-		default:
-			othersWait = true
+		free := !h.Occupied() && now.Sub(this.asked) >= askAgainAfter
+		switch {
+		case isOwn && free:
+			own = &this
+		case free:
+			ready = append(ready, this)
 		}
+		othersWait = othersWait || !isOwn
 	}
-	if next == nil && own != nil && (!othersWait || !now.Before(w.Close.Add(-ownTurn))) {
-		next = own
+	slices.SortStableFunc(ready, func(a, b candidate) int { return a.asked.Compare(b.asked) })
+	if own != nil && (!othersWait || !now.Before(w.Close.Add(-ownTurn))) {
+		ready = append(ready, *own)
 	}
-	if next == nil {
+	if len(ready) == 0 {
 		return
 	}
 	batch, err := c.store.CreateScheduledBatch(ctx, newFleetBatchID(), w.Close)
@@ -154,18 +200,56 @@ func (c *Coordinator) restartNightly(ctx context.Context, now time.Time, hosts [
 		c.logger.Error("nightly restart", "err", err)
 		return
 	}
-	if err := c.reserveSlot(); err != nil {
+	for _, next := range ready {
+		if err := c.reserveSlot(); err != nil {
+			return
+		}
+		job, err := c.store.CreateRestartJob(ctx, next.host, batch.ID)
+		if err != nil {
+			c.releaseSlot()
+			c.logger.Warn("nightly restart", "host", next.host.Name, "err", err)
+			continue // to the next one, because this one would come first again in a minute
+		}
+		c.logger.Info("nightly restart", "host", next.host.Name)
+		c.publishFleet(fmt.Sprintf("host:%d:job:%d:queued", job.HostID, job.ID))
+		c.followRestart(job.ID, func() { c.runJob(job) })
 		return
 	}
-	job, err := c.store.CreateRestartJob(ctx, next.Host, batch.ID)
+}
+
+// checkSoon adds a host to stale unless it was looked at a moment ago.
+func checkSoon(h store.ManagedHostWithStatus, now time.Time, stale map[int64]store.ManagedHost) {
+	if !h.Occupied() && (h.Snapshot == nil || now.Sub(h.Snapshot.CheckedAt) >= retryEvery) {
+		stale[h.Host.ID] = h.Host
+	}
+}
+
+// RestartAnswer returns what tend said when it was asked for this restart. It's empty if tend agreed or
+// its answer isn't known.
+func RestartAnswer(job *store.FleetJob) TendRebootReport {
+	if job == nil {
+		return TendRebootReport{}
+	}
+	rep, err := ParseTendReboot(job.PlanJSON)
 	if err != nil {
-		c.releaseSlot()
-		c.logger.Warn("nightly restart", "host", next.Host.Name, "err", err)
-		return
+		return TendRebootReport{}
 	}
-	c.logger.Info("nightly restart", "host", next.Host.Name)
-	c.publishFleet(fmt.Sprintf("host:%d:job:%d:queued", job.HostID, job.ID))
-	c.followRestart(job.ID, func() { c.runJob(job) })
+	return rep
+}
+
+// RestartHeldBack says what keeps a host from a restart that is due, as far as that is known.
+func RestartHeldBack(h store.ManagedHostWithStatus, r store.HostRuns, v HostVerdict, now time.Time) string {
+	night := Window{Open: now.Add(-24 * time.Hour)}
+	last := restartTonight(r, night)
+	switch {
+	case !v.Features.Reboot:
+		return "the machine itself doesn't allow it"
+	case !lastUpdateFine(h, r, night):
+		return "its update has to work first"
+	case last != nil && last.Status == "cancelled":
+		return last.ErrorText
+	}
+	return ""
 }
 
 // restartTonight returns the last restart of a host if it was asked for in this window.
@@ -191,6 +275,11 @@ func updateToCome(h store.ManagedHostWithStatus, r store.HostRuns, w Window, app
 func lastUpdateFine(h store.ManagedHostWithStatus, r store.HostRuns, w Window) bool {
 	done := lastCompleted(h, r)
 	if h.Host.AutoUpdateSince != nil && done.Before(w.Open) {
+		return false
+	}
+	// The host itself also knows the updates that Backplane didn't start.
+	if chk, err := ParseTendCheck(h.Snapshot.TendJSON); err == nil && chk.RunState != nil &&
+		chk.RunState.Status != "completed" && chk.RunState.StartedAt.After(done) {
 		return false
 	}
 	last := r.Last
@@ -240,7 +329,8 @@ func (c *Coordinator) resumeRestarts(hosts []store.ManagedHostWithStatus) {
 				return
 			}
 			c.logger.Info("still waiting for a host to be back", "host", h.Host.Name)
-			asked, until := *job.StartedAt, time.Now().Add(c.restart.resumed)
+			// Nobody knows any more when it answered, so it gets the longest time that can have taken.
+			asked, until := job.StartedAt.Add(c.restart.answer), time.Now().Add(c.restart.resumed)
 			if full := asked.Add(c.restart.back); full.After(until) {
 				until = full
 			}
@@ -290,7 +380,7 @@ func (c *Coordinator) execTendReboot(ctx context.Context, host store.ManagedHost
 			c.markUnreachable(host, formatSSHError(runErr, res), !errors.Is(runErr, bpssh.ErrNoAnswer))
 		} else {
 			// Otherwise a host that needs no restart any more would be asked all night.
-			c.refreshSnapshotQuietly(ctx, host)
+			c.refreshSnapshotQuietly(c.bgCtx, host)
 		}
 		cancel(reason, rep)
 		return
@@ -377,7 +467,7 @@ func (c *Coordinator) checkRestarted(ctx context.Context, host store.ManagedHost
 	case chk.ConfigError != "":
 		return false, errors.New("it answers, but tend can't say whether it still needs a restart: " + chk.ConfigError)
 	}
-	return chk.Advisories.RebootRequired, nil
+	return snap.RestartDueSince != nil, nil // which only a clear answer ends
 }
 
 // sshError is the error of a command with the text that is shown for it.

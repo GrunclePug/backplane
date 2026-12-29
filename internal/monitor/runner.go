@@ -230,7 +230,7 @@ func (r *Runner) CheckOne(ctx context.Context, p store.Probe) Result {
 		} else if resolved {
 			r.incidentsChanged(sourceKey)
 		}
-	} else if consec >= threshold {
+	} else if consec >= threshold && !r.restarting(ctx) {
 		sev, title := "warning", p.Name+" doesn't always answer"
 		if res.Status == "down" {
 			sev, title = "critical", p.Name+" is down"
@@ -303,6 +303,9 @@ func (r *Runner) HandleIntegrationPoll(ctx context.Context, it store.Integration
 		}
 	}
 
+	if len(want) > 0 && r.restarting(ctx) {
+		return
+	}
 	changed, err := r.store.SyncIncidents(ctx, prefix, want, over)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -313,6 +316,16 @@ func (r *Runner) HandleIntegrationPoll(ctx context.Context, it store.Integration
 	if changed {
 		r.incidentsChanged(strings.TrimSuffix(prefix, ":"))
 	}
+}
+
+// restarting reports whether a machine restarts right now because Backplane asked it to. What it runs is
+// gone for a moment then, and so may be what depends on it, so that is no news.
+func (r *Runner) restarting(ctx context.Context) bool {
+	yes, err := r.store.RestartRunning(ctx)
+	if err != nil && ctx.Err() == nil {
+		r.logger.Warn("look for a restart", "err", err)
+	}
+	return yes
 }
 
 // snapshotIncidents returns the problems in snap, and the keys of everything it saw

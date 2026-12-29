@@ -160,7 +160,7 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create custom template: %v", err)
 	}
-	if err := src.CreateAlertWebhook(ctx, "Discord", "discord", "https://discord.example.invalid/api/webhooks/123/SECRET_WEBHOOK_TOKEN"); err != nil {
+	if err := src.CreateAlertWebhook(ctx, "Discord", "discord", "https://discord.example.invalid/api/webhooks/123/SECRET_WEBHOOK_TOKEN", ""); err != nil {
 		t.Fatalf("create webhook: %v", err)
 	}
 
@@ -269,7 +269,7 @@ func TestExportImportConfigRoundTripAndSecretRedaction(t *testing.T) {
 	if _, err := dst.CreateInitialUser(ctx, "dstadmin", "dstpassword123"); err != nil {
 		t.Fatalf("create dst user: %v", err)
 	}
-	if err := dst.CreateAlertWebhook(ctx, "ExistingHook", "generic", "https://hooks.example.invalid/keep"); err != nil {
+	if err := dst.CreateAlertWebhook(ctx, "ExistingHook", "generic", "https://hooks.example.invalid/keep", ""); err != nil {
 		t.Fatalf("create dst webhook: %v", err)
 	}
 	// Create and delete a dummy site/rack so autoincrement IDs in dst differ from src!

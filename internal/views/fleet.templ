@@ -206,7 +206,9 @@ templ machineJob(data FleetHostViewData, j store.FleetJob) {
 				}
 			</ol>
 		}
-		if j.Status == "running" && changing {
+		if j.Kind == store.RestartKind && j.Status == "running" {
+			// Nothing is left to stop or to let go of: Backplane waits until the machine is back.
+		} else if j.Status == "running" && changing {
 			<form method="POST" action={ templ.SafeURL(fmt.Sprintf("/fleet/jobs/%d/detach", j.ID)) } hx-post={ fmt.Sprintf("/fleet/jobs/%d/detach", j.ID) } hx-swap="none" hx-confirm="Let go of this change? It goes on running on the machine, and Backplane leaves the machine alone until a check has shown how it ended.">
 				@returnToMachine(data.Host.ID)
 				<button type="submit" class={ btn(false) }>Stop watching</button>
@@ -871,7 +873,10 @@ templ machineSettings(data FleetHostViewData) {
 		<section id="connect">
 			<h2 class="fleet-heading">Connect it again</h2>
 			<p class="mb-4 text-mute">For a machine you reinstalled, or when tend or a sudo rule is missing. It keeps its name, history and settings.</p>
-			@joinForm("reconnect-line", fmt.Sprintf("/fleet/hosts/%d/join", data.Host.ID), "Connect again", btn(false), data.FleetConfigured && data.TransportAllowed, data.Require2FAOnFleet)
+			@joinForm(JoinForm{
+				ID: "reconnect-line", URL: fmt.Sprintf("/fleet/hosts/%d/join", data.Host.ID), Question: "Connect " + data.Host.Name + " again?",
+				NoNights: NoNights(data.Host, data.Verdict), CanChange: data.FleetConfigured && data.TransportAllowed, NeedCode: data.Require2FAOnFleet,
+			})
 		</section>
 		<section>
 			<h2 class="fleet-heading">Remove it</h2>

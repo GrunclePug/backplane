@@ -32,6 +32,9 @@ func (s *Server) homeAsks(ctx context.Context) (in homeInput, err error) {
 	if in.approved, err = s.store.ListApprovedAURCommits(ctx); err != nil {
 		return in, err
 	}
+	if in.runs, err = s.store.ListHostRuns(ctx); err != nil {
+		return in, err
+	}
 	in.incidents, err = s.store.ListOpenIncidents(ctx)
 	return in, err
 }
@@ -44,8 +47,7 @@ func (s *Server) loadHome(ctx context.Context) (homeInput, error) {
 		return in, err
 	}
 	in.live, in.next = live, s.fleet.NextUpdate(in.now)
-	in.runs, err = s.store.ListHostRuns(ctx)
-	return in, err
+	return in, nil
 }
 
 func (s *Server) homeData(ctx context.Context, sess store.Session) (views.HomeData, error) {
@@ -203,7 +205,7 @@ func (s *Server) handleFleetUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v := fleet.EvaluateHost(h, approved, nil)
 		noUpdateWhileDown(&v, s.liveGuest(h.Host))
-		if form := machineForm(homeMachine{ManagedHostWithStatus: h, v: v}); form != "" && r.FormValue("safe") != "" {
+		if form := v.Form(h.Host); form != "" && r.FormValue("safe") != "" {
 			left = append(left, h.Host.Name+": it's a "+form)
 			continue
 		}
@@ -245,14 +247,23 @@ type nightlySwitch struct {
 	set           func(ctx context.Context, hostID int64, on bool) error
 	action        string // in the audit log
 	turnedOn, off string // what happens from now on, after the name of the machine
+	// never says why Backplane never does it to this machine.
+	never func(v fleet.HostVerdict, h store.ManagedHost) string
+}
+
+func neverUpdates(v fleet.HostVerdict, _ store.ManagedHost) string {
+	if byHand(v) {
+		return "it runs Proxmox VE, which is updated by hand"
+	}
+	return ""
 }
 
 func (s *Server) handleFleetNightly(w http.ResponseWriter, r *http.Request) {
-	s.switchNightly(w, r, nightlySwitch{s.store.SetHostAutoUpdate, "fleet_nightly", "updates itself every night from now on", "waits for a click again"})
+	s.switchNightly(w, r, nightlySwitch{s.store.SetHostAutoUpdate, "fleet_nightly", "updates itself every night from now on", "waits for a click again", neverUpdates})
 }
 
 func (s *Server) handleFleetRestarts(w http.ResponseWriter, r *http.Request) {
-	s.switchNightly(w, r, nightlySwitch{s.store.SetHostAutoRestart, "fleet_restarts", "restarts at night when an update needs it", "isn't restarted at night any more"})
+	s.switchNightly(w, r, nightlySwitch{s.store.SetHostAutoRestart, "fleet_restarts", "restarts at night when an update needs it", "isn't restarted at night any more", fleet.HostVerdict.NeverRestarts})
 }
 
 // switchNightly turns something a machine does at night on or off. Only turning it on allows Backplane
@@ -283,10 +294,13 @@ func (s *Server) switchNightly(w http.ResponseWriter, r *http.Request, sw nightl
 			fleetActionReply(w, r, "/", "err", "Allow remote apply for "+host.Name+" first")
 			return
 		}
+		h := store.ManagedHostWithStatus{Host: host}
+		if snap, err := s.store.GetManagedHostSnapshot(r.Context(), hostID); err == nil {
+			h.Snapshot = &snap
+		}
 		// Nothing would ever run, and every night would end in an incident about it.
-		if snap, err := s.store.GetManagedHostSnapshot(r.Context(), hostID); err == nil &&
-			byHand(fleet.EvaluateHost(store.ManagedHostWithStatus{Host: host, Snapshot: &snap}, nil, nil)) {
-			fleetActionReply(w, r, "/", "err", host.Name+" runs Proxmox VE, which is updated by hand")
+		if why := sw.never(fleet.EvaluateHost(h, nil, nil), host); why != "" {
+			fleetActionReply(w, r, "/", "err", "Not for "+host.Name+": "+why)
 			return
 		}
 		if !s.verifyOptionalFleet2FA(w, r, sess, "/") {

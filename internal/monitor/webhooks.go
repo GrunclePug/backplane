@@ -92,6 +92,9 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 	stamp := at.UTC().Format(time.RFC3339)
 	// Discord rejects embeds over its limits (256 and 4096 characters).
 	title, message = truncateRunes(title, 200), truncateRunes(message, 2000)
+	if h.HomeURL != "" {
+		message = strings.TrimSpace(message + "\n\n" + h.HomeURL)
+	}
 	var payload any
 	if h.Kind == "discord" {
 		color := 0xf59e0b

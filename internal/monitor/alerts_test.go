@@ -164,7 +164,7 @@ func TestNotificationsSurviveWebhookOutage(t *testing.T) {
 		mu.Unlock()
 	}))
 	defer hook.Close()
-	if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", hook.URL); err != nil {
+	if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", hook.URL, ""); err != nil {
 		t.Fatal(err)
 	}
 	webhook := func() store.AlertWebhook {
@@ -267,7 +267,7 @@ func TestWebhookErrorHidesItsAddress(t *testing.T) {
 			var out bytes.Buffer
 			r.logger = slog.New(slog.NewTextHandler(&out, nil))
 			address := strings.Replace(tc.target(t), "//", "//"+strings.Replace(signIn, "/", "%2F", 1)+"@", 1) + tc.path
-			if err := st.CreateAlertWebhook(t.Context(), "chat", "discord", address); err != nil {
+			if err := st.CreateAlertWebhook(t.Context(), "chat", "discord", address, ""); err != nil {
 				t.Fatal(err)
 			}
 			r.HandleIntegrationPoll(t.Context(), it, integrations.IntegrationSnapshot{Failures: 3, LastError: "x"})
@@ -433,7 +433,7 @@ func TestRedirectKeepsTheNotification(t *testing.T) {
 				}
 				return rec.Result()
 			})
-			if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", tc.address); err != nil {
+			if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", tc.address, ""); err != nil {
 				t.Fatal(err)
 			}
 			r.HandleIntegrationPoll(t.Context(), it, integrations.IntegrationSnapshot{Failures: 3, LastError: "x"})
@@ -472,7 +472,7 @@ func TestRepeatedKeyStaysOutOfAlerts(t *testing.T) {
 		{Kind: "proxmox", BaseURL: proxy.URL, APIKey: "root@pam!backplane=" + key},
 	} {
 		st, r, it := newAlertEnv(t)
-		if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", "http://127.0.0.1:1/"); err != nil {
+		if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", "http://127.0.0.1:1/", ""); err != nil {
 			t.Fatal(err)
 		}
 		cfg.ID, cfg.SiteID, cfg.Name = it.ID, it.SiteID, it.Name
@@ -515,7 +515,7 @@ func TestWebAlertHidesSignIn(t *testing.T) {
 	host := strings.TrimPrefix(srv.URL, "http://")
 
 	// Nothing sends this: the notifications stay queued, where the test reads them.
-	if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", "http://127.0.0.1:1/"); err != nil {
+	if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", "http://127.0.0.1:1/", ""); err != nil {
 		t.Fatal(err)
 	}
 	p, err := st.CreateProbe(t.Context(), store.Probe{
@@ -584,7 +584,7 @@ func TestMistypedTargetStaysOutOfAlerts(t *testing.T) {
 
 func TestIncidentEscalatesAndEndsWithItsMonitor(t *testing.T) {
 	st, r, it := newAlertEnv(t)
-	if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", "http://192.0.2.1/hook"); err != nil {
+	if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", "http://192.0.2.1/hook", ""); err != nil {
 		t.Fatal(err)
 	}
 	p, err := st.CreateProbe(t.Context(), store.Probe{Name: "web", Kind: "tcp", Target: "127.0.0.1:1", FailThreshold: 1, Enabled: true})

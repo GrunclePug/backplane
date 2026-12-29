@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/grunclepug/backplane/internal/fleet"
+	"github.com/grunclepug/backplane/internal/store"
 )
 
 // HomeData is everything on the home page.
@@ -43,7 +44,7 @@ type HomeUpdate struct {
 // HomeAsk is one thing that needs a decision, with what can be done about it.
 type HomeAsk struct {
 	ID         string
-	Kind       string // incident | lost | blocked | dotfiles | arcus | aur | restart | system | update, for which HomeData.Updates holds the buttons
+	Kind       string // incident | lost | blocked | dotfiles | arcus | aur | restart | overdue | system | update, for which HomeData.Updates holds the buttons
 	Title      string
 	Detail     string
 	Failed     string // why the last try didn't work
@@ -73,8 +74,7 @@ type HomeMachine struct {
 	Managed     bool
 	RemoteApply bool
 	Nightly     bool
-	Restarts    bool   // at night, when an update needs it
-	NoRestart   bool   // the machine itself doesn't allow that
+	Restarts    RestartSwitch
 	ByHand      bool   // never updated by Backplane
 	Form        string // laptop | desktop, if it is known to be one
 	CanUpdate   bool
@@ -97,7 +97,12 @@ templ HomePage(meta PageMeta, data HomeData) {
 				@HomeLive(data)
 			</div>
 			<div id="add-machine" class="home-add">
-				@joinForm("join-line", "/fleet/join", "Add a machine", "btn btn-add", data.CanChange, data.NeedCode)
+				<details class="adder">
+					<summary class="btn btn-add">Add a machine</summary>
+					<div class="slab-body">
+						@joinForm(JoinForm{ID: "join-line", URL: "/fleet/join", Question: "Add a machine?", CanChange: data.CanChange, NeedCode: data.NeedCode})
+					</div>
+				</details>
 			</div>
 		</div>
 	}
@@ -332,7 +337,7 @@ templ askToggle(label string) {
 templ machineBody(m HomeMachine, data HomeData) {
 	if m.Managed && (!m.ByHand || m.Nightly) {
 		@nightlySwitch(m.ID, m.Name, m.Nightly, m.RemoteApply, data.CanChange, data.NeedCode)
-		@restartSwitch(m.ID, m.Name, m.Restarts, m.NoRestart, m.RemoteApply, data.CanChange, data.NeedCode)
+		@restartSwitch(m.Restarts, data.CanChange, data.NeedCode)
 	}
 	@homeLog(m.Log)
 	<div>
@@ -410,18 +415,30 @@ templ checkAgain(hostID int64) {
 	</form>
 }
 
-// changeForm posts a change at the click. It asks first only when a 2FA code is needed.
-// restartSwitch lets a machine restart at night. refused says that the machine itself doesn't allow it.
-templ restartSwitch(id int64, name string, on, refused, remoteApply, canChange, needCode bool) {
-	@changeForm(fmt.Sprintf("/fleet/hosts/%d/restarts", id), "Restart "+name+" at night when an update needs it?", needCode && !on) {
-		if !on {
+// RestartSwitch lets a machine restart at night.
+type RestartSwitch struct {
+	ID              int64
+	Name            string
+	On, RemoteApply bool
+	Never           string // why Backplane never restarts it, whatever the switch says
+	Refused         bool   // the machine itself doesn't allow it yet
+}
+
+// RestartSwitchOf fills the switch from what the last check of a machine found.
+func RestartSwitchOf(h store.ManagedHost, v fleet.HostVerdict) RestartSwitch {
+	return RestartSwitch{h.ID, h.Name, h.AutoRestart, h.AllowRemoteApply, v.NeverRestarts(h), v.HasTend && !v.Features.Reboot}
+}
+
+templ restartSwitch(r RestartSwitch, canChange, needCode bool) {
+	@changeForm(fmt.Sprintf("/fleet/hosts/%d/restarts", r.ID), "Restart "+r.Name+" at night when an update needs it?", needCode && !r.On) {
+		if !r.On {
 			<input type="hidden" name="on" value="1"/>
 		}
 		<button
 			type="submit"
 			role="switch"
-			aria-checked={ strconv.FormatBool(on) }
-			disabled?={ !on && (!remoteApply || !canChange) }
+			aria-checked={ strconv.FormatBool(r.On) }
+			disabled?={ !r.On && (r.Never != "" || !r.RemoteApply || !canChange) }
 			class="switch"
 			data-restart-switch
 		>
@@ -429,13 +446,18 @@ templ restartSwitch(id int64, name string, on, refused, remoteApply, canChange, 
 			<span>Restart at night when an update needs it</span>
 		</button>
 	}
-	if on && refused {
-		<p class="text-xs text-mute">{ name } itself doesn't allow it yet. Connect it again in its <a class="underline underline-offset-2 hover:text-ink" href={ templ.SafeURL(fmt.Sprintf("/machines/%d?tab=settings#connect", id)) }>settings</a> and tick “Look after it at night”.</p>
-	} else if on || remoteApply {
-		<p class="text-xs text-mute">Only for machines nobody sits at. It waits while something important runs there.</p>
-	}
+	<p class="text-xs text-mute">
+		if r.Never != "" {
+			Backplane never restarts { r.Name }, because { r.Never }.
+		} else if r.On && r.Refused {
+			{ r.Name } itself doesn't allow it yet. Connect it again in its <a class="underline underline-offset-2 hover:text-ink" href={ templ.SafeURL(fmt.Sprintf("/machines/%d?tab=settings#connect", r.ID)) }>settings</a> and tick “Look after it at night”.
+		} else {
+			Only for machines nobody sits at. It waits while something important runs there.
+		}
+	</p>
 }
 
+// changeForm posts a change at the click. It asks first only when a 2FA code is needed.
 templ changeForm(url, question string, needCode bool) {
 	<form
 		method="POST"

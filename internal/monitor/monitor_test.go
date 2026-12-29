@@ -117,7 +117,7 @@ func TestFlapDampingIncidentsAndWebhookRetries(t *testing.T) {
 	}))
 	defer hookSrv.Close()
 
-	if err := st.CreateAlertWebhook(ctx, "test", "generic", hookSrv.URL); err != nil {
+	if err := st.CreateAlertWebhook(ctx, "test", "generic", hookSrv.URL, ""); err != nil {
 		t.Fatalf("create webhook: %v", err)
 	}
 

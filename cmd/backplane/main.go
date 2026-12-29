@@ -184,6 +184,11 @@ func run(parent context.Context, args []string, stdout, stderr io.Writer) int {
 
 	srv := server.New(cfg, st, intMgr, probeRunner, broker, logger, Version)
 	srv.SetFleet(fleetCoord)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		srv.RunDaily(ctx)
+	}()
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),

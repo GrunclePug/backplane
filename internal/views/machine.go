@@ -424,6 +424,8 @@ func jobDoing(j store.FleetJob, v fleet.HostVerdict) string {
 		return "Approving " + aurJobPackage(j)
 	case "tend_restart_service":
 		return "Restarting " + cmp.Or(j.TargetRef, "a service")
+	case store.RestartKind:
+		return "Restarting to finish an update"
 	case "merge_plan":
 		return "Getting the latest dotfiles"
 	}
@@ -471,6 +473,11 @@ func jobTitle(j store.FleetJob) string {
 	case "tend_restart_service":
 		svc := cmp.Or(j.TargetRef, "a service")
 		done, noun = "Restarted "+svc, "Restart of "+svc
+	case store.RestartKind:
+		done, noun = "Restarted to finish an update", "Restart"
+		if j.Status == "cancelled" { // the reason follows
+			return "Didn't restart"
+		}
 	}
 	switch j.Status {
 	case "succeeded":

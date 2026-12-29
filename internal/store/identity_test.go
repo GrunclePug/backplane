@@ -127,7 +127,7 @@ var undoMigration = map[int][]string{
 		`ALTER TABLE managed_host_snapshots DROP COLUMN restart_due_since`,
 		`ALTER TABLE alert_webhooks DROP COLUMN home_url`,
 		`DROP TABLE told_decisions`,
-		`DROP TABLE told_nights`,
+		`ALTER TABLE alert_webhooks DROP COLUMN told_at`,
 	},
 }
 

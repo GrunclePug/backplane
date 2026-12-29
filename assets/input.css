@@ -2393,8 +2393,28 @@ button.rack-slot-empty:focus-visible > span {
   }
 
   /* Selects are taller than inputs otherwise. */
-  .slab-body .field {
+  .slab-body .field:not(textarea) {
     height: 40px;
+  }
+
+  /* Adding a machine, or connecting one again */
+  .join {
+    display: grid;
+    gap: 16px;
+    max-width: 680px;
+  }
+
+  .join-file {
+    display: block;
+  }
+
+  .join:not(:has([name="nights"]:checked)) .join-file {
+    display: none;
+  }
+
+  .join textarea {
+    display: block;
+    resize: vertical;
   }
 
   .slab-fields-small {

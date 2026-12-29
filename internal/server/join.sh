@@ -4,7 +4,8 @@
 #   curl -fsS https://backplane.example/join | sudo sh -s -- https://backplane.example CODE
 #
 # On Debian and Ubuntu, Backplane gets its own account. As root, it can start the normal package
-# upgrade, list Docker's containers, and restart the machine if you allow that in a file of its own.
+# upgrade, list Docker's containers, and restart the machine if /etc/tend/reboot.toml allows that. This
+# writes that file only if you ticked "Look after it at night" in Backplane.
 # On Arch with arcus, it uses your login and can do what root can.
 #
 # It asks Backplane before it changes anything. Running it again gives the same result, and the last
@@ -19,6 +20,7 @@ key_mark='backplane-join'
 is_ours='index($0, key) || $NF ~ "^" mark "\r?$"' # for awk: a line with this key, or with the one from last time
 account_mark='Made by the Backplane join script'
 sudoers=/etc/sudoers.d/zz-backplane # the last file wins in sudo
+reboot_file=/etc/tend/reboot.toml   # says that tend may restart this machine, and what it has to wait for
 tend_url=https://github.com/grunclepug/tend/releases/download/v0.7.0/tend-linux-amd64
 tend_sha256=c1a201a6a23ebc87eb7eaf3bdef9db3367e4b0ced6d979a51f377c7fa0d77c7d
 
@@ -112,9 +114,23 @@ ask() {
 		"$url$path") || die "$url doesn't answer"
 	[ "$status" = 200 ] && return
 	case $path$status in
-	/join4??) restore_key || true ;; # Backplane refused. After any other answer it may have saved this machine.
+	/join4??) # Backplane refused. After any other answer it may have saved this machine.
+		restore_key || true
+		restore_nights
+		;;
 	esac
 	die "$(head -c 1000 "$tmp/answer") ($status)"
+}
+
+# read_nights sees in the answer whether this machine restarts at night. Then it leaves the text for
+# $reboot_file in $tmp/reboot.toml, or an empty line if there is nothing to wait for.
+read_nights() {
+	nights=
+	changed= # by set_nights
+	kept=
+	[ "$(sed -n 2p "$tmp/answer")" = 'It restarts at night.' ] || return 0
+	nights=yes
+	sed 1,2d "$tmp/answer" >"$tmp/reboot.toml"
 }
 
 is_tend() {
@@ -132,6 +148,12 @@ get_tend() {
 		curl -fsSL -m 600 -o "$tmp/tend" "$tend_url" || die "tend can't be downloaded"
 		is_tend "$tmp/tend" || die "the download of tend is damaged"
 	fi
+}
+
+# as_login runs a command the way a login of the account does. tend refuses to run as root, and the checks
+# in $reboot_file would see another home and other rights.
+as_login() {
+	runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" PATH="$PATH" "$@"
 }
 
 allow() {
@@ -207,9 +229,57 @@ forget_old_key() {
 	' sh "$home"
 }
 
+# is_set reports whether $reboot_file already has the text it should get.
+is_set() {
+	[ "$(cat "$tmp/reboot.toml")" = "$(cat "$reboot_file" 2>/dev/null)" ]
+}
+
+# set_nights allows restarts in $reboot_file. A file that is there already stays, unless Backplane sent
+# another text. Then the old one is kept next to it, with the time in its name.
+set_nights() {
+	[ -n "$nights" ] || return 0
+	sent=yes
+	grep -q . "$tmp/reboot.toml" || {
+		sent=
+		echo 'enabled = true' >"$tmp/reboot.toml"
+	}
+	if { [ -n "$sent" ] || [ ! -e "$reboot_file" ]; } && ! is_set; then
+		mkdir -p "${reboot_file%/*}"
+		if [ -e "$reboot_file" ]; then
+			kept=$reboot_file.$(date +%Y%m%d-%H%M%S)
+			cp -p "$reboot_file" "$kept"
+		fi
+		install -o root -g root -m 0644 "$tmp/reboot.toml" "$reboot_file.new"
+		mv -f "$reboot_file.new" "$reboot_file"
+		changed=yes
+	fi
+	if ! as_login "$tend" reboot -n >"$tmp/said" 2>&1; then
+		restore_nights
+		die "tend can't work with $reboot_file: $(head -c 1000 "$tmp/said")"
+	fi
+	echo "Backplane may restart this machine at night. Asked right now, tend says: $(cat "$tmp/said")"
+	if grep -q '^no restart is due' "$tmp/said" && grep -q '^[[:space:]]*\[\[busy\]\]' "$reboot_file"; then
+		echo "So it didn't try the checks in $reboot_file. Run them once yourself, as $user."
+	fi
+}
+
+# restore_nights takes back what set_nights changed.
+restore_nights() {
+	if [ -n "$kept" ]; then
+		mv -f "$kept" "$reboot_file"
+	elif [ -n "$changed" ]; then
+		rm -f "$reboot_file"
+	fi
+}
+
 undo() {
 	echo
 	echo "To undo this, delete the machine in Backplane and run:"
+	if [ -n "$kept" ] && [ -e "$kept" ]; then
+		echo "  sudo mv $kept $reboot_file"
+	elif [ -n "$nights" ] && is_set; then
+		echo "  sudo rm $reboot_file"
+	fi
 	if [ "$system" = 'arch with arcus' ]; then
 		echo "  sudo rm $sudoers"
 		echo "  sed -i --follow-symlinks '/ $key_mark\$/d' ~/.ssh/authorized_keys"
@@ -231,12 +301,16 @@ main() {
 	check_sshd
 	find_address
 	ask /join/check
+	read_nights
 	get_tend
+	if [ -n "$nights" ] && [ ! -e "$tmp/tend" ] && getent passwd "$user" >/dev/null; then
+		as_login "$tend" reboot -h >/dev/null 2>&1 || die "this tend can't restart the machine: update it to 0.7.0 or newer first"
+	fi
 	rules >"$tmp/sudoers"
 	visudo -cf "$tmp/sudoers" >/dev/null || die "sudo doesn't accept the rules for tend"
 
 	# Nothing has changed up to here.
-	trap 'rm -rf "$tmp"; undo' EXIT
+	trap 'undo; rm -rf "$tmp"' EXIT
 	getent passwd "$user" >/dev/null || useradd --system --user-group --password '*' --comment "$account_mark" \
 		--create-home --home-dir "$home" --shell /bin/sh "$user"
 	if [ -e "$tmp/tend" ]; then
@@ -248,9 +322,10 @@ main() {
 	mv -f "$sudoers.new" "$sudoers"
 	[ "$(runuser -u "$user" -- sudo -k -n "$tend" exec-system -proto 1 -op probe)" = ok ] ||
 		die "sudo doesn't let $user start tend"
+	set_nights
 
 	# Without an answer the new line stays, because Backplane may have saved this machine.
-	trap 'rm -rf "$tmp"; forget_old_key || true; undo' EXIT
+	trap 'forget_old_key || true; undo; rm -rf "$tmp"' EXIT
 	add_key
 	ask /join
 	cat "$tmp/answer"

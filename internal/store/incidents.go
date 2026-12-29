@@ -53,8 +53,7 @@ func (s *Store) ResolveIncident(ctx context.Context, key, title, message string)
 // SyncIncidents makes the open incidents under prefix match want: new problems open and
 // ongoing ones are updated. An open incident that isn't in want resolves if over says its
 // problem has ended; a source that answered only in part can't tell that for all of them.
-// Nothing is written while nothing changes. What a message says after its first line is about dealing with
-// the problem, so its recovery leaves that out.
+// Nothing is written while nothing changes.
 func (s *Store) SyncIncidents(ctx context.Context, prefix string, want []Incident, over func(key string) bool) (changed bool, err error) {
 	open, err := s.openIncidents(ctx, prefix)
 	if err != nil {
@@ -82,14 +81,20 @@ func (s *Store) SyncIncidents(ctx context.Context, prefix string, want []Inciden
 			}
 		}
 		for _, inc := range toResolve {
-			problem, _, _ := strings.Cut(inc.Message, "\n")
-			if _, err := resolveIncidentTx(ctx, tx, inc.Key, "Resolved: "+inc.Title, problem, now); err != nil {
+			if _, err := resolveProblemTx(ctx, tx, inc, now); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 	return err == nil, err
+}
+
+// resolveProblemTx ends an incident with its own words. What its message says after the first line is about
+// dealing with the problem, so that is left out.
+func resolveProblemTx(ctx context.Context, tx *sql.Tx, inc Incident, now time.Time) (bool, error) {
+	problem, _, _ := strings.Cut(inc.Message, "\n")
+	return resolveIncidentTx(ctx, tx, inc.Key, "Resolved: "+inc.Title, problem, now)
 }
 
 // ResolveOrphanIncidents closes incidents whose monitor or integration was removed or
@@ -221,7 +226,7 @@ type AlertDelivery struct {
 // Later ones wait behind it, so a recovery never arrives before the problem it ends.
 func (s *Store) DueAlertDeliveries(ctx context.Context, now time.Time) ([]AlertDelivery, error) {
 	rows, err := s.read.QueryContext(ctx,
-		`SELECT d.id, d.severity, d.title, d.message, d.attempts, d.created_at, w.id, w.name, w.kind, w.url
+		`SELECT d.id, d.severity, d.title, d.message, d.attempts, d.created_at, w.id, w.name, w.kind, w.url, w.home_url
 		 FROM alert_deliveries d JOIN alert_webhooks w ON w.id = d.webhook_id
 		 WHERE d.id = (SELECT MIN(id) FROM alert_deliveries WHERE webhook_id = d.webhook_id)
 		   AND d.next_attempt_at <= ?
@@ -234,7 +239,7 @@ func (s *Store) DueAlertDeliveries(ctx context.Context, now time.Time) ([]AlertD
 	for rows.Next() {
 		var d AlertDelivery
 		if err := rows.Scan(&d.ID, &d.Severity, &d.Title, &d.Message, &d.Attempts, &d.CreatedAt,
-			&d.Webhook.ID, &d.Webhook.Name, &d.Webhook.Kind, &d.Webhook.URL); err != nil {
+			&d.Webhook.ID, &d.Webhook.Name, &d.Webhook.Kind, &d.Webhook.URL, &d.Webhook.HomeURL); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -243,11 +248,16 @@ func (s *Store) DueAlertDeliveries(ctx context.Context, now time.Time) ([]AlertD
 }
 
 // FinishAlertDelivery removes d from the queue. A non-empty lastErr records that it was
-// given up on rather than delivered.
+// given up on rather than delivered. Then the decisions it held are told again.
 func (s *Store) FinishAlertDelivery(ctx context.Context, d AlertDelivery, lastErr string) error {
 	return s.incidentTx(ctx, func(tx *sql.Tx, _ time.Time) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM alert_deliveries WHERE id = ?`, d.ID); err != nil {
 			return err
+		}
+		if lastErr != "" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM told_decisions WHERE delivery_id = ?`, d.ID); err != nil {
+				return err
+			}
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE alert_webhooks SET last_error = ? WHERE id = ?`, lastErr, d.Webhook.ID)
 		return err

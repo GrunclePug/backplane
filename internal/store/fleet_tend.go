@@ -48,7 +48,8 @@ type tendSnapshotMeta struct {
 	PackagesEnabled bool
 	DotfilesEnabled bool
 	ArcusEnabled    bool
-	RebootAllowed   bool // by the machine itself
+	RebootAllowed   bool  // by the machine itself
+	RebootRequired  *bool // nil if tend didn't say
 }
 
 func parseTendSnapshotMeta(raw string) tendSnapshotMeta {
@@ -72,6 +73,9 @@ func parseTendSnapshotMeta(raw string) tendSnapshotMeta {
 			AUR      string `json:"aur"`
 			Reboot   bool   `json:"reboot"`
 		} `json:"features"`
+		Advisories struct {
+			RebootRequired *bool `json:"reboot_required"`
+		} `json:"advisories"`
 	}
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		return def
@@ -88,6 +92,7 @@ func parseTendSnapshotMeta(raw string) tendSnapshotMeta {
 			DotfilesEnabled: doc.Features.Dotfiles,
 			ArcusEnabled:    doc.Features.Arcus,
 			RebootAllowed:   doc.Features.Reboot,
+			RebootRequired:  doc.Advisories.RebootRequired,
 		}
 	}
 	return tendSnapshotMeta{SchemaVersion: doc.SchemaVersion}
@@ -220,18 +225,22 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 	); err != nil {
 		return fmt.Errorf("update tend snapshot %d: %w", hostID, err)
 	}
-	// With an error in its config, tend doesn't look for a restart that is due.
-	if meta := parseTendSnapshotMeta(u.TendJSON); meta.SchemaVersion >= 2 && meta.ConfigError == "" {
-		var due any
-		if u.RebootRequired {
-			due = time.Now().UTC()
-		} else if _, err := tx.ExecContext(ctx, `UPDATE managed_hosts SET restart_problem = '' WHERE id = ? AND restart_problem <> ''`, hostID); err != nil {
-			return fmt.Errorf("end restart problem of host %d: %w", hostID, err)
-		}
+	// Only a clear answer ends a restart that is due and the problem with the last one. While tend works,
+	// or with an error in its config, it doesn't look for one.
+	meta := parseTendSnapshotMeta(u.TendJSON)
+	switch {
+	case u.LockHeld || meta.ConfigError != "":
+	case u.RebootRequired:
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE managed_host_snapshots SET restart_due_since = CASE WHEN ?1 IS NULL THEN NULL ELSE COALESCE(restart_due_since, ?1) END WHERE host_id = ?2`,
-			due, hostID); err != nil {
+			`UPDATE managed_host_snapshots SET restart_due_since = COALESCE(restart_due_since, ?) WHERE host_id = ?`, time.Now().UTC(), hostID); err != nil {
 			return fmt.Errorf("record due restart of host %d: %w", hostID, err)
+		}
+	case meta.RebootRequired != nil:
+		if _, err := tx.ExecContext(ctx, `UPDATE managed_host_snapshots SET restart_due_since = NULL WHERE host_id = ?`, hostID); err != nil {
+			return fmt.Errorf("end due restart of host %d: %w", hostID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE managed_hosts SET restart_problem = '' WHERE id = ? AND restart_problem <> ''`, hostID); err != nil {
+			return fmt.Errorf("end restart problem of host %d: %w", hostID, err)
 		}
 	}
 	return tx.Commit()

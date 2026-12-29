@@ -56,6 +56,16 @@ func (l *lab) host(m *machine) store.ManagedHost {
 	return h
 }
 
+// tag gives a machine other tags, which can happen at any time.
+func (l *lab) tag(m *machine, tags string) {
+	l.t.Helper()
+	h := l.host(m)
+	h.Tags = tags
+	if _, err := l.st.UpdateManagedHost(l.t.Context(), h); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
 func TestNightlyRestart(t *testing.T) {
 	night(t, "one after the other, after the updates", func(l *lab) {
 		a, b := l.addDue("alpha", nil), l.addDue("beta", nil)
@@ -83,11 +93,34 @@ func TestNightlyRestart(t *testing.T) {
 		refuses := l.addDue("refuses", func(m *machine) { m.noRestarts = true })
 		failed := l.addDue("failed", func(m *machine) { m.result, m.packages = "failed", 3 })
 		broken := l.addDue("broken", func(m *machine) { m.configErr = "unknown key" })
+		laptop := l.addDue("travel", nil)
+		l.tag(laptop, "work-laptop")
+		// Its owner updated it, and that failed.
+		byHand := l.addDue("by-hand", func(m *machine) {
+			m.runState = `{"schema_version":2,"status":"failed","started_at":"1999-12-31T20:00:00Z"}`
+		})
+		if err := l.st.SetHostAutoUpdate(l.t.Context(), byHand.id, false); err != nil {
+			l.t.Fatal(err)
+		}
 		l.start()
 		l.at(4 * time.Hour)
-		for _, m := range []*machine{off, notDue, refuses, failed, broken} {
+		for _, m := range []*machine{off, notDue, refuses, failed, broken, laptop, byHand} {
 			l.wantAsked(m, "")
 		}
+	})
+
+	night(t, "one that is off when the window opens is checked again", func(l *lab) {
+		m := l.addDue("alpha", nil)
+		if err := l.st.SetHostAutoUpdate(l.t.Context(), m.id, false); err != nil {
+			l.t.Fatal(err)
+		}
+		l.change(m, func(m *machine) { m.off = true })
+		l.c.cfg.FleetPollInterval = 0
+		l.start()
+		l.at(5 * time.Minute)
+		l.change(m, func(m *machine) { m.off = false })
+		l.at(30 * time.Minute)
+		l.wantRestart(m, "succeeded", "")
 	})
 
 	night(t, "a busy one is asked again, and the others go on", func(l *lab) {
@@ -164,9 +197,12 @@ func TestRestartGoesWrong(t *testing.T) {
 		if n := len(l.seen(a).asked); n != 1 {
 			l.t.Errorf("asked %d times, want once", n)
 		}
-		// Its owner brings it back, which a check finds out.
-		l.change(a, func(m *machine) { m.off, m.due = false, false })
+		// Its owner brings it back, which a check finds out. While tend works, it can't tell.
+		l.change(a, func(m *machine) { m.off, m.due, m.locked = false, false, true })
 		l.at(28 * time.Hour)
+		l.wantIncident("restart", "alpha: ")
+		l.change(a, func(m *machine) { m.locked = false })
+		l.at(30 * time.Hour)
 		l.wantIncident("restart", "")
 		l.at(49 * time.Hour)
 		l.wantRestart(b, "succeeded", "")
@@ -198,6 +234,8 @@ func TestRestartGoesWrong(t *testing.T) {
 		if _, err := l.st.UpdateManagedHost(l.t.Context(), h); err != nil {
 			l.t.Fatal(err)
 		}
+		l.at(4 * time.Hour)
+		l.wantAsked(b, "") // but not in the same night
 		l.at(26 * time.Hour)
 		l.wantRestart(b, "succeeded", "")
 	})
@@ -219,11 +257,7 @@ func TestRestartGoesWrong(t *testing.T) {
 func TestRestartOfOwnMachine(t *testing.T) {
 	night(t, "it goes last, and the job survives", func(l *lab) {
 		own := l.addDue("alpha", nil)
-		h := l.host(own)
-		h.Tags = "controller"
-		if _, err := l.st.UpdateManagedHost(l.t.Context(), h); err != nil {
-			l.t.Fatal(err)
-		}
+		l.tag(own, "controller")
 		other := l.addDue("beta", nil)
 		stop := l.start()
 		for l.hostRuns(own).LastRestart == nil {
@@ -259,7 +293,7 @@ func TestRestartOfOwnMachine(t *testing.T) {
 		time.Sleep(40 * time.Minute)
 		l.restart()
 		time.Sleep(3 * time.Minute)
-		l.wantRestart(m, "failed", "It was only back after 4")
+		l.wantRestart(m, "failed", "It was only back after 39 minutes.")
 		l.at(4 * time.Hour)
 		l.wantIncident("restart", "") // a later check found nothing wrong
 		if n := len(l.seen(m).asked); n != 1 {
@@ -269,11 +303,7 @@ func TestRestartOfOwnMachine(t *testing.T) {
 
 	night(t, "a busy machine doesn't keep it from its restart", func(l *lab) {
 		own := l.addDue("alpha", nil)
-		h := l.host(own)
-		h.Tags = "controller"
-		if _, err := l.st.UpdateManagedHost(l.t.Context(), h); err != nil {
-			l.t.Fatal(err)
-		}
+		l.tag(own, "controller")
 		busy := l.addDue("beta", func(m *machine) { m.busyWith = "3 people" })
 		l.start()
 		l.at(nightlyWindow - ownTurn - time.Minute)

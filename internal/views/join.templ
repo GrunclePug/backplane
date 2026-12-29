@@ -1,26 +1,85 @@
 package views
 
-// joinForm gets the line that connects a machine, and shows it below its button. Refreshes of the
-// page leave the line alone.
-templ joinForm(id, url, label, class string, canChange, needCode bool) {
+import (
+	"fmt"
+
+	"github.com/grunclepug/backplane/internal/fleet"
+	"github.com/grunclepug/backplane/internal/store"
+)
+
+// JoinForm asks for the line that connects a machine.
+type JoinForm struct {
+	ID        string // of the element that gets the line
+	URL       string
+	Question  string // before a 2FA code is asked for
+	NoNights  string // why Backplane can't look after this machine at night
+	CanChange bool
+	NeedCode  bool
+}
+
+// NoNights says why a machine that Backplane knows can't be looked after at night, or nothing if it can.
+func NoNights(h store.ManagedHost, v fleet.HostVerdict) string {
+	if why := v.NeverRestarts(h); why != "" {
+		return "Backplane can't look after " + h.Name + " at night, because " + why + "."
+	}
+	if !h.AllowRemoteApply {
+		return "Backplane can only look after " + h.Name + " at night when remote apply is allowed above."
+	}
+	return ""
+}
+
+const rebootExample = `enabled = true
+
+[[busy]]
+name = "backup"
+run  = ["sh", "-c", "! systemctl is-active backup.service"]`
+
+// joinForm shows the line below its button. Refreshes of the page leave the line alone.
+templ joinForm(f JoinForm) {
 	<form
+		class="join"
 		method="POST"
-		action={ templ.SafeURL(url) }
-		hx-post={ url }
-		hx-target={ "#" + id }
+		action={ templ.SafeURL(f.URL) }
+		hx-post={ f.URL }
+		hx-target={ "#" + f.ID }
 		hx-swap="innerHTML"
-		if needCode {
-			hx-confirm={ label + "?" }
+		if f.NeedCode {
+			hx-confirm={ f.Question }
 			data-confirm-totp="true"
 		}
 	>
-		<button type="submit" class={ class } disabled?={ !canChange }>{ label }</button>
+		if f.NoNights != "" {
+			<p class="text-mute">{ f.NoNights }</p>
+		} else {
+			<div>
+				<label class="check text-ink">
+					<input type="checkbox" name="nights" value="1"/>
+					<span>Look after it at night</span>
+				</label>
+				<p class="text-mute">It updates itself every night, and restarts when an update needs it. Only for machines nobody sits at.</p>
+			</div>
+			<label class="join-file">
+				<span class="field-label">What a restart has to wait for, if anything</span>
+				<textarea name="reboot_file" rows="6" maxlength={ fmt.Sprint(MaxRebootFile) } spellcheck="false" autocapitalize="off" autocomplete="off" class="field font-mono text-[13px]" placeholder={ rebootExample }></textarea>
+				<span class="mt-1.5 block text-mute">
+					This becomes <code class="font-mono text-ink">/etc/tend/reboot.toml</code> on the machine. Its
+					<a class="underline underline-offset-2 hover:text-ink" href="https://github.com/GrunclePug/tend#restarting-the-machine" target="_blank" rel="noopener">commands</a>
+					run before every restart and can say that it's a bad moment. Leave this empty if there is nothing to wait for. A file that is there already stays then.
+				</span>
+			</label>
+		}
+		<div>
+			<button type="submit" class="btn btn-primary" disabled?={ !f.CanChange }>Get the command</button>
+		</div>
 	</form>
-	<div id={ id } hx-morph-skip-children></div>
+	<div id={ f.ID } hx-morph-skip-children></div>
 }
 
+// MaxRebootFile is how long the text for a machine's /etc/tend/reboot.toml may be.
+const MaxRebootFile = 8 << 10
+
 // JoinLine is the line to run on a machine, with what it does.
-templ JoinLine(line string) {
+templ JoinLine(line string, nights bool) {
 	<div class="mt-4 space-y-2.5 text-mute">
 		<p>Run this on the machine. It works once, for 15 minutes.</p>
 		<div class="flex flex-col sm:flex-row sm:items-start gap-2">
@@ -30,6 +89,9 @@ templ JoinLine(line string) {
 		<p>A fresh Debian may need <code class="font-mono text-ink">apt install curl sudo</code> first.</p>
 		<p>
 			On Debian and Ubuntu, Backplane gets its own account, which can only start the normal package upgrade, list Docker's containers, and restart a machine that allows it in a file of its own. On Arch with arcus, it uses your login and can do anything root can.
+			if nights {
+				The command also writes that file, so Backplane may restart this machine at night.
+			}
 			<a class="underline underline-offset-2 hover:text-ink" href="/join" target="_blank" rel="noopener">Read the script</a>
 		</p>
 	</div>

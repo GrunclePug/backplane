@@ -324,7 +324,7 @@ func (s *Store) PruneProbeResults(ctx context.Context, retention time.Duration) 
 // ListAlertWebhooks returns all outbound alert webhooks.
 func (s *Store) ListAlertWebhooks(ctx context.Context) ([]AlertWebhook, error) {
 	rows, err := s.read.QueryContext(ctx,
-		`SELECT w.id, w.name, w.kind, w.url, w.enabled, w.created_at, w.last_error,
+		`SELECT w.id, w.name, w.kind, w.url, w.enabled, w.created_at, w.home_url, w.told_at, w.last_error,
 		        (SELECT COUNT(*) FROM alert_deliveries d WHERE d.webhook_id = w.id)
 		 FROM alert_webhooks w ORDER BY w.id`)
 	if err != nil {
@@ -336,9 +336,11 @@ func (s *Store) ListAlertWebhooks(ctx context.Context) ([]AlertWebhook, error) {
 	for rows.Next() {
 		var w AlertWebhook
 		var en int
-		if err := rows.Scan(&w.ID, &w.Name, &w.Kind, &w.URL, &en, &w.CreatedAt, &w.LastError, &w.Pending); err != nil {
+		var toldAt sql.NullTime
+		if err := rows.Scan(&w.ID, &w.Name, &w.Kind, &w.URL, &en, &w.CreatedAt, &w.HomeURL, &toldAt, &w.LastError, &w.Pending); err != nil {
 			return nil, err
 		}
+		w.ToldAt = toldAt.Time
 		w.Enabled = en != 0
 		out = append(out, w)
 	}
@@ -350,9 +352,9 @@ func (s *Store) GetAlertWebhook(ctx context.Context, id int64) (AlertWebhook, er
 	var w AlertWebhook
 	var en int
 	err := s.read.QueryRowContext(ctx,
-		`SELECT id, name, kind, url, enabled, created_at FROM alert_webhooks WHERE id = ?`,
+		`SELECT id, name, kind, url, enabled, created_at, home_url FROM alert_webhooks WHERE id = ?`,
 		id,
-	).Scan(&w.ID, &w.Name, &w.Kind, &w.URL, &en, &w.CreatedAt)
+	).Scan(&w.ID, &w.Name, &w.Kind, &w.URL, &en, &w.CreatedAt, &w.HomeURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AlertWebhook{}, ErrNotFound
 	}
@@ -363,8 +365,9 @@ func (s *Store) GetAlertWebhook(ctx context.Context, id int64) (AlertWebhook, er
 	return w, nil
 }
 
-// CreateAlertWebhook adds an outbound Discord or generic JSON webhook.
-func (s *Store) CreateAlertWebhook(ctx context.Context, name, kind, rawURL string) error {
+// CreateAlertWebhook adds an outbound Discord or generic JSON webhook. homeURL is where its notifications
+// lead to, or empty. Its first message about decisions comes after the next night.
+func (s *Store) CreateAlertWebhook(ctx context.Context, name, kind, rawURL, homeURL string) error {
 	name = strings.TrimSpace(name)
 	rawURL = strings.TrimSpace(rawURL)
 	if name == "" || rawURL == "" {
@@ -377,9 +380,15 @@ func (s *Store) CreateAlertWebhook(ctx context.Context, name, kind, rawURL strin
 		kind = "generic"
 	}
 	_, err := s.write.ExecContext(ctx,
-		`INSERT INTO alert_webhooks (name, kind, url, enabled) VALUES (?, ?, ?, 1)`,
-		name, kind, rawURL,
+		`INSERT INTO alert_webhooks (name, kind, url, enabled, home_url, told_at) VALUES (?, ?, ?, 1, ?, ?)`,
+		name, kind, rawURL, homeURL, time.Now().UTC(),
 	)
+	return err
+}
+
+// SetWebhookHome changes where the notifications of a webhook lead to.
+func (s *Store) SetWebhookHome(ctx context.Context, id int64, homeURL string) error {
+	_, err := s.write.ExecContext(ctx, `UPDATE alert_webhooks SET home_url = ? WHERE id = ?`, homeURL, id)
 	return err
 }
 

@@ -76,8 +76,10 @@ func (c *Coordinator) tick(ctx context.Context, now time.Time) {
 	hosts = managedLive(hosts)
 
 	c.syncProblems(ctx, now, hosts, runs, approved)
-	stale := c.updateNightly(ctx, now, hosts, runs, approved)
-	c.restartNightly(ctx, now, hosts, runs, approved, stale)
+	stale, started := c.updateNightly(ctx, now, hosts, runs, approved)
+	if !started {
+		c.restartNightly(ctx, now, hosts, runs, approved, stale)
+	}
 	if c.cfg.FleetPollInterval > 0 {
 		for _, h := range hosts {
 			if !h.Occupied() && (h.Snapshot == nil || now.Sub(h.Snapshot.CheckedAt) >= c.cfg.FleetPollInterval) {
@@ -161,23 +163,24 @@ func (c *Coordinator) refreshPeers(hostID int64) {
 
 // updateNightly starts the update of every host whose switch is on and that hasn't had one
 // since the window opened. Hosts have to be checked first, because their last check may be an
-// hour old and an update needs the current state of the dotfiles: those are returned.
-func (c *Coordinator) updateNightly(ctx context.Context, now time.Time, hosts []store.ManagedHostWithStatus, runs map[int64]store.HostRuns, approved map[string]bool) (stale map[int64]store.ManagedHost) {
+// hour old and an update needs the current state of the dotfiles: those are returned, with whether
+// something has started.
+func (c *Coordinator) updateNightly(ctx context.Context, now time.Time, hosts []store.ManagedHostWithStatus, runs map[int64]store.HostRuns, approved map[string]bool) (stale map[int64]store.ManagedHost, started bool) {
 	stale = make(map[int64]store.ManagedHost)
 	w := lastWindow(now, c.cfg.FleetUpdateAt)
 	if !now.Before(w.Close) || !c.cfg.FleetMutationTransportAllowed() {
-		return stale
+		return stale, false
 	}
 	// The machine Backplane runs on may restart it, which would cut off every other update. It
 	// waits until the others are done, and nothing starts while it is updating.
 	othersBusy := false
 	for _, h := range hosts {
 		if h.ActiveJob.Changing() && h.ActiveJob.Kind == store.RestartKind {
-			return stale // nothing else changes until that host is back
+			return stale, false // nothing else changes until that host is back
 		}
 		if updateRuns(h, now) {
 			if isControllerHost(h.Host) {
-				return stale
+				return stale, false
 			}
 			othersBusy = true
 		}
@@ -220,20 +223,20 @@ func (c *Coordinator) updateNightly(ctx context.Context, now time.Time, hosts []
 		ready = append(ready, *own)
 	}
 	if len(ready) == 0 {
-		return stale
+		return stale, false
 	}
 	batch, err := c.store.CreateScheduledBatch(ctx, newFleetBatchID(), w.Close)
 	if err != nil {
 		c.logger.Error("nightly update", "err", err)
-		return stale
+		return stale, false
 	}
 	_, jobs, skipped, err := c.runBatch(ctx, batch.ID, ready, batch.Actor, "")
 	if err != nil || len(skipped) > 0 {
 		c.logger.Warn("nightly update", "started", len(jobs), "skipped", skipped, "err", err)
-		return stale
+		return stale, false
 	}
 	c.logger.Info("nightly update", "started", len(jobs))
-	return stale
+	return stale, true
 }
 
 const incidentPrefix = "fleet:"
@@ -252,9 +255,6 @@ func (c *Coordinator) syncProblems(ctx context.Context, now time.Time, hosts []s
 				Title: h.Host.Name + " wasn't updated", Message: msg,
 			})
 		}
-		if h.Host.RestartFailed() {
-			want = append(want, store.RestartIncident(h.Host))
-		}
 		if s := h.Snapshot; h.Host.AutoUpdateSince != nil && s != nil && s.UnreachableSince != nil && now.Sub(*s.UnreachableSince) >= contactLostFor {
 			since := s.UnreachableSince.Local().Format("Mon 2 Jan 15:04")
 			inc := store.Incident{
@@ -268,16 +268,26 @@ func (c *Coordinator) syncProblems(ctx context.Context, now time.Time, hosts []s
 			want = append(want, inc)
 		}
 	}
-	changed, err := c.store.SyncIncidents(ctx, incidentPrefix, want, func(key string) bool { return !undecided[key] })
+	changed, err := c.store.SyncIncidents(ctx, incidentPrefix, want, func(key string) bool {
+		return !undecided[key] && !store.IsRestartIncident(key)
+	})
 	if err != nil {
 		c.logger.Warn("sync fleet incidents", "err", err)
 		return
 	}
-	if changed && c.broker != nil {
+	// The job that failed opens these.
+	ended, err := c.store.SyncRestartIncidents(ctx)
+	if err != nil {
+		c.logger.Warn("sync restart incidents", "err", err)
+	}
+	if (changed || ended) && c.broker != nil {
 		c.broker.Publish("alerts", "fleet")
 		c.publishFleet("incidents")
 	}
 }
+
+// LastClosed returns the newest nightly window that is over.
+func (c *Coordinator) LastClosed(now time.Time) Window { return c.lastClosedWindow(now.Local()) }
 
 func (c *Coordinator) lastClosedWindow(now time.Time) Window {
 	w := lastWindow(now, c.cfg.FleetUpdateAt)

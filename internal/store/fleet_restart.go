@@ -13,21 +13,37 @@ import (
 // the host may restart until it is back.
 const RestartKind = "tend_reboot"
 
+// RestartSettles is how long a host gets after a restart until what runs on it counts again.
+const RestartSettles = 5 * time.Minute
+
 // SetHostAutoRestart turns the nightly restart of a host on or off. Turning it off ends a problem with
 // the last one, because then nobody waits for that host any more.
 func (s *Store) SetHostAutoRestart(ctx context.Context, hostID int64, on bool) error {
-	query := `UPDATE managed_hosts SET auto_restart = 0, restart_problem = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?`
-	if on {
-		query = `UPDATE managed_hosts SET auto_restart = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND allow_remote_apply != 0`
-	}
-	res, err := s.write.ExecContext(ctx, query, hostID)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("begin restart switch tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	host, err := loadManagedHostTx(ctx, tx, hostID)
+	switch {
+	case err != nil:
+		return err
+	case on && !host.AllowRemoteApply:
+		return fmt.Errorf("%w: turn on remote apply for this machine first", ErrConflict)
+	case on == host.AutoRestart:
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE managed_hosts SET auto_restart = ?, restart_problem = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, boolToInt(on), hostID); err != nil {
 		return fmt.Errorf("switch nightly restart of host %d: %w", hostID, err)
 	}
-	if n, _ := res.RowsAffected(); on && n == 0 {
-		return fmt.Errorf("%w: turn on remote apply for this machine first", ErrConflict)
+	if on { // a restart that has been due for long only starts to be late now
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE managed_host_snapshots SET restart_due_since = ? WHERE host_id = ? AND restart_due_since IS NOT NULL`, time.Now().UTC(), hostID); err != nil {
+			return fmt.Errorf("start the wait of host %d for a restart: %w", hostID, err)
+		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // CreateRestartJob queues the restart of a host as part of a scheduled batch. host is what the decision
@@ -139,13 +155,15 @@ func refuseDuringRestartTx(ctx context.Context, tx *sql.Tx) error {
 	return fmt.Errorf("%w: %s is restarting, so nothing else can change until it's back", ErrConflict, name)
 }
 
-// RestartRunning reports whether a host is restarting, so that what depends on it may be gone for a
-// while. A job that has lasted for longer than any restart may doesn't count.
+// RestartRunning reports whether a host is restarting or has just done so, so that what depends on it may
+// be gone for a while: a host answers before all of its services do. A job that has lasted for longer than
+// any restart may doesn't count, and neither does one that failed.
 func (s *Store) RestartRunning(ctx context.Context) (bool, error) {
 	var running bool
+	now := time.Now().UTC()
 	err := s.read.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM fleet_jobs WHERE kind = ? AND status = 'running' AND started_at > ?)`,
-		RestartKind, time.Now().UTC().Add(-15*time.Minute)).Scan(&running)
+		`SELECT EXISTS (SELECT 1 FROM fleet_jobs WHERE kind = ?1 AND (status = 'running' AND started_at > ?2 OR status = 'succeeded' AND finished_at > ?3))`,
+		RestartKind, now.Add(-15*time.Minute), now.Add(-RestartSettles)).Scan(&running)
 	if err != nil {
 		return false, fmt.Errorf("look for a running restart: %w", err)
 	}
@@ -160,6 +178,50 @@ func RestartIncident(h ManagedHost) Incident {
 		Message: h.RestartProblem + "\nNo machine restarts at night until a check finds this one in order. " +
 			"If it's fine otherwise, restart it yourself or turn off its nightly restart.",
 	}
+}
+
+// SyncRestartIncidents ends the alerts about restarts whose problem is over. It looks at the hosts and
+// writes in one transaction, because a restart may fail at any moment.
+func (s *Store) SyncRestartIncidents(ctx context.Context) (changed bool, err error) {
+	open, err := s.openIncidents(ctx, "fleet:")
+	if err != nil {
+		return false, err
+	}
+	for key := range open {
+		if !IsRestartIncident(key) {
+			delete(open, key)
+		}
+	}
+	if len(open) == 0 {
+		return false, nil
+	}
+	err = s.incidentTx(ctx, func(tx *sql.Tx, now time.Time) error {
+		for _, inc := range open {
+			var id int64
+			if _, err := fmt.Sscanf(inc.Key, "fleet:%d:restart", &id); err != nil {
+				return fmt.Errorf("read incident key %q: %w", inc.Key, err)
+			}
+			host, err := loadManagedHostTx(ctx, tx, id)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			if err == nil && host.RestartFailed() {
+				continue
+			}
+			ended, err := resolveProblemTx(ctx, tx, inc, now)
+			if err != nil {
+				return err
+			}
+			changed = changed || ended
+		}
+		return nil
+	})
+	return changed && err == nil, err
+}
+
+// IsRestartIncident reports whether an incident is about a restart that went wrong.
+func IsRestartIncident(key string) bool {
+	return strings.HasPrefix(key, "fleet:") && strings.HasSuffix(key, ":restart")
 }
 
 // failRestartTx records what went wrong with a restart and alerts at once, unless the switch of the

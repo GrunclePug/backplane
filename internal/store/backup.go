@@ -1358,6 +1358,7 @@ func (s *Store) ImportConfig(ctx context.Context, bundle ConfigBundle, mode stri
 			return ImportSummary{}, fmt.Errorf("%w: cannot replace configuration while fleet jobs are running", ErrConflict)
 		}
 		deletes := []string{
+			`DELETE FROM told_decisions`,
 			`DELETE FROM fleet_jobs`,
 			`DELETE FROM fleet_batches`,
 			`DELETE FROM managed_host_snapshots`,

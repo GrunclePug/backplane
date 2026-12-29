@@ -10,12 +10,17 @@ ALTER TABLE managed_host_snapshots ADD COLUMN restart_due_since TIMESTAMP;
 -- Where a notification leads to: the address Backplane was opened with when the webhook was added or tested.
 ALTER TABLE alert_webhooks ADD COLUMN home_url TEXT NOT NULL DEFAULT '';
 
--- The decisions the daily message has told. source is the machine or system they come from.
-CREATE TABLE told_decisions (
-    key     TEXT PRIMARY KEY,
-    source  TEXT NOT NULL,
-    seen_at TIMESTAMP NOT NULL
-);
+-- The newest night whose decisions a webhook has been told.
+ALTER TABLE alert_webhooks ADD COLUMN told_at TIMESTAMP;
+UPDATE alert_webhooks SET told_at = CURRENT_TIMESTAMP;
 
--- The nights the daily message has been worked out for, by the end of their window.
-CREATE TABLE told_nights (ended_at TIMESTAMP PRIMARY KEY);
+-- The decisions a webhook's daily messages have told, and the notification that did. source is the
+-- machine or the integration they come from.
+CREATE TABLE told_decisions (
+    webhook_id  INTEGER NOT NULL REFERENCES alert_webhooks(id) ON DELETE CASCADE,
+    key         TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    delivery_id INTEGER NOT NULL,
+    seen_at     TIMESTAMP NOT NULL,
+    PRIMARY KEY (webhook_id, key)
+);

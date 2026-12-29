@@ -527,7 +527,7 @@ func (e *apiEnv) fill(t *testing.T) {
 	ok(e.st.RecordProbeResult(ctx, probe.ID, "down", 12.5, 100, "HTTP 500 (expected 200)", 2))
 	_, err = e.st.OpenIncident(ctx, store.Incident{Key: "probe:1", Severity: "critical", Source: "probe:App", Title: "App is down", Message: "https://app.example.test: HTTP 500 (expected 200)"})
 	ok(err)
-	ok(e.st.CreateAlertWebhook(ctx, "chat", "discord", "https://discord.example.test/s3cret"))
+	ok(e.st.CreateAlertWebhook(ctx, "chat", "discord", "https://discord.example.test/s3cret", ""))
 
 	h := e.machine(t, "web")
 	ok(e.st.SaveHostKey(ctx, h.ID, h.ConfigVersion, "ssh-ed25519 s3cret"))

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -42,6 +43,11 @@ type homeMachine struct {
 
 func (m homeMachine) reachable() bool { return m.Snapshot != nil && m.Snapshot.Reachable }
 func (m homeMachine) nightly() bool   { return m.Host.AutoUpdateSince != nil }
+
+// restartsItself reports whether Backplane restarts the machine at night when an update needs it.
+func (m homeMachine) restartsItself() bool {
+	return m.Host.AutoRestart && m.v.Features.Reboot && m.v.NeverRestarts(m.Host) == "" && !m.Host.RestartFailed()
+}
 
 // canUpdate reports whether an update can start now.
 func (m homeMachine) canUpdate() bool {
@@ -102,7 +108,7 @@ func buildHome(in homeInput) views.HomeData {
 	}
 
 	aur, restarts, underWay := latestActions(in.actions)
-	var lost, blocked, dotfiles, arcus, services []views.HomeAsk
+	var lost, blocked, dotfiles, arcus, services, overdue []views.HomeAsk
 	explained := map[int64]bool{} // machines with a decision that says why no update can run
 	for _, a := range in.incidents {
 		if id, update := fleetIncident(a.SourceKey); id != 0 && !update {
@@ -141,6 +147,9 @@ func buildHome(in homeInput) views.HomeData {
 			explained[m.Host.ID] = explained[m.Host.ID] || m.v.UpdateMode == ""
 		} else if setupToReview(m.v) {
 			arcus = append(arcus, askArcus(m))
+		}
+		if ask, ok := askOverdue(m, in.now); ok {
+			overdue = append(overdue, ask)
 		}
 		if m.Host.AllowRemoteApply && m.v.HasTend && !m.v.TendSchemaUnsupported && m.v.TendConfigError == "" {
 			for _, svc := range m.v.ServicesPending {
@@ -182,6 +191,7 @@ func buildHome(in homeInput) views.HomeData {
 		}
 	}
 	data.Asks = append(data.Asks, services...)
+	data.Asks = append(data.Asks, overdue...)
 	if updateWaits(machines, offered) {
 		data.Asks = append(data.Asks, views.HomeAsk{ID: "update", Kind: "update"})
 	}
@@ -420,6 +430,37 @@ func askRestart(m homeMachine, svc fleet.TendServicePending, last store.FleetJob
 	return ask
 }
 
+// askOverdue asks for a look at a machine that should restart at night but doesn't get to it: at once if
+// tend can't do it, and otherwise after a week. The question is a new one every week, so that the daily
+// message repeats it.
+func askOverdue(m homeMachine, now time.Time) (views.HomeAsk, bool) {
+	h, last := m.Host, m.runs.LastRestart
+	if !h.AutoRestart || h.RestartFailed() || !m.v.RebootRequired || m.Snapshot.RestartDueSince == nil || m.v.NeverRestarts(h) != "" {
+		return views.HomeAsk{}, false
+	}
+	since := *m.Snapshot.RestartDueSince
+	if last != nil && last.CreatedAt.After(since) && fleet.RestartAnswer(last).Status == "blocked" {
+		return views.HomeAsk{
+			ID: fmt.Sprintf("cantrestart-%d", h.ID), Kind: "blocked", HostID: h.ID, Reconnect: true,
+			Title:  h.Name + " can't restart at night",
+			Detail: views.FullStop(last.ErrorText) + " Correct /etc/tend/reboot.toml there, or connect the machine again if it's about a sudo rule or the key.",
+		}, true
+	}
+	weeks := int(now.Sub(since) / (7 * 24 * time.Hour))
+	if weeks < 1 {
+		return views.HomeAsk{}, false
+	}
+	ask := views.HomeAsk{
+		ID: fmt.Sprintf("overdue-%d-%d", h.ID, weeks), Kind: "overdue", HostID: h.ID, Link: machineURL(h.ID),
+		Title:  h.Name + " still waits for the restart that finishes an update",
+		Detail: "It has been due since " + since.Local().Format("2 January") + ".",
+	}
+	if why := fleet.RestartHeldBack(m.ManagedHostWithStatus, m.runs, m.v, now); why != "" {
+		ask.Detail += " " + views.FullStop(why)
+	}
+	return ask, true
+}
+
 // updateWaits reports whether an update waits for a click, other than those offered elsewhere.
 func updateWaits(machines []homeMachine, offered map[int64]bool) bool {
 	return slices.ContainsFunc(machines, func(m homeMachine) bool {
@@ -438,7 +479,7 @@ func updateButtons(machines []homeMachine) []views.HomeUpdate {
 			continue
 		}
 		allOf = append(allOf, m)
-		if machineForm(m) == "" {
+		if m.v.Form(m.Host) == "" {
 			safeOf = append(safeOf, m)
 		} else {
 			personal = true
@@ -532,7 +573,7 @@ func headline(data *views.HomeData, now time.Time, machines []homeMachine, syste
 		case m.off() && !m.nightly():
 			off = append(off, m.Host.Name)
 		}
-		if m.reachable() && m.v.RebootRequired {
+		if m.reachable() && m.v.RebootRequired && !m.restartsItself() {
 			restart = append(restart, m.Host.Name)
 		}
 		if !m.Host.Enabled || m.Host.RackMode == "blueprint" {
@@ -589,8 +630,8 @@ func headline(data *views.HomeData, now time.Time, machines []homeMachine, syste
 func machineLine(m homeMachine, now time.Time, next fleet.Window) views.HomeMachine {
 	h, v, snap := m.Host, m.v, m.Snapshot
 	line := views.HomeMachine{
-		ID: h.ID, Name: h.Name, Nightly: m.nightly(), Restarts: h.AutoRestart, NoRestart: v.HasTend && !v.Features.Reboot, CanUpdate: m.canUpdate(), Blocked: v.UpdateBlocked, Waiting: m.canUpdate() && updatesCount(v) > 0,
-		RemoteApply: h.AllowRemoteApply, Managed: h.Enabled && h.RackMode != "blueprint", ByHand: byHand(v), Log: machineLog(m, now), Form: machineForm(m),
+		ID: h.ID, Name: h.Name, Nightly: m.nightly(), Restarts: views.RestartSwitchOf(h, v), CanUpdate: m.canUpdate(), Blocked: v.UpdateBlocked, Waiting: m.canUpdate() && updatesCount(v) > 0,
+		RemoteApply: h.AllowRemoteApply, Managed: h.Enabled && h.RackMode != "blueprint", ByHand: byHand(v), Log: machineLog(m, now), Form: v.Form(h),
 	}
 	set := func(icon, text string) { line.Icon, line.Status = icon, views.Sentence(text) }
 	switch {
@@ -677,7 +718,7 @@ func settledLine(m homeMachine, now time.Time, next fleet.Window) (icon, text st
 	for _, svc := range v.ServicesPending {
 		parts = append(parts, svc.Name+" needs a restart")
 	}
-	if v.RebootRequired {
+	if v.RebootRequired && !m.restartsItself() {
 		parts = append(parts, "finishes updating when it restarts")
 	}
 	if len(parts) == 0 && m.missed {
@@ -686,6 +727,9 @@ func settledLine(m homeMachine, now time.Time, next fleet.Window) (icon, text st
 	icon = "ok"
 	if len(parts) > 0 {
 		icon = "wait"
+	}
+	if v.RebootRequired && m.restartsItself() {
+		parts = append(parts, "restarts tonight to finish an update")
 	}
 	if work := updatesText(v); work != "" {
 		switch {
@@ -734,7 +778,7 @@ func nightlyText(now time.Time, next fleet.Window) (string, views.HomeLogLine) {
 func byClick(machines []homeMachine, now time.Time) string {
 	var names []string
 	for _, m := range machines {
-		if m.nightly() || !m.v.HasTend || !m.Host.AllowRemoteApply || m.Host.NeedsReconcile || byHand(m.v) || machineForm(m) != "" {
+		if m.nightly() || !m.v.HasTend || !m.Host.AllowRemoteApply || m.Host.NeedsReconcile || byHand(m.v) || m.v.Form(m.Host) != "" {
 			continue
 		}
 		// What keeps a machine from being checked or updated comes first. One that is off can wait.
@@ -768,10 +812,12 @@ func arcusSudoMissing(m homeMachine) bool {
 }
 
 func machineLog(m homeMachine, now time.Time) []views.HomeLogLine {
-	var out []views.HomeLogLine
-	add := func(at time.Time, text string) {
-		out = append(out, views.HomeLogLine{At: views.Sentence(views.Clock(at, now)), Text: text})
+	type event struct {
+		at   time.Time
+		text string
 	}
+	var events []event
+	add := func(at time.Time, text string) { events = append(events, event{at, text}) }
 	if s := m.Snapshot; s != nil {
 		switch {
 		case s.Reachable:
@@ -797,6 +843,21 @@ func machineLog(m homeMachine, now time.Time) []views.HomeLogLine {
 		}
 		add(*good.FinishedAt, text)
 	}
+	if j := m.runs.LastRestart; j != nil && j.FinishedAt != nil {
+		text := "Restarted in " + views.Minutes(j.FinishedAt.Sub(*cmp.Or(j.StartedAt, j.FinishedAt)))
+		switch j.Status {
+		case "failed":
+			text = "The restart went wrong: " + j.ErrorText
+		case "cancelled":
+			text = "Didn't restart: " + j.ErrorText
+		}
+		add(*j.FinishedAt, text)
+	}
+	slices.SortStableFunc(events, func(a, b event) int { return b.at.Compare(a.at) })
+	var out []views.HomeLogLine
+	for _, e := range events {
+		out = append(out, views.HomeLogLine{At: views.Sentence(views.Clock(e.at, now)), Text: e.text})
+	}
 	return out
 }
 
@@ -818,6 +879,8 @@ func jobText(j store.FleetJob, v fleet.HostVerdict) string {
 		return "approving " + pkg
 	case "tend_restart_service":
 		return "restarting " + j.TargetRef
+	case store.RestartKind:
+		return "restarting to finish an update"
 	case "merge_plan":
 		return "getting the latest dotfiles"
 	}

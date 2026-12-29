@@ -793,8 +793,10 @@ type AlertWebhook struct {
 	URL       string
 	Enabled   bool
 	CreatedAt time.Time
-	LastError string // why the latest delivery failed, empty once one succeeds
-	Pending   int    // notifications still waiting to be delivered
+	HomeURL   string    // the address of Backplane that its notifications end with, empty until it's known
+	ToldAt    time.Time // the newest night whose decisions it has been told
+	LastError string    // why the latest delivery failed, empty once one succeeds
+	Pending   int       // notifications still waiting to be delivered
 }
 
 // AlertEvent is an alert notification recorded by probes or integrations.

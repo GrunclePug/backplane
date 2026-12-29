@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -203,7 +204,7 @@ func TestNightlySwitch(t *testing.T) {
 		guest, pve := e.add(box(1, "guest", readOnly)), e.add(box(2, "pve", proxmox))
 		for _, tt := range []struct{ path, want string }{
 			{path(guest), "err: Allow remote apply for guest first"},
-			{path(pve), "err: pve runs Proxmox VE, which is updated by hand"},
+			{path(pve), "err: Not for pve: it runs Proxmox VE, which is updated by hand"},
 			{"/fleet/hosts/99/nightly", "404: 404 page not found"},
 			{"/fleet/hosts/x/nightly", "404: 404 page not found"},
 		} {
@@ -257,6 +258,100 @@ func TestNightlySwitch(t *testing.T) {
 			t.Fatalf("off without a code = %q", got)
 		}
 	})
+}
+
+// The switch for restarts goes the same way as the one for updates, but leaves out more machines.
+func TestNightlyRestartSwitch(t *testing.T) {
+	t.Parallel()
+	e := newHomeEnv(t, true, nil)
+	post := func(h store.ManagedHost, on string) string {
+		return e.post(fmt.Sprintf("/fleet/hosts/%d/restarts", h.ID), url.Values{"on": {on}})
+	}
+	restarts := func(h store.ManagedHost) bool {
+		t.Helper()
+		got, err := e.st.GetManagedHost(t.Context(), h.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.AutoRestart
+	}
+	nas := e.add(box(1, "nas"))
+	if got := post(nas, "1"); got != "ok: nas restarts at night when an update needs it" || !restarts(nas) {
+		t.Fatalf("on: %q", got)
+	}
+	if got := post(nas, ""); got != "ok: nas isn't restarted at night any more" || restarts(nas) {
+		t.Fatalf("off: %q", got)
+	}
+	if e.audited("fleet_restarts_on") != 1 || e.audited("fleet_restarts_off") != 1 {
+		t.Error("the switch isn't in the audit log")
+	}
+	for _, tt := range []struct {
+		host store.ManagedHost
+		want string
+	}{
+		{e.add(box(2, "guest", readOnly)), "err: Allow remote apply for guest first"},
+		{e.add(box(3, "pve", proxmox)), "err: Not for pve: it runs Proxmox VE"},
+		{e.add(box(4, "travel", tagged("laptop"))), "err: Not for travel: it's a laptop"},
+		{e.add(box(5, "tower", tagged("home-desktop"))), "err: Not for tower: it's a desktop"},
+	} {
+		if got := post(tt.host, "1"); got != tt.want || restarts(tt.host) {
+			t.Errorf("%s = %q, want %q", tt.host.Name, got, tt.want)
+		}
+	}
+	if rack := e.add(box(6, "rack", tagged("server, desktop"))); !strings.HasPrefix(post(rack, "1"), "ok: ") {
+		t.Error("the tag server doesn't overrule the others")
+	}
+
+	code := e.enable2FA()
+	if got := post(nas, "1"); got != "err: Enter your 6-digit 2FA code to confirm this action." || restarts(nas) {
+		t.Fatalf("on without a code = %q", got)
+	}
+	if got := e.post(fmt.Sprintf("/fleet/hosts/%d/restarts", nas.ID), url.Values{"on": {"1"}, "totp_code": {code()}}); !strings.HasPrefix(got, "ok: ") || !restarts(nas) {
+		t.Fatalf("on with a code = %q", got)
+	}
+	if got := post(nas, ""); !strings.HasPrefix(got, "ok: ") || restarts(nas) {
+		t.Fatalf("off without a code = %q", got)
+	}
+}
+
+// The link in a notification is the address its webhook was added or last tested with.
+func TestWebhookRemembersTheAddress(t *testing.T) {
+	t.Parallel()
+	e := newHomeEnv(t, true, nil)
+	got := make(chan string, 1)
+	chat := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got <- string(body)
+	}))
+	defer chat.Close()
+	e.post("/alerts/webhooks", url.Values{"name": {"chat"}, "kind": {"generic"}, "url": {chat.URL}})
+	home := func() (int64, string) {
+		t.Helper()
+		hooks, err := e.st.ListAlertWebhooks(t.Context())
+		if err != nil || len(hooks) != 1 {
+			t.Fatal(hooks, err)
+		}
+		return hooks[0].ID, hooks[0].HomeURL
+	}
+	id, url := home()
+	if url != "https://example.com" {
+		t.Errorf("after adding it: %q", url)
+	}
+	if err := e.st.SetWebhookHome(t.Context(), id, ""); err != nil { // as for one from before this was saved
+		t.Fatal(err)
+	}
+	e.post(fmt.Sprintf("/alerts/webhooks/%d/test", id), nil)
+	if _, url := home(); url != "https://example.com" {
+		t.Errorf("after a test: %q", url)
+	}
+	select {
+	case body := <-got:
+		if !strings.Contains(body, "https://example.com") {
+			t.Errorf("the test has no link: %s", body)
+		}
+	default:
+		t.Error("the test didn't arrive")
+	}
 }
 
 // While a check asks tend, nobody knows whether tend is busy. That is no fault, whoever asked for the

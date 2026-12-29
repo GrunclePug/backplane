@@ -187,12 +187,24 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	if err := s.store.CreateAlertWebhook(r.Context(), r.FormValue("name"), r.FormValue("kind"), r.FormValue("url")); err != nil {
+	if err := s.store.CreateAlertWebhook(r.Context(), r.FormValue("name"), r.FormValue("kind"), r.FormValue("url"), s.homeURL(r)); err != nil {
 		redirectWithMsg(w, r, "/probes", "err", err.Error())
 		return
 	}
 	s.recordAuditBestEffort(r.Context(), currentSession(r).Username, "create_webhook", "alert", r.FormValue("name"), r.FormValue("kind"), "ok")
 	redirectWithMsg(w, r, "/probes", "ok", "Alert webhook added")
+}
+
+// homeURL is the address Backplane was opened with, for the links in notifications. It's empty if that
+// isn't a plain address.
+func (s *Server) homeURL(r *http.Request) string {
+	if !webHostRe.MatchString(r.Host) {
+		return ""
+	}
+	if s.cfg.SecureCookies {
+		return "https://" + r.Host
+	}
+	return "http://" + r.Host
 }
 
 func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
@@ -205,6 +217,13 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.NotFound(w, r)
 		return
+	}
+	if home := s.homeURL(r); home != "" && home != hook.HomeURL {
+		if err := s.store.SetWebhookHome(r.Context(), id, home); err != nil {
+			redirectWithMsg(w, r, "/probes", "err", err.Error())
+			return
+		}
+		hook.HomeURL = home
 	}
 	if err := s.mon.TestWebhook(r.Context(), hook); err != nil {
 		redirectWithMsg(w, r, "/probes", "err", fmt.Sprintf("Webhook %s test failed: %v", hook.Name, err))

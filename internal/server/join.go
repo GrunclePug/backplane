@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/grunclepug/backplane/internal/fleet"
 	bpssh "github.com/grunclepug/backplane/internal/ssh"
@@ -35,6 +37,7 @@ const joinCodeTTL = 15 * time.Minute
 var (
 	webHostRe  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$`)
 	joinNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$`)
+	rebootOnRe = regexp.MustCompile(`(?m)^[ \t]*enabled[ \t]*=[ \t]*true\b`)
 	joinUserRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
 )
 
@@ -43,6 +46,8 @@ type joinCode struct {
 	hostID  int64  // the machine to connect again, or 0 for a new one
 	actor   string // who asked for the code
 	expires time.Time
+	nights  bool   // the machine updates and restarts itself at night from then on
+	reboot  string // the text for its /etc/tend/reboot.toml, or empty to leave that to the script
 }
 
 // joinCodes holds the open codes by their hash. Only the browser ever gets the code itself.
@@ -100,13 +105,14 @@ func (s *Server) handleJoinCode(w http.ResponseWriter, r *http.Request) {
 	sess := currentSession(r)
 	dest, target := "/", "new machine"
 	jc := joinCode{actor: sess.Username, expires: time.Now().Add(joinCodeTTL)}
+	var host store.ManagedHost // stays empty for a new one
 	if raw := r.PathValue("id"); raw != "" {
 		id, err := parseID(raw)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		host, err := s.store.GetManagedHost(r.Context(), id)
+		host, err = s.store.GetManagedHost(r.Context(), id)
 		if errors.Is(err, store.ErrNotFound) {
 			http.NotFound(w, r)
 			return
@@ -117,6 +123,24 @@ func (s *Server) handleJoinCode(w http.ResponseWriter, r *http.Request) {
 		}
 		dest, target, jc.hostID = machineURL(id)+"?tab=settings", host.Name, id
 	}
+	if jc.nights = r.FormValue("nights") != ""; jc.nights {
+		// Browsers send line ends the way Windows writes them.
+		jc.reboot = strings.TrimSpace(strings.ReplaceAll(r.FormValue("reboot_file"), "\r\n", "\n"))
+		if len(jc.reboot) > views.MaxRebootFile || strings.ContainsFunc(jc.reboot, func(r rune) bool {
+			return r == utf8.RuneError || unicode.IsControl(r) && r != '\n' && r != '\t'
+		}) {
+			fleetActionReply(w, r, dest, "err", "The text for reboot.toml is too long or isn't plain text")
+			return
+		}
+		if jc.reboot != "" && !rebootOnRe.MatchString(jc.reboot) {
+			fleetActionReply(w, r, dest, "err", "The text for reboot.toml needs the line enabled = true, or the machine never restarts")
+			return
+		}
+		if why := s.noNights(r.Context(), host); why != "" {
+			fleetActionReply(w, r, dest, "err", why)
+			return
+		}
+	}
 	if !s.fleet.Configured() {
 		fleetActionReply(w, r, dest, "err", fleet.ErrFleetNotConfigured.Error())
 		return
@@ -126,22 +150,31 @@ func (s *Server) handleJoinCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// This address ends up in a command that runs as root.
-	if !webHostRe.MatchString(r.Host) {
+	base := s.homeURL(r)
+	if base == "" {
 		fleetActionReply(w, r, dest, "err", "Open Backplane under its usual address first")
 		return
 	}
 	if !s.verifyOptionalFleet2FA(w, r, sess, dest) {
 		return
 	}
-	base := "http://" + r.Host
-	if s.cfg.SecureCookies {
-		base = "https://" + r.Host
-	}
 	code := rand.Text()
 	s.joinCodes.put(code, jc)
 	s.recordAuditBestEffort(r.Context(), sess.Username, "fleet_join_code", "managed_host", target, "code for one machine", "ok")
 	w.Header().Set("Cache-Control", "no-store")
-	s.render(w, r, http.StatusOK, views.JoinLine(fmt.Sprintf("curl -fsS %s/join | sudo sh -s -- %s %s", base, base, code)))
+	s.render(w, r, http.StatusOK, views.JoinLine(fmt.Sprintf("curl -fsS %s/join | sudo sh -s -- %s %s", base, base, code), jc.nights))
+}
+
+// noNights says why Backplane can't look after this machine at night. About a new one, it can't know.
+func (s *Server) noNights(ctx context.Context, host store.ManagedHost) string {
+	if host.ID == 0 {
+		return ""
+	}
+	h := store.ManagedHostWithStatus{Host: host}
+	if snap, err := s.store.GetManagedHostSnapshot(ctx, host.ID); err == nil {
+		h.Snapshot = &snap
+	}
+	return views.NoNights(host, fleet.EvaluateHost(h, nil, nil))
 }
 
 // handleJoin takes what the script says about its machine. The script asks /join/check before it
@@ -226,7 +259,11 @@ func (s *Server) join(ctx context.Context, jc joinCode, form url.Values, save bo
 		}
 	}
 	if !save {
-		return http.StatusOK, "This machine may join."
+		answer = "This machine may join."
+		if jc.nights { // the script looks for exactly this line and saves what follows
+			answer += "\nIt restarts at night.\n" + jc.reboot
+		}
+		return http.StatusOK, answer
 	}
 
 	m.Tags = old.Tags
@@ -271,6 +308,15 @@ func (s *Server) join(ctx context.Context, jc joinCode, form url.Values, save bo
 	answer = fmt.Sprintf(verb, m.Name)
 	if old.ID != 0 && old.SSHUser != m.SSHUser {
 		answer += fmt.Sprintf(" Its key was in the login %s before and may still work there: remove that line from ~%[1]s/.ssh/authorized_keys.", old.SSHUser)
+	}
+	if jc.nights {
+		if err := errors.Join(s.store.SetHostAutoUpdate(ctx, m.ID, true), s.store.SetHostAutoRestart(ctx, m.ID, true)); err != nil {
+			answer += fmt.Sprintf(" But it isn't looked after at night: %v.", err)
+		} else {
+			s.recordAuditBestEffort(ctx, jc.actor, "fleet_nightly_on", "managed_host", m.Name, "", "ok")
+			s.recordAuditBestEffort(ctx, jc.actor, "fleet_restarts_on", "managed_host", m.Name, "", "ok")
+			answer += " It updates itself every night, and restarts when an update needs it."
+		}
 	}
 	if _, err := s.fleet.EnqueueRefresh(ctx, m.ID, jc.actor, true); err != nil {
 		s.logger.Warn("check machine after it joined", "host", m.Name, "err", err)

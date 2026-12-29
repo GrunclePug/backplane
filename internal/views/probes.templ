@@ -93,7 +93,14 @@ templ ProbesPage(meta PageMeta, probes []ProbeCardData, devices []store.Device, 
 										}
 										<div class="min-w-0">
 											<strong class="slab-name">{ w.Name }</strong>
-											<p class="slab-more">{ webhookKind(w.Kind) }</p>
+											<p class="slab-more">
+												<span>{ webhookKind(w.Kind) }</span>
+												if w.HomeURL != "" {
+													<span>Links to { w.HomeURL }</span>
+												} else {
+													<span>Has no link to Backplane yet. Sending a test adds it.</span>
+												}
+											</p>
 											if w.LastError != "" {
 												<p class="slab-more text-bad">
 													if w.Pending > 0 {

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/grunclepug/backplane/internal/fleet"
 	"github.com/grunclepug/backplane/internal/integrations"
@@ -204,27 +203,6 @@ func joinStates(states []views.HomeUnit) (icon, status string) {
 	return icon, strings.Join(words, ". ")
 }
 
-// machineForm tells the machines someone sits in front of, a laptop or a desktop, from servers. A
-// word in one of its tags says so, or in one of its arcus profiles, like "work-laptop". Only the
-// tag "server" overrules that.
-func machineForm(m homeMachine) string {
-	tags := m.Host.TagList()
-	if slices.ContainsFunc(tags, func(t string) bool { return strings.EqualFold(t, "server") }) {
-		return ""
-	}
-	for _, name := range slices.Concat(tags, m.v.Profiles) {
-		for _, word := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.IsLetter(r) }) {
-			switch word {
-			case "laptop", "laptops", "notebook", "notebooks":
-				return "laptop"
-			case "desktop", "desktops", "pc", "pcs", "workstation", "workstations":
-				return "desktop"
-			}
-		}
-	}
-	return ""
-}
-
 // lately lists what was done to the machines in the last two weeks, newest first.
 func lately(in homeInput, machines []homeMachine) []views.HomeLogLine {
 	type event struct {
@@ -247,6 +225,11 @@ func lately(in homeInput, machines []homeMachine) []views.HomeLogLine {
 		}
 		if j := m.runs.Last; j != nil && j.Status == "failed" {
 			add(j.FinishedAt, "The update of "+m.Host.Name+" failed")
+		}
+		if j := m.runs.LastRestart; j != nil && j.Status == "succeeded" {
+			add(j.FinishedAt, m.Host.Name+" restarted to finish an update")
+		} else if j != nil && j.Status == "failed" {
+			add(j.FinishedAt, "The restart of "+m.Host.Name+" went wrong")
 		}
 	}
 	for _, j := range in.actions {
