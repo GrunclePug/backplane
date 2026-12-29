@@ -37,7 +37,7 @@ func (s *Server) computeSuggestedRackCables(n *netDevices, rackID int64, existin
 			return store.DevicePort{}, false
 		}
 		p := at.d.ports[i]
-		return p, !occupied[p.ID] && store.NormalizePortKind(p.Kind) != "power"
+		return p, !occupied[p.ID]
 	}
 
 	var out []views.SuggestedCable

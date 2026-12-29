@@ -317,6 +317,29 @@ func TestMergeLinks(t *testing.T) {
 	}
 }
 
+// A server without saved network ports has its power supply on number 1, which is also what it calls its first port.
+func TestMapLeavesPowerOut(t *testing.T) {
+	srv, _, _ := newConfiguredTestServer(t, config.Config{}, nil)
+	one := int64(1)
+	devs := []store.Device{
+		{ID: 1, Name: "sw", Category: "switch", RackID: 1, IntegrationID: &one, ExternalID: "sw"},
+		{ID: 2, Name: "nas", Category: "nas", RackID: 1}, {ID: 3, Name: "pdu", Category: "pdu", RackID: 1},
+	}
+	srv.ints.Live().ReplaceSuccess(one, 1, store.SnapshotPayload{
+		Devices: []store.LiveDevice{{ExternalID: "sw", Name: "sw", State: "online"}},
+		Ports:   []store.LivePort{{DeviceExternalID: "sw", PortIdx: 3, Name: "Port 3", State: "UP", LLDPNeighborName: "nas", LLDPNeighborPort: "1"}},
+	})
+	n := srv.netDevicesOf(devs, map[int64][]store.DevicePort{
+		1: {{ID: 13, PortIdx: 3, Name: "Port 3", Kind: "rj45"}},
+		2: {{ID: 21, PortIdx: 1, Name: "PSU 1", Kind: "power"}},
+		3: {{ID: 31, PortIdx: 1, Name: "Outlet 1", Kind: "power"}},
+	})
+	data := drawTopology(srv.buildTopology(n, []store.Cable{{ID: 1, PortAID: 21, PortBID: 31, CableType: "power"}}))
+	if len(data.Links) != 1 || data.Links[0].A.Port != "Port 3" || data.Links[0].B.Port != "Port 1" || data.Links[0].B.PortURL != "" {
+		t.Errorf("links = %+v", data.Links)
+	}
+}
+
 // Devices that share a name stay where they are, and a dead link isn't the way to the gateway.
 func TestDrawTopology(t *testing.T) {
 	d := func(name, role string) *netDevice {

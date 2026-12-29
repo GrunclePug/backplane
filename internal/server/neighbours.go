@@ -23,7 +23,7 @@ func keyOf(ld store.LiveDevice) liveKey { return liveKey{ld.IntegrationID, ld.Ex
 // Its ports have the numbers of the rack, which are those of the integration that the rack links it to.
 type netDevice struct {
 	rack     store.Device
-	ports    []store.DevicePort
+	ports    []store.DevicePort // without power
 	live     []liveDevice
 	numbered liveKey // the live device with the same port numbers
 }
@@ -107,7 +107,10 @@ func (s *Server) siteDevices(ctx context.Context, siteID int64) (*netDevices, er
 func (s *Server) netDevicesOf(devs []store.Device, ports map[int64][]store.DevicePort) *netDevices {
 	n := &netDevices{byKey: map[liveKey]*netDevice{}, byID: map[string]*netDevice{}, byHost: map[string]*netDevice{}}
 	for _, dev := range devs {
-		d := &netDevice{rack: dev, ports: ports[dev.ID]}
+		// Power supplies and outlets have numbers among the ports too, and none of them is on the network.
+		d := &netDevice{rack: dev, ports: slices.DeleteFunc(slices.Clone(ports[dev.ID]), func(p store.DevicePort) bool {
+			return store.NormalizePortKind(p.Kind) == "power"
+		})}
 		n.all = append(n.all, d)
 		// The saved address of a linked device can belong to hardware that has been replaced since.
 		mac := dev.MAC
