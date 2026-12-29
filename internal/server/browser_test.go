@@ -518,8 +518,10 @@ func (e *browserEnv) sessionToken(t *testing.T) string {
 	return ""
 }
 
-// signIn signs in again on the sign-in page that is open.
-func (e *browserEnv) signIn(t *testing.T) {
+// signIn signs in again on the sign-in page that is open. Other tabs that show it lead on by themselves
+// then, and a page that is opened there at that moment fails to load. So pass them as others, once their
+// sign-in page is ready, and signIn waits for them too.
+func (e *browserEnv) signIn(t *testing.T, others ...*browserEnv) {
 	t.Helper()
 	e.exec(t, `(() => {
 		const form = document.querySelector('form[action="/login"]');
@@ -527,7 +529,11 @@ func (e *browserEnv) signIn(t *testing.T) {
 		form.querySelector('input[name="password"]').value = "browserpass123";
 		form.requestSubmit();
 	})()`)
-	e.waitJS(t, `location.pathname === "/" && document.documentElement.dataset.bpReady === "1"`, "signed in")
+	const home = `location.pathname === "/" && document.documentElement.dataset.bpReady === "1"`
+	e.waitJS(t, home, "signed in")
+	for _, other := range others {
+		other.waitJS(t, home, "other tab signed in as well")
+	}
 }
 
 // newTab opens another tab of the same browser, so with the same session.
@@ -1504,6 +1510,7 @@ func TestBrowser(t *testing.T) {
 			other.unlockPage(t)
 			env.waitJS(t, `!(`+locked+`) && `+pageLive, "first tab open again after the lock page")
 			env.lock(t)
+			other.waitJS(t, locked, "lock screen in the second tab")
 			other.open(t, "/racks/1")
 			env.unlock(t)
 			other.waitJS(t, `location.pathname === "/racks/1"`, "page behind the lock page after unlocking in the first tab")
@@ -1970,8 +1977,7 @@ func TestBrowser(t *testing.T) {
 				other.exec(t, signOut)
 				env.waitJS(t, signIn, "sign-in page")
 				other.waitJS(t, signIn, "sign-in page in the other tab")
-				env.signIn(t)
-				other.waitJS(t, `location.pathname === "/"`, "other tab signed in as well")
+				env.signIn(t, other)
 			})
 		}
 		t.Run("signed out in another tab, lock screen", func(t *testing.T) {
@@ -1981,18 +1987,21 @@ func TestBrowser(t *testing.T) {
 			env.waitJS(t, `!document.getElementById("bp-lock-overlay").hidden`, "lock screen in the first tab")
 			other.exec(t, `document.querySelector('#bp-lock-overlay form[action="/logout"]').requestSubmit()`)
 			env.waitJS(t, signIn, "sign-in page")
-			env.signIn(t)
+			other.waitJS(t, signIn, "sign-in page in the other tab")
+			env.signIn(t, other)
 		})
 		t.Run("signed out in another tab, lock page", func(t *testing.T) {
 			other.openLive(t, "/racks/1")
 			other.lock(t)
+			env.waitJS(t, `!document.getElementById("bp-lock-overlay").hidden`, "lock screen in the first tab") // so the server knows
 			env.open(t, "/racks/1")
 			if path := eval[string](t, env, `location.pathname`); path != "/lock" {
 				t.Fatalf("a locked session opened %s", path)
 			}
 			other.exec(t, `document.querySelector('#bp-lock-overlay form[action="/logout"]').requestSubmit()`)
 			env.waitJS(t, signIn, "sign-in page")
-			env.signIn(t)
+			other.waitJS(t, signIn, "sign-in page in the other tab")
+			env.signIn(t, other)
 		})
 
 		t.Run("signed out here, and back again", func(t *testing.T) {
