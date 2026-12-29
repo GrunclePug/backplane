@@ -1,11 +1,15 @@
 package fleet
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
 )
 
@@ -383,6 +387,35 @@ func TestRestartGoesWrong(t *testing.T) {
 		l.wantIncident("restart", "")
 		l.at(26 * time.Hour)
 		l.wantRestart(b, "succeeded", "")
+	})
+
+	night(t, "the time for an answer ends between two connections", func(l *lab) {
+		m := l.addDue("alpha", nil)
+		tries := 0
+		l.c.dialer = &fakeDialer{fn: func(ctx context.Context, target bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
+			if !strings.HasSuffix(cmd, " reboot --json") {
+				return l.run(ctx, target, cmd, opts)
+			}
+			if tries++; tries == 1 { // tend has moved
+				time.Sleep(l.c.restart.answer - time.Second)
+				return bpssh.ExecResult{ExitCode: 127}, errors.New("exit status 127")
+			}
+			time.Sleep(2 * time.Second)
+			closed := make(chan struct{})
+			opts.OnDetachReady(sync.OnceFunc(func() { close(closed) }))
+			select {
+			case <-closed:
+			case <-time.After(time.Minute):
+				l.t.Error("it waits for an answer without end")
+			}
+			return bpssh.ExecResult{StartUncertain: true}, errors.New("detached")
+		}}
+		l.start()
+		l.at(time.Hour)
+		if tries != 2 {
+			l.t.Errorf("%d tries, want 2", tries)
+		}
+		l.wantRestart(m, "failed", "It answers, but still needs a restart")
 	})
 
 	night(t, "an error in tend's config doesn't pass for good news", func(l *lab) {
