@@ -314,6 +314,51 @@ func TestAPIWhileAMachineChanges(t *testing.T) {
 	}
 }
 
+// What a token found out just before a change says nothing about the machine after it.
+func TestAPIAsksAgainAfterAChange(t *testing.T) {
+	e := newAPIEnv(t)
+	close(e.hold)
+	token := e.token(t, "script", store.ScopePreview)
+	h := e.machine(t, "web")
+	path := fmt.Sprintf("/api/v1/machines/%d/preview", h.ID)
+	first := e.startJob(t, token, path)
+	e.waitJob(t, token, first.ID)
+
+	update, err := e.st.CreateFleetJob(t.Context(), store.FleetJob{HostID: h.ID, Kind: "tend_run", Actor: "admin", Status: "running"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.call(t, token, "POST", path); code != http.StatusConflict {
+		t.Errorf("the same preview during an update = %d %s", code, body)
+	}
+	if err := e.st.CompleteFleetJob(t.Context(), update.ID, store.FleetJobCompletion{Status: "succeeded", BumpMutationSeq: true}); err != nil {
+		t.Fatal(err)
+	}
+	second := e.startJob(t, token, path)
+	if second.ID == first.ID {
+		t.Error("the preview after an update is the one from before it")
+	}
+	e.waitJob(t, token, second.ID)
+
+	if h, err = e.st.GetManagedHost(t.Context(), h.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.Address = "other.example.test"
+	if _, err := e.st.UpdateManagedHost(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	if third := e.startJob(t, token, path); third.ID == second.ID {
+		t.Error("the preview at a new address is the one of the old address")
+	}
+}
+
+func TestAPIMachineToReview(t *testing.T) {
+	m := homeMachines(homeInput{hosts: []store.ManagedHostWithStatus{box(1, "pc", oldTend, review(1))}})[0]
+	if got := newAPIMachine(m, ""); got.State != "review" || !got.Updates.SetupReview {
+		t.Errorf("state %q, setup needs review: %v", got.State, got.Updates.SetupReview)
+	}
+}
+
 func TestAPIJobsNameNoUser(t *testing.T) {
 	for _, tt := range []struct{ actor, problem, by, shown string }{
 		{"admin", "cancelled by admin", "user", "cancelled"},

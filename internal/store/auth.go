@@ -218,6 +218,9 @@ func (s *Store) CreateInitialUser(ctx context.Context, username, password string
 	if username == "" {
 		return User{}, errors.New("username must not be empty")
 	}
+	if IsTokenActor(username) {
+		return User{}, fmt.Errorf("a username can't start with %s, which is how jobs name API tokens", tokenActorPrefix)
+	}
 	hash, err := HashPassword(password)
 	if err != nil {
 		return User{}, err

@@ -86,6 +86,13 @@ func TestAPITokenLife(t *testing.T) {
 	}
 }
 
+// The jobs of a user with such a name would pass for those of a token, which are soon deleted.
+func TestUsernameIsNoToken(t *testing.T) {
+	if _, err := openTestStore(t).CreateInitialUser(t.Context(), "api:me", tokenTestPassword); err == nil {
+		t.Error("a user can be named like a token")
+	}
+}
+
 func TestAPITokenExpires(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -252,10 +259,10 @@ func TestJobsOfAPITokensStayInTheBackground(t *testing.T) {
 	checked := addJob(t, st, FleetJob{HostID: a.ID, Kind: "status", Actor: "api:script"}, "succeeded", true)
 	var ids []int64
 	for range keepTokenJobs + 2 {
-		ids = append(ids, addJob(t, st, FleetJob{HostID: a.ID, Kind: "preview", Actor: "api:script"}, "succeeded", true))
+		ids = append(ids, addJob(t, st, FleetJob{HostID: a.ID, Kind: "preview", Actor: "api:script", HostConfigVersion: a.ConfigVersion, HostMutationSeq: a.MutationSeq}, "succeeded", true))
 	}
 	running := addJob(t, st, FleetJob{HostID: a.ID, Kind: "status", Actor: "api:script"}, "queued", false)
-	other := addJob(t, st, FleetJob{HostID: b.ID, Kind: "preview", Actor: "api:script"}, "failed", true)
+	other := addJob(t, st, FleetJob{HostID: b.ID, Kind: "preview", Actor: "api:script", HostConfigVersion: b.ConfigVersion, HostMutationSeq: b.MutationSeq}, "failed", true)
 
 	host := func() ManagedHostWithStatus {
 		t.Helper()

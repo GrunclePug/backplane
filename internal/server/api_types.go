@@ -389,7 +389,7 @@ func newAPIMachine(m homeMachine, summary string) apiMachine {
 		NightlyUpdates: h.Host.AutoUpdateSince != nil, State: v.State, Summary: summary, NeedsYou: v.NeedsHumanAction,
 		Updates: apiUpdates{
 			Packages: v.PackagesCount, PackagesMajor: v.PackagesMajor, AURToReview: v.AURNeedsReviewCount, DotfilesBehind: v.DotBehind,
-			SetupSteps: v.ArcusSteps, SetupReview: v.ArcusHasReview, ServicesPending: len(v.ServicesPending),
+			SetupSteps: v.ArcusSteps, SetupReview: setupToReview(v), ServicesPending: len(v.ServicesPending),
 			RebootRequired: v.RebootRequired, DoctorIssues: v.DoctorIssues,
 		},
 	}

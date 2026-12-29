@@ -58,12 +58,14 @@ const byToken = `actor GLOB '` + tokenActorPrefix + `*'`
 const keepTokenJobs = 3
 
 // RecentTokenJob returns the last job of a kind that an API token started on a host, if it is still
-// queued or running or has ended after since. Otherwise the error is ErrNotFound.
+// queued or running, or has ended after since and the host is as it was then. Otherwise the error is
+// ErrNotFound.
 func (s *Store) RecentTokenJob(ctx context.Context, hostID int64, kind string, since time.Time) (FleetJob, error) {
 	j, err := scanFleetJob(s.read.QueryRowContext(ctx,
 		`SELECT `+selectFleetJobCols+`
 		 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
-		 WHERE j.host_id = ? AND j.kind = ? AND j.`+byToken+` AND (j.status IN ('queued', 'running') OR j.finished_at >= ?)
+		 WHERE j.host_id = ? AND j.kind = ? AND j.`+byToken+` AND (j.status IN ('queued', 'running')
+		   OR j.finished_at >= ? AND j.host_config_version = h.config_version AND j.host_mutation_seq = h.mutation_seq)
 		 ORDER BY j.id DESC LIMIT 1`, hostID, kind, since.UTC()))
 	if errors.Is(err, sql.ErrNoRows) {
 		return FleetJob{}, ErrNotFound
@@ -153,9 +155,7 @@ func (s *Store) UseAPIToken(ctx context.Context, raw string) (APIToken, error) {
 		return APIToken{}, fmt.Errorf("query api token: %w", err)
 	}
 	if t.LastUsedAt == nil || now.Sub(*t.LastUsedAt) >= apiTokenTouchEvery {
-		if _, err := s.write.ExecContext(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, now, t.ID); err != nil {
-			return APIToken{}, fmt.Errorf("note api token use: %w", err)
-		}
+		_, _ = s.write.ExecContext(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, now, t.ID) // reading goes on without it
 	}
 	return t, nil
 }

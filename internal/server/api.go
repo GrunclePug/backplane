@@ -328,13 +328,6 @@ func (s *Server) startAPIJob(r *http.Request, kind string, start func(ctx contex
 	}
 	s.apiJobs.Lock()
 	defer s.apiJobs.Unlock()
-	job, err := s.store.RecentTokenJob(r.Context(), id, kind, time.Now().Add(-apiJobPause))
-	if err == nil {
-		return newAPIJob(job), nil
-	}
-	if !errors.Is(err, store.ErrNotFound) {
-		return nil, err
-	}
 	active, err := s.store.ListActiveFleetJobs(r.Context())
 	if err != nil {
 		return nil, err
@@ -343,6 +336,13 @@ func (s *Server) startAPIJob(r *http.Request, kind string, start func(ctx contex
 		if j.HostID == id && j.Changing() {
 			return nil, apiFail(http.StatusConflict, "%s is being changed right now (job %d); try again when that is done", j.HostName, j.ID)
 		}
+	}
+	job, err := s.store.RecentTokenJob(r.Context(), id, kind, time.Now().Add(-apiJobPause))
+	if err == nil {
+		return newAPIJob(job), nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
 	}
 	if err := s.store.TrimTokenJobs(r.Context(), id, kind); err != nil {
 		return nil, err
