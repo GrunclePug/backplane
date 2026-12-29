@@ -9,6 +9,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -136,7 +137,8 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 	if err != nil {
 		// Go names the host, which a bad redirect can add the path to, and quotes an answer that isn't HTTP.
 		err = store.SafeReason(h.URL, store.WithoutURL(err))
-		if repeatsAny(strings.ReplaceAll(err.Error(), req.URL.Hostname(), ""), parts) {
+		parts = slices.DeleteFunc(parts, func(p string) bool { return strings.Contains(req.URL.Hostname(), p) })
+		if repeatsAny(err.Error(), parts) {
 			return errors.New(noDetails)
 		}
 		return err

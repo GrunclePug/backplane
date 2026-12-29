@@ -345,14 +345,15 @@ func TestUnknownHostHidesTheKey(t *testing.T) {
 	defer hook.Close()
 	_, r, _ := newAlertEnv(t)
 	r.client.Transport = &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if addr == hook.Listener.Addr().String() {
-			return new(net.Dialer).DialContext(ctx, network, addr)
-		}
 		host, _, _ := net.SplitHostPort(addr)
+		if host == "ntfy" {
+			return new(net.Dialer).DialContext(ctx, network, hook.Listener.Addr().String())
+		}
 		return nil, &net.OpError{Op: "dial", Net: network, Err: &net.DNSError{Err: "no such host", Name: host}}
 	}}
 	for address, want := range map[string]string{
-		hook.URL + "/rack-7h2k":                   "no details, because they repeat a part of the webhook's address",
+		"http://ntfy/rack-7h2k":                   "no details, because they repeat a part of the webhook's address",
+		"http://ntfy/ntfy-7h2k":                   "no details, because they repeat a part of the webhook's address",
 		"https://c2VjcmV0/a2V5@ntfy.example/rack": "no details, because the address may hold a password. In a password, write / as %2F and @ as %40",
 		"https://rack.example/rack":               "dial tcp: lookup rack.example: no such host",
 	} {
