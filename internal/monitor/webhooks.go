@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -117,9 +119,29 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 		return errors.New("invalid webhook URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.client.Do(req)
+	req.Close = true // Go logs what a target sends after its answer, if the connection stays open
+	// The address usually holds a key, so neither the target of a redirect nor the reason of a failure
+	// may tell it.
+	parts := store.AddressParts(req.URL)
+	client := *r.client
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		next.Header.Del("Referer")
+		next.Close = true
+		parts = append(parts, store.AddressParts(next.URL)...)
+		return nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		return store.WithoutURL(err)
+		// Go names the host, which a bad redirect can add the path to, and quotes an answer that isn't HTTP.
+		err = store.SafeReason(h.URL, store.WithoutURL(err))
+		parts = slices.DeleteFunc(parts, func(p string) bool { return strings.Contains(req.URL.Hostname(), p) })
+		if repeatsAny(err.Error(), parts) {
+			return errors.New(noDetails)
+		}
+		return err
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
@@ -127,14 +149,23 @@ func (r *Runner) sendWebhook(ctx context.Context, h store.AlertWebhook, severity
 		return nil
 	}
 	err = fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
-	if snippet := truncateRunes(strings.TrimSpace(string(raw)), 160); snippet != "" {
-		err = fmt.Errorf("%w: %s", err, snippet)
+	if text := strings.TrimSpace(string(raw)); repeatsAny(text, parts) {
+		err = fmt.Errorf("%w: %s", err, noDetails)
+	} else if text != "" {
+		err = fmt.Errorf("%w: %s", err, truncateRunes(text, 160))
 	}
 	switch resp.StatusCode {
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		return errors.Join(errRejected, err)
 	}
 	return err
+}
+
+const noDetails = "no details, because they repeat a part of the webhook's address"
+
+// repeatsAny reports whether text holds one of parts, also if it is written for HTML.
+func repeatsAny(text string, parts []string) bool {
+	return store.Repeats(text+html.UnescapeString(text), parts...)
 }
 
 func truncateRunes(s string, limit int) string {

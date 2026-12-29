@@ -81,8 +81,8 @@ func portSpan(first, count int) string {
 	return fmt.Sprint(first)
 }
 
-// sortContainers puts the containers of one project next to each other, always in the same order.
-func sortContainers(cs []store.LiveContainer) {
+// SortContainers puts the containers of one project next to each other, always in the same order.
+func SortContainers(cs []store.LiveContainer) {
 	slices.SortFunc(cs, func(a, b store.LiveContainer) int {
 		return cmp.Or(naturalCompare(a.Project, b.Project), naturalCompare(a.Name, b.Name),
 			naturalCompare(a.Host, b.Host), cmp.Compare(a.IntegrationID, b.IntegrationID))

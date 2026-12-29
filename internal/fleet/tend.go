@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/grunclepug/backplane/internal/integrations"
 	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
 )
@@ -31,6 +32,7 @@ type TendFeatures struct {
 	Dotfiles bool   `json:"dotfiles"`
 	Arcus    bool   `json:"arcus"`
 	AUR      string `json:"aur,omitempty"`
+	DotFetch bool   `json:"dot_fetch"` // tend can compare the dotfiles with their upstream
 }
 
 // TendServicePending mirrors a watched service needing restart in tend Schema v2.
@@ -98,7 +100,13 @@ func TendProbeOrderFor(cachedBin string) [2]string {
 }
 
 // TendVersionSupportsSafeArcus reports whether tendVersion supports `--apply-safe-arcus` (v0.3.0+ or dev).
-func TendVersionSupportsSafeArcus(ver string) bool {
+func TendVersionSupportsSafeArcus(ver string) bool { return tendIsAtLeast(ver, 3) }
+
+// TendVersionSupportsContainers reports whether tendVersion has `tend containers` (v0.7.0+ or dev).
+func TendVersionSupportsContainers(ver string) bool { return tendIsAtLeast(ver, 7) }
+
+// tendIsAtLeast compares a version with 0.<wantMinor>.0. Local builds count as new.
+func tendIsAtLeast(ver string, wantMinor int) bool {
 	v := strings.TrimSpace(ver)
 	if v == "" {
 		return false
@@ -119,7 +127,7 @@ func TendVersionSupportsSafeArcus(ver string) bool {
 	if err1 != nil || err2 != nil {
 		return false
 	}
-	return major > 0 || minor >= 3
+	return major > 0 || minor >= wantMinor
 }
 
 func parseNonNegInt(s string) (int, error) {
@@ -657,6 +665,45 @@ func BuildTendApproveAURCmd(tendBin, pkgbase, commit string, network bool) (stri
 	}
 	parts = append(parts, "--", bpssh.ShellQuote(pkgbase), bpssh.ShellQuote(commit))
 	return strings.Join(parts, " "), nil
+}
+
+// BuildTendDotFetchCmd builds the remote command that compares the dotfiles with their upstream.
+func BuildTendDotFetchCmd(tendBin string) (string, error) {
+	if err := store.ValidateTendBin(tendBin); err != nil {
+		return "", err
+	}
+	return tendBin + " dot-fetch --json", nil
+}
+
+// ParseTendDotFetch decodes `tend dot-fetch --json` stdout.
+func ParseTendDotFetch(stdout string) (FetchResult, error) {
+	var rep struct {
+		SchemaVersion int `json:"schema_version"`
+		FetchResult
+	}
+	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+		return FetchResult{}, fmt.Errorf("parse tend dot-fetch json: %w", err)
+	}
+	if !supportedTendSchema(rep.SchemaVersion) {
+		return FetchResult{}, fmt.Errorf("unsupported tend dot-fetch schema_version %d", rep.SchemaVersion)
+	}
+	return cleanFetchResult(rep.FetchResult)
+}
+
+// BuildTendContainersCmd builds the remote command that lists the Docker containers of a machine.
+func BuildTendContainersCmd(tendBin string) (string, error) {
+	if err := store.ValidateTendBin(tendBin); err != nil {
+		return "", err
+	}
+	return tendBin + " containers --json", nil
+}
+
+// TendContainersReport mirrors `tend containers --json`.
+type TendContainersReport struct {
+	SchemaVersion int                            `json:"schema_version"`
+	Status        string                         `json:"status"` // ok, not_installed, not_running, not_allowed, no_answer, blocked
+	Containers    []integrations.DockerContainer `json:"containers"`
+	Error         string                         `json:"error"`
 }
 
 // BuildTendRestartServiceCmd builds the validated remote command for restarting a

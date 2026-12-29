@@ -606,27 +606,13 @@ func refusal(resp *http.Response, body []byte) string {
 			secrets = append(secrets, c.Value)
 		}
 	}
-	if repeats(text+html.UnescapeString(text), secrets...) {
+	if store.Repeats(text+html.UnescapeString(text), secrets...) {
 		return hiddenAnswer
 	}
 	return shorten(text)
 }
 
 const hiddenAnswer = "the answer isn't shown, because it repeats the key or password"
-
-// repeats reports whether text holds one of the secrets. Eight characters in a row are enough, because
-// a page may cut a long one short or escape some of its characters. A shorter one counts as a whole.
-func repeats(text string, secrets ...string) bool {
-	for _, secret := range secrets {
-		n := min(len(secret), 8)
-		for i := 0; n > 0 && i+n <= len(secret); i++ {
-			if strings.Contains(text, secret[i:i+n]) {
-				return true
-			}
-		}
-	}
-	return false
-}
 
 // clientFor returns the client of the integration's worker. Without a worker, or if the client
 // has a session that ends with the worker, it returns a new one that the caller has to release.

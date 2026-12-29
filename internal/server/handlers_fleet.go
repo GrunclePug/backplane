@@ -100,6 +100,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 	item.SetActiveJob(recentJobs)
 	verdict := fleet.EvaluateHost(item, approvedAUR, s.fleet.LiveStageForHost(host.ID))
 	noUpdateWhileDown(&verdict, s.liveGuest(host))
+	containers, dockerProblem := s.machineContainers(host)
 
 	return &views.FleetHostViewData{
 		Host:                host,
@@ -119,6 +120,8 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		ApplySSHCommand:     applySSH,
 		DoctorFixSSHCommand: fleet.BuildDoctorFixSSHCommand(host),
 		DirtyDotSSHCommand:  verdict.DirtySSHCommand,
+		Containers:          containers,
+		DockerProblem:       dockerProblem,
 		FleetConfigured:     s.fleet.Configured(),
 		TransportAllowed:    s.cfg.FleetMutationTransportAllowed(),
 		Require2FAOnFleet:   sess.Effective2FAOnFleet(),
@@ -297,6 +300,7 @@ func (s *Server) handleFleetUpdateHost(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordAuditBestEffort(r.Context(), sess.Username, "fleet_update_host", "managed_host", updated.Name, fmt.Sprintf("%s@%s:%d allow_apply=%v allow_auto_approve_clean_aur=%v", updated.SSHUser, updated.Address, updated.SSHPort, updated.AllowRemoteApply, updated.AllowAutoApproveCleanAUR), "ok")
 	s.broker.Publish("fleet", fmt.Sprintf("host:%d:updated", updated.ID))
+	s.broker.Publish("live", fmt.Sprintf("host:%d:updated", updated.ID)) // its containers may have another name or place now
 	if targetChanged || updated.Enabled && !existing.Enabled || updated.AllowRemoteApply && !existing.AllowRemoteApply {
 		s.checkNow(r, updated)
 	}
