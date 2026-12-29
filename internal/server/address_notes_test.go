@@ -258,11 +258,28 @@ func TestPiholeFromTheFormToThePages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	inspector := ""
 	for _, d := range devices {
 		if d.Name == "nas-01" {
-			_, inspector := do(http.MethodGet, fmt.Sprintf("/racks/%d/devices/%d/inspector", d.RackID, d.ID), nil)
-			wantText("the device", inspector, "<dt>In DNS</dt><dd>files.lan, nas-01.lan</dd>")
+			inspector = fmt.Sprintf("/racks/%d/devices/%d/inspector", d.RackID, d.ID)
 		}
+	}
+	_, device := do(http.MethodGet, inspector, nil)
+	wantText("the device", device, "<dt>In DNS</dt><dd>files.lan, nas-01.lan</dd>")
+
+	// A second Pi-hole that is kept the same says nothing new, neither twice nor as a contradiction.
+	_, out = do(http.MethodPost, "/integrations", url.Values{
+		"kind": {"pihole"}, "name": {"Second"}, "site_id": {fmt.Sprint(nets[0].SiteID)}, "base_url": {newPihole(t).URL}, "api_key": {"PIHOLE_APP_PASSWORD"},
+	})
+	wantText("connecting the second", out, "Connected and synced Second")
+	if n := len(srv.ints.Live().ListDNSRecords()); n != 8 {
+		t.Fatalf("%d records, want those of both", n)
+	}
+	if _, both := do(http.MethodGet, ipam, nil); both != page {
+		t.Errorf("the network looks different with a second Pi-hole:\n%s", both)
+	}
+	if _, both := do(http.MethodGet, inspector, nil); strings.Count(both, "files.lan") != strings.Count(device, "files.lan") {
+		t.Error("the device shows names twice with a second Pi-hole")
 	}
 
 	// Without a new password, the old one stays.
