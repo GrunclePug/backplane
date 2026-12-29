@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/grunclepug/backplane/internal/integrations"
+	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
 	"github.com/grunclepug/backplane/internal/views"
 )
@@ -116,6 +117,39 @@ func TestDecisions(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestSaidByAlert(t *testing.T) {
+	sudo := "Right now tend's sudo rule is missing."
+	blocked := asked(3*time.Hour, "cancelled", "tend can't restart it", `{"schema_version":2,"status":"blocked"}`)
+	for _, tt := range []struct {
+		name          string
+		m             store.ManagedHostWithStatus
+		kind, message string
+		want          string // the IDs of the asks that the alert covers
+	}{
+		{"its own reason", box(1, "nas", nightly, noSudo), "update", sudo, "blocked-1"},
+		{"another update went wrong before contact was lost", box(1, "nas", nightly, lostTouch), "update", "The last update failed: disk full.", ""},
+		{"contact lost during the update", box(1, "nas", nightly, lostTouch), "update", "Contact was lost during the last update, and its result is still unknown.", "lost-1"},
+		{"gone since", box(1, "nas", nightly, lostTouch, gone(2*time.Hour)), "contact", "No contact since then.", ""},
+		{"another host key", box(1, "nas", nightly, refuses(2*time.Hour, bpssh.ErrHostKeyChanged.Error())), "contact", "No contact since then.", "key-1"},
+		{"no restart for the same reason", box(1, "nas", nightly, noSudo, restarts(24*time.Hour), noSudo), "update", sudo, "blocked-1"},
+	} {
+		in := input(tt.m)
+		in.runs = map[int64]store.HostRuns{1: {LastRestart: blocked}}
+		in.incidents = []store.AlertEvent{fleetIncidentOf(1, tt.kind, "wasn't updated", tt.message)}
+		in.incidents[0].CreatedAt = homeNow.Add(-time.Hour)
+		var got []string
+		for _, d := range decisions(in) {
+			if d.Known {
+				id, _, _ := strings.Cut(d.Key, " ")
+				got = append(got, id)
+			}
+		}
+		if s := strings.Join(got, " "); s != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, s, tt.want)
+		}
 	}
 }
 

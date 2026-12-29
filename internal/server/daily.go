@@ -92,7 +92,8 @@ func decisions(in homeInput) []store.Decision {
 		case "system":
 			d.Source = systemSource(a.System.IntegrationID)
 		case "lost", "blocked", "dotfiles":
-			d.Known = saidByAlert(in, hosts[a.HostID], a.Kind)
+			// No alert names what keeps a machine from its restart.
+			d.Known = !strings.HasPrefix(a.ID, "cantrestart-") && saidByAlert(in, hosts[a.HostID], a.Kind)
 		}
 		out = append(out, d)
 	}
@@ -103,9 +104,12 @@ func decisions(in homeInput) []store.Decision {
 // The text of an older one may have changed since it was sent.
 func saidByAlert(in homeInput, m homeMachine, kind string) bool {
 	why := m.v.UpdateBlocked
-	if kind == "dotfiles" {
+	switch {
+	case kind == "lost":
+		why = "Contact was lost"
+	case kind == "dotfiles":
 		why = m.v.DotProblem
-	} else if why == m.v.DotProblem {
+	case why == m.v.DotProblem:
 		why = ""
 	}
 	return slices.ContainsFunc(in.incidents, func(a store.AlertEvent) bool {
@@ -113,7 +117,7 @@ func saidByAlert(in homeInput, m homeMachine, kind string) bool {
 		if id == 0 || id != m.Host.ID || store.IsRestartIncident(a.SourceKey) || in.now.Sub(a.CreatedAt) > 20*time.Hour {
 			return false
 		}
-		return kind == "lost" || !update && kind == "blocked" || why != "" && strings.Contains(a.Message, why)
+		return !update && kind == "blocked" && !m.reachable() || why != "" && strings.Contains(a.Message, why)
 	})
 }
 

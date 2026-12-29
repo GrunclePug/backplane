@@ -516,6 +516,8 @@ func (c *Coordinator) checkRestarted(ctx context.Context, host store.ManagedHost
 	switch {
 	case snap.CompleteAt == nil || snap.CompleteAt.Before(started) || err != nil:
 		return false, errors.New("it answers, but the check didn't get everything it asked for")
+	case snap.TendLockHeld:
+		return false, errors.New("it answers, but tend is at work there")
 	case chk.ConfigError != "":
 		return false, errors.New("it answers, but tend can't say whether it still needs a restart: " + chk.ConfigError)
 	}
