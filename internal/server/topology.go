@@ -302,7 +302,7 @@ func freeRun(links []*topoLink, end, peer netPort, later []netLink) *topoLink {
 		return o.a.d == end.d && samePort(run.a, run.asA, o.a) && (o.b.d != peer.d || !samePort(o.b, o.b.number, peer))
 	}
 	for _, l := range links {
-		if len(l.cables) == 0 && rival(netLink{a: l.a, b: l.b}) {
+		if l != run && rival(netLink{a: l.a, b: l.b}) {
 			return nil
 		}
 	}

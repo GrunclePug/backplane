@@ -249,6 +249,8 @@ func TestMergeLinks(t *testing.T) {
 		{name: "a second link on ports that the rack doesn't have", cables: []string{"sw1-nas1"}, links: []store.DiscoveredLink{link("sw", 9, "nas", 9, "lldp"), link("sw", 1, "nas", 1, "lldp")}, want: []string{"nas 1 to sw 1: live 1000", "nas 9 to sw 9: undrawn 1000"}},
 		{name: "two links to a device outside the racks, and one cable that each could be", cables: []string{"sw1-panel1"}, links: []store.DiscoveredLink{link("sw", 0, "host", 1, "uplink"), link("sw", 0, "host", 2, "uplink")}, want: []string{
 			"host 1 to sw 0: live 1000", "host 2 to sw 0: live 1000", "panel 1 to sw 1: unsure 0"}},
+		{name: "a link that only has a cable at its other end, and one cable that it could be too", cables: []string{"sw1-panel1", "far-panel2-far-sw1"}, links: []store.DiscoveredLink{link("sw", 0, "far-sw", 0, "uplink"), link("nvr", 0, "sw", 0, "uplink")}, want: []string{
+			"far-sw 1 to sw 0 via far-panel 2: live 1000", "nvr 0 to sw 0: live 1000", "panel 1 to sw 1: unsure 0"}},
 		{name: "links that say less and less about their ports, and one cable", cables: []string{"sw1-panel1"}, links: []store.DiscoveredLink{link("nvr", 1, "sw", 0, "lldp"), link("far-sw", 0, "sw", 0, "uplink")}, want: []string{
 			"far-sw 0 to sw 0: live 1000", "nvr 1 to sw 0: live 1000", "panel 1 to sw 1: unsure 0"}},
 		{name: "two links on ports that the rack doesn't have", links: []store.DiscoveredLink{link("sw", 8, "nas", 8, "lldp"), link("sw", 9, "nas", 9, "lldp")}, want: []string{"nas 8 to sw 8: undrawn 1000", "nas 9 to sw 9: undrawn 1000"}},
