@@ -1960,7 +1960,12 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 						}
 						<div class="flex flex-wrap gap-1.5">
 							if data.LiveDevice.HasCapability("locate") && data.Device.IntegrationID != nil {
-								<form hx-post={ fmt.Sprintf("/actions/devices/%d/locate", data.Device.ID) } hx-target="#inspector-panel" hx-swap="innerHTML">
+								<form
+									hx-post={ fmt.Sprintf("/actions/devices/%d/locate", data.Device.ID) }
+									hx-target="#inspector-panel"
+									hx-swap="innerHTML"
+									{ locateQuestion(data)... }
+								>
 									if data.LiveDevice.Locating {
 										<input type="hidden" name="enable" value="0"/>
 										<button type="submit" class="btn btn-small">Stop Locate LED</button>
@@ -1976,6 +1981,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 									hx-target="#inspector-panel"
 									hx-swap="innerHTML"
 									hx-confirm={ fmt.Sprintf("Restart %s? Traffic on this device will drop while it reboots.", data.Device.Name) }
+									data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 								>
 									<button type="submit" class="btn btn-small">Restart</button>
 								</form>
@@ -1986,6 +1992,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 									hx-target="#inspector-panel"
 									hx-swap="innerHTML"
 									hx-confirm={ fmt.Sprintf("Send a Wake-on-LAN packet to %s (%s)?", data.Device.Name, data.Device.MAC) }
+									data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 								>
 									<button type="submit" class="btn btn-small">Wake on LAN</button>
 								</form>
@@ -2027,6 +2034,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 								hx-target="#inspector-panel"
 								hx-swap="innerHTML"
 								hx-confirm={ fmt.Sprintf("Send a Wake-on-LAN packet to %s (%s)?", data.Device.Name, data.Device.MAC) }
+								data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 							>
 								<button type="submit" class="btn btn-small">Wake on LAN</button>
 							</form>
@@ -2768,6 +2776,21 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 	</div>
 }
 
+// locateQuestion makes the locate button ask for a 2FA code when changes to machines need one. Otherwise the LED takes one click.
+func locateQuestion(data DeviceInspectorData) templ.Attributes {
+	if !data.Require2FAOnFleet {
+		return nil
+	}
+	to := "on"
+	if data.LiveDevice.Locating {
+		to = "off"
+	}
+	return templ.Attributes{
+		"hx-confirm":        fmt.Sprintf("Turn the locate LED of %s %s?", data.Device.Name, to),
+		"data-confirm-totp": "true",
+	}
+}
+
 templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr string) {
 	{{ pViewFace := portViewFace(data.ViewFace, data.Device.Face) }}
 	<div class="space-y-4" data-inspected-port-id={ strconv.FormatInt(data.Port.ID, 10) } data-inspected-device-id={ strconv.FormatInt(data.Device.ID, 10) }>
@@ -2887,6 +2910,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 									hx-target="#inspector-panel"
 									hx-swap="innerHTML"
 									hx-confirm={ fmt.Sprintf("Turn PoE on %s %s off and on again? What it powers restarts.", data.Device.Name, data.Port.Name) }
+									data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 								>
 									<button type="submit" class="btn w-full">
 										Power cycle PoE port
@@ -2902,6 +2926,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 												hx-target="#inspector-panel"
 												hx-swap="innerHTML"
 												hx-confirm={ fmt.Sprintf("Turn PoE off on %s %s?", data.Device.Name, data.Port.Name) }
+												data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 											>
 												<input type="hidden" name="state" value="off"/>
 												<button type="submit" class="btn btn-danger w-full">PoE off</button>
@@ -2912,6 +2937,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 												hx-target="#inspector-panel"
 												hx-swap="innerHTML"
 												hx-confirm={ fmt.Sprintf("Turn PoE on for %s %s?", data.Device.Name, data.Port.Name) }
+												data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 											>
 												<input type="hidden" name="state" value="on"/>
 												<button type="submit" class="btn w-full">PoE on</button>
@@ -2925,6 +2951,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 												hx-target="#inspector-panel"
 												hx-swap="innerHTML"
 												hx-confirm={ fmt.Sprintf("Re-enable %s %s?", data.Device.Name, data.Port.Name) }
+												data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 											>
 												<input type="hidden" name="state" value="enable"/>
 												<button type="submit" class="btn w-full">Enable port</button>
@@ -2935,6 +2962,7 @@ templ PortInspectorFragment(data PortInspectorData, actionMsg string, actionErr 
 												hx-target="#inspector-panel"
 												hx-swap="innerHTML"
 												hx-confirm={ fmt.Sprintf("Disable %s %s? Its traffic stops at once.", data.Device.Name, data.Port.Name) }
+												data-confirm-totp={ strconv.FormatBool(data.Require2FAOnFleet) }
 											>
 												<input type="hidden" name="state" value="disable"/>
 												<button type="submit" class="btn btn-danger w-full">Disable port</button>

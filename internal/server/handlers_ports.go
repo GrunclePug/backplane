@@ -108,15 +108,16 @@ func (s *Server) buildPortInspector(ctx context.Context, devID, portID int64) (v
 	}
 
 	return views.PortInspectorData{
-		Rack:           rk,
-		Device:         dev,
-		Port:           target,
-		LivePort:       lpPtr,
-		FrontCable:     frontCable,
-		RearCable:      rearCable,
-		CanPowerCycle:  canCycle,
-		CanTogglePoE:   canTogglePoE,
-		CanToggleAdmin: canToggleAdmin,
+		Rack:              rk,
+		Device:            dev,
+		Port:              target,
+		LivePort:          lpPtr,
+		FrontCable:        frontCable,
+		RearCable:         rearCable,
+		CanPowerCycle:     canCycle,
+		CanTogglePoE:      canTogglePoE,
+		CanToggleAdmin:    canToggleAdmin,
+		Require2FAOnFleet: sessionFromContext(ctx).Effective2FAOnFleet(),
 	}, nil
 }
 

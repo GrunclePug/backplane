@@ -47,6 +47,8 @@ func (s *Server) actionMAC(dev store.Device) string {
 	return dev.MAC
 }
 
+func rackURL(dev store.Device) string { return fmt.Sprintf("/racks/%d", dev.RackID) }
+
 func splitActionOutcome(res integrations.ActionResult, err error) (string, string) {
 	if err != nil {
 		return "", err.Error()
@@ -55,6 +57,17 @@ func splitActionOutcome(res integrations.ActionResult, err error) (string, strin
 		return "", res.Message // nobody confirmed it, so don't show it as a success
 	}
 	return res.Message, ""
+}
+
+// control sends a command to a real device. Everything that does goes through here, so that nothing goes out without the
+// 2FA code that changes to machines may need. When ok is false, it has already replied.
+func (s *Server) control(w http.ResponseWriter, r *http.Request, dest string, integrationID int64, target string, req integrations.ActionRequest) (okMsg, errMsg string, ok bool) {
+	sess := currentSession(r)
+	if !s.verifyOptionalFleet2FA(w, r, sess, dest) {
+		return "", "", false
+	}
+	okMsg, errMsg = splitActionOutcome(s.ints.ExecuteAction(r.Context(), sess.Username, integrationID, target, req))
+	return okMsg, errMsg, true
 }
 
 func (s *Server) handleActionRestartDevice(w http.ResponseWriter, r *http.Request) {
@@ -77,12 +90,14 @@ func (s *Server) handleActionRestartDevice(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "device does not support remote restart", http.StatusBadRequest)
 		return
 	}
-	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, dev.Name, integrations.ActionRequest{
+	okMsg, errStr, ok := s.control(w, r, rackURL(dev), *dev.IntegrationID, dev.Name, integrations.ActionRequest{
 		Action:     "restart_device",
 		ExternalID: dev.ExternalID,
 		MAC:        s.actionMAC(dev),
 	})
-	okMsg, errStr := splitActionOutcome(res, actErr)
+	if !ok {
+		return
+	}
 	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -118,13 +133,15 @@ func (s *Server) handleActionLocateDevice(w http.ResponseWriter, r *http.Request
 	if raw := strings.TrimSpace(r.FormValue("enable")); raw != "" {
 		enable = raw == "1" || strings.EqualFold(raw, "true")
 	}
-	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, dev.Name, integrations.ActionRequest{
+	okMsg, errStr, ok := s.control(w, r, rackURL(dev), *dev.IntegrationID, dev.Name, integrations.ActionRequest{
 		Action:     "locate_device",
 		ExternalID: dev.ExternalID,
 		MAC:        s.actionMAC(dev),
 		Enable:     enable,
 	})
-	okMsg, errStr := splitActionOutcome(res, actErr)
+	if !ok {
+		return
+	}
 	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -159,12 +176,14 @@ func (s *Server) handleActionWOL(w http.ResponseWriter, r *http.Request) {
 	if bcast, ok := s.store.FindSubnetBroadcast(r.Context(), dev.MgmtIP); ok {
 		bcastAddrs = append(bcastAddrs, bcast)
 	}
-	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, 0, dev.Name, integrations.ActionRequest{
+	okMsg, errStr, ok := s.control(w, r, rackURL(dev), 0, dev.Name, integrations.ActionRequest{
 		Action:         "wol",
 		MAC:            dev.MAC,
 		BroadcastAddrs: bcastAddrs,
 	})
-	okMsg, errStr := splitActionOutcome(res, actErr)
+	if !ok {
+		return
+	}
 	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -242,13 +261,15 @@ func (s *Server) handleActionPoECycle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, fmt.Sprintf("%s:P%d", dev.Name, portIdx), integrations.ActionRequest{
+	okMsg, errStr, ok := s.control(w, r, rackURL(dev), *dev.IntegrationID, fmt.Sprintf("%s:P%d", dev.Name, portIdx), integrations.ActionRequest{
 		Action:     "power_cycle_port",
 		ExternalID: dev.ExternalID,
 		PortIdx:    portIdx,
 		MAC:        s.actionMAC(dev),
 	})
-	okMsg, errStr := splitActionOutcome(res, actErr)
+	if !ok {
+		return
+	}
 
 	data, err := s.buildPortInspector(r.Context(), dev.ID, portID)
 	if err != nil {
@@ -271,14 +292,16 @@ func (s *Server) handleActionTogglePoE(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = r.ParseForm()
 	enable := strings.EqualFold(strings.TrimSpace(r.FormValue("state")), "on")
-	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, fmt.Sprintf("%s:P%d", dev.Name, portIdx), integrations.ActionRequest{
+	okMsg, errStr, ok := s.control(w, r, rackURL(dev), *dev.IntegrationID, fmt.Sprintf("%s:P%d", dev.Name, portIdx), integrations.ActionRequest{
 		Action:     "toggle_poe_port",
 		ExternalID: dev.ExternalID,
 		PortIdx:    portIdx,
 		MAC:        s.actionMAC(dev),
 		Enable:     enable,
 	})
-	okMsg, errStr := splitActionOutcome(res, actErr)
+	if !ok {
+		return
+	}
 
 	data, err := s.buildPortInspector(r.Context(), dev.ID, portID)
 	if err != nil {
@@ -301,14 +324,16 @@ func (s *Server) handleActionTogglePortAdmin(w http.ResponseWriter, r *http.Requ
 	}
 	_ = r.ParseForm()
 	enable := strings.EqualFold(strings.TrimSpace(r.FormValue("state")), "enable")
-	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, *dev.IntegrationID, fmt.Sprintf("%s:P%d", dev.Name, portIdx), integrations.ActionRequest{
+	okMsg, errStr, ok := s.control(w, r, rackURL(dev), *dev.IntegrationID, fmt.Sprintf("%s:P%d", dev.Name, portIdx), integrations.ActionRequest{
 		Action:     "toggle_port_admin",
 		ExternalID: dev.ExternalID,
 		PortIdx:    portIdx,
 		MAC:        s.actionMAC(dev),
 		Enable:     enable,
 	})
-	okMsg, errStr := splitActionOutcome(res, actErr)
+	if !ok {
+		return
+	}
 
 	data, err := s.buildPortInspector(r.Context(), dev.ID, portID)
 	if err != nil {
@@ -369,18 +394,16 @@ func (s *Server) handleOutletControl(w http.ResponseWriter, r *http.Request, act
 		http.Error(w, "outlet does not support on/off switching", http.StatusBadRequest)
 		return
 	}
-	sess := currentSession(r)
-	if !s.verifyOptionalFleet2FA(w, r, sess, fmt.Sprintf("/racks/%d", dev.RackID)) {
-		return
-	}
-	res, actErr := s.ints.ExecuteAction(r.Context(), sess.Username, *dev.IntegrationID, fmt.Sprintf("%s:Outlet%d (%s)", dev.Name, outletIdx, target.Name), integrations.ActionRequest{
+	okMsg, errStr, ok := s.control(w, r, rackURL(dev), *dev.IntegrationID, fmt.Sprintf("%s:Outlet%d (%s)", dev.Name, outletIdx, target.Name), integrations.ActionRequest{
 		Action:     action,
 		ExternalID: dev.ExternalID,
 		OutletIdx:  outletIdx,
 		MAC:        s.actionMAC(dev),
 		Enable:     enable,
 	})
-	okMsg, errStr := splitActionOutcome(res, actErr)
+	if !ok {
+		return
+	}
 	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -433,16 +456,19 @@ func (s *Server) handleClientControl(w http.ResponseWriter, r *http.Request, act
 	if targetName == "" {
 		targetName = client.MAC
 	}
-	res, actErr := s.ints.ExecuteAction(r.Context(), currentSession(r).Username, intID, targetName, integrations.ActionRequest{
+	okMsg, errMsg, ok := s.control(w, r, "/clients", intID, targetName, integrations.ActionRequest{
 		Action:   action,
 		ClientID: client.ClientID,
 		MAC:      client.MAC,
 	})
-	if actErr != nil {
-		redirectWithMsg(w, r, "/clients", "err", actErr.Error())
+	if !ok {
 		return
 	}
-	redirectWithMsg(w, r, "/clients", "ok", res.Message)
+	if errMsg != "" {
+		redirectWithMsg(w, r, "/clients", "err", errMsg)
+		return
+	}
+	redirectWithMsg(w, r, "/clients", "ok", okMsg)
 }
 
 func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
@@ -500,17 +526,16 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dest := fmt.Sprintf("/racks/%d", dev.RackID)
+	dest := rackURL(dev)
 	// The device may have been connected to another cluster since, where the number is another guest's.
 	if ref := guest.Ref(); r.FormValue("runs_on") != views.RunsOn(store.ManagedHost{Guest: &ref}) {
 		fleetActionReply(w, r, dest, "err", "This device has changed. Open it again to see its virtual machines")
 		return
 	}
-	sess := currentSession(r)
-	if !s.verifyOptionalFleet2FA(w, r, sess, dest) {
+	okMsg, errStr, ok := s.powerGuest(w, r, dest, op, guest)
+	if !ok {
 		return
 	}
-	okMsg, errStr := s.powerGuest(r.Context(), sess.Username, op, guest)
 	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -531,31 +556,32 @@ func isPowerOp(op string) bool {
 
 // powerGuest turns a virtual machine or container on or off. While Backplane changes the machine on
 // it, or lost contact during a change, it can't be turned off, because that would cut an update short.
-func (s *Server) powerGuest(ctx context.Context, actor, op string, g store.LiveGuest) (okMsg, errMsg string) {
+// When ok is false, it has already replied.
+func (s *Server) powerGuest(w http.ResponseWriter, r *http.Request, dest, op string, g store.LiveGuest) (okMsg, errMsg string, ok bool) {
 	if op != "vm_start" {
-		h, err := s.store.GetManagedHostByGuest(ctx, g.Ref())
+		h, err := s.store.GetManagedHostByGuest(r.Context(), g.Ref())
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return "", err.Error()
+			return "", err.Error(), true
 		}
 		if err == nil {
-			jobs, err := s.store.ListActiveFleetJobs(ctx)
+			jobs, err := s.store.ListActiveFleetJobs(r.Context())
 			if err != nil {
-				return "", err.Error()
+				return "", err.Error(), true
 			}
 			if slices.ContainsFunc(jobs, func(j store.FleetJob) bool { return j.HostID == h.ID && j.Changing() }) {
-				return "", h.Name + " is being changed right now. Wait until that is done."
+				return "", h.Name + " is being changed right now. Wait until that is done.", true
 			}
 			if h.NeedsReconcile {
-				return "", "The last change on " + h.Name + " may still be running. Check the machine first, or use Proxmox VE if it hangs."
+				return "", "The last change on " + h.Name + " may still be running. Check the machine first, or use Proxmox VE if it hangs.", true
 			}
 		}
 	}
-	return splitActionOutcome(s.ints.ExecuteAction(ctx, actor, g.IntegrationID, fmt.Sprintf("%s/%d (%s)", g.NodeName, g.VMID, g.Name), integrations.ActionRequest{
+	return s.control(w, r, dest, g.IntegrationID, fmt.Sprintf("%s/%d (%s)", g.NodeName, g.VMID, g.Name), integrations.ActionRequest{
 		Action:     op,
 		ExternalID: g.NodeName,
 		GuestType:  g.GuestType,
 		VMID:       g.VMID,
-	}))
+	})
 }
 
 // handleActionMachineVM turns the virtual machine that a machine is linked to on or off, on
@@ -594,11 +620,10 @@ func (s *Server) handleActionMachineVM(w http.ResponseWriter, r *http.Request) {
 		fleetActionReply(w, r, dest, "err", "Proxmox VE doesn't list this virtual machine right now")
 		return
 	}
-	sess := currentSession(r)
-	if !s.verifyOptionalFleet2FA(w, r, sess, dest) {
+	okMsg, errMsg, ok := s.powerGuest(w, r, dest, op, *guest)
+	if !ok {
 		return
 	}
-	okMsg, errMsg := s.powerGuest(r.Context(), sess.Username, op, *guest)
 	if errMsg != "" {
 		fleetActionReply(w, r, dest, "err", errMsg)
 		return
