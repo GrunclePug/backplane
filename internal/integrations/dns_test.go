@@ -63,27 +63,30 @@ func TestLocalNames(t *testing.T) {
 
 // Two servers are often kept the same. While one is down, its records can only be older.
 func TestLocalNamesOfSilentServer(t *testing.T) {
-	records := func(ip string) store.SnapshotPayload {
-		return store.SnapshotPayload{DNSRecords: []store.LiveDNSRecord{{Name: "nas", Type: "A", Value: ip}}}
+	record := func(name, ip string) store.LiveDNSRecord {
+		return store.LiveDNSRecord{Name: name, Type: "A", Value: ip, Domain: "lan"}
 	}
 	ls := NewLiveStore()
-	ls.ReplaceSuccess(1, 1, records("192.0.2.10"))
-	ls.ReplaceSuccess(2, 1, records("192.0.2.10"))
-	ls.MarkFailure(2, 1, errors.New("no answer"))
-	ls.ReplaceSuccess(1, 1, records("192.0.2.40"))
-	addrs := func() (out []string) {
+	ls.ReplaceSuccess(1, 1, store.SnapshotPayload{DNSRecords: []store.LiveDNSRecord{record("nas", "192.0.2.40")}})
+	ls.ReplaceSuccess(2, 1, store.SnapshotPayload{DNSRecords: []store.LiveDNSRecord{
+		record("nas", "192.0.2.10"), record("nas.lan", "192.0.2.10"), record("printer", "192.0.2.11"),
+	}})
+	check := func(what string, want ...string) {
+		t.Helper()
+		var got []string
 		for _, n := range ls.LocalNames(1) {
-			out = append(out, n.Addrs...)
+			got = append(got, n.Name+" "+n.Addrs[0])
 		}
-		return out
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
 	}
-	if got := addrs(); !slices.Equal(got, []string{"192.0.2.40"}) {
-		t.Errorf("one is down: %v", got)
-	}
+	check("both answer", "nas 192.0.2.10", "nas 192.0.2.40", "nas.lan 192.0.2.10", "printer 192.0.2.11")
+	ls.MarkFailure(2, 1, errors.New("no answer"))
+	check("one is down", "nas 192.0.2.40", "printer 192.0.2.11")
 	ls.MarkFailure(1, 1, errors.New("no answer"))
-	if got := addrs(); len(got) != 2 {
-		t.Errorf("both are down: %v, want what was known last", got)
-	}
+	check("both are down", "nas 192.0.2.10", "nas 192.0.2.40", "nas.lan 192.0.2.10", "printer 192.0.2.11")
 }
 
 func TestLocalNameIs(t *testing.T) {
