@@ -163,9 +163,13 @@ rules() {
 }
 
 # For awk: read the options in front of Backplane's key, split like sshd does it. Four lines come out: what is
-# wrong with them, whether the key is held to a command or even to reading, the limits to keep (the addresses it
-# works from, and the day it ends), and the names of the options that get lost, without those that restrict has.
+# wrong with them, whether the key is held to tend's gate or even to reading, the limits to keep (the addresses
+# it works from, and the day it ends), and the names of the options that get lost, without those that restrict has.
 read_options='
+function is_key(text, part) {
+	return split(text, part) > 1 && part[1] ~ /^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp(256|384|521))$/ && part[2] ~ /^AAAA[A-Za-z0-9+\/]+=*$/ && (part[2] != ours[2] || part[1] == ours[1])
+}
+BEGIN { split(key, ours) }
 {
 	sub(/\r$/, "")
 	sub(/^[ \t]+/, "")
@@ -175,7 +179,7 @@ read_options='
 	limits = ""
 	quoted = 0
 	start = 1
-	end = (/^(ssh|ecdsa|sk)-[a-z0-9@.-]+[ \t]+AAAA/ ? 0 : length($0))
+	end = (is_key($0) ? 0 : length($0))
 	for (i = 1; i <= end; i++) {
 		c = substr($0, i, 1)
 		if (c == "\\" && substr($0, i + 1, 1) == "\"")
@@ -185,24 +189,25 @@ read_options='
 		else if (!quoted && c ~ /[, \t]/) {
 			option = substr($0, start, i - start)
 			start = i + 1
-			name = tolower(option)
+			plain = tolower(option)
+			gsub(/\\"/, "?", plain)
+			name = plain
 			sub(/=.*/, "", name)
-			if (name == "command")
-				held = (held == "read-only" || option ~ /gate.*-read-only/ ? "read-only" : "command")
-			if (name != "" && name !~ /^((no-)?(pty|port-forwarding|agent-forwarding|x11-forwarding|user-rc|touch-required|verify-required)|restrict|command|environment|permitopen|permitlisten|tunnel|cert-authority|principals|from|expiry-time)$/)
+			if (plain !~ /^((no-)?(pty|port-forwarding|agent-forwarding|x11-forwarding|user-rc|touch-required|verify-required)|restrict)?$/ && plain !~ /^(from|expiry-time|environment|permitopen|permitlisten|tunnel)="[^"]*"$/ && plain !~ /^command="[^" \t]*tend[ \t]+gate([ \t]+--?read-only)?[ \t]*"$/)
 				unreadable = 1
-			if (name ~ /^(from|expiry-time)$/) {
+			if (name ~ /^(from|command)$/ && seen[NR, name]++)
+				unreadable = 1
+			if (name == "command")
+				held = (held == "read-only" || plain ~ /-read-only/ ? "read-only" : "gate")
+			if (name ~ /^(from|expiry-time)$/)
 				limits = limits "," option
-				gsub(/\\"/, "", option)
-				if (option !~ /^[^=]+="[^"]*"$/ || seen[NR, name]++)
-					unreadable = 1
-			} else if (name !~ /^(restrict|no-(pty|port-forwarding|agent-forwarding|x11-forwarding|user-rc))$/ && !(name == "command" && option ~ /tend[^a-z]+gate/))
+			else if (name !~ /^(command|restrict|no-(pty|port-forwarding|agent-forwarding|x11-forwarding|user-rc))$/)
 				lost[name]
 			if (c != ",")
 				break
 		}
 	}
-	if (end && substr($0, i) !~ /^[ \t]+(ssh|ecdsa|sk)-[a-z0-9@.-]+[ \t]+AAAA/)
+	if (end && !is_key(substr($0, i)))
 		unreadable = 1
 	if (lines++ && limits != kept)
 		different = 1
@@ -219,12 +224,13 @@ END {
 	print names
 }'
 
-# read_old_key looks at the line of Backplane's key from last time. sshd ignores a line with a mistake in it, and
-# lets a key in if any of its lines does. So a limit that is mistyped, or only on some of the lines, is for
-# somebody to sort out: a new line would let the key in from everywhere, or shut it out.
+# read_old_key looks at the line of Backplane's key from last time. sshd ignores a line with a mistake in it, one
+# with cert-authority or principals= is only for certificates, and a key gets in if any of its lines allows it.
+# So a limit that is mistyped, or only on some of the lines, is for somebody to sort out: a new line would let
+# the key in from everywhere, or shut it out. The same goes for a key that starts another command.
 read_old_key() {
 	old=$(runuser -u "$user" -- awk -v key="${key#* }" -v mark="$key_mark" "$is_ours" "$home/.ssh/authorized_keys" 2>/dev/null) || true
-	printf '%s\n' "$old" | awk "$read_options" >"$tmp/options"
+	printf '%s\n' "$old" | awk -v key="$key" "$read_options" >"$tmp/options"
 	{
 		IFS= read -r wrong
 		IFS= read -r held
@@ -232,7 +238,7 @@ read_old_key() {
 		read -r lost
 	} <"$tmp/options"
 	case $wrong in
-	unreadable) die "the options in front of Backplane's key in $home/.ssh/authorized_keys have a mistake in them, or are new. Correct them or remove that line, then run this again." ;;
+	unreadable) die "the line with Backplane's key in $home/.ssh/authorized_keys has something in it that this script doesn't understand, perhaps a mistake. Correct or remove that line, then run this again." ;;
 	different) die "several lines in $home/.ssh/authorized_keys have Backplane's key, with different limits. Leave only the right one, then run this again." ;;
 	esac
 }
@@ -249,7 +255,7 @@ find_gate() {
 		options="$options,command=\"$gate\""
 		return
 	fi
-	[ -z "$held" ] || die "Backplane's key can only start one command here, but this tend has no gate to hold it to. Update tend first, or remove the line with that key from $home/.ssh/authorized_keys to give it a shell again."
+	[ -z "$held" ] || die "Backplane's key can only start 'tend gate' here, but this tend has none. Update tend first, or remove the line with that key from $home/.ssh/authorized_keys to give it a shell again."
 	echo "This tend can't limit Backplane's key, which can run any command as $user. Use Connect again when there is a newer tend."
 }
 
