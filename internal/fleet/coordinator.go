@@ -267,6 +267,28 @@ func (c *Coordinator) isHostBusy(hostID int64) bool {
 	return len(c.hostSem(hostID)) > 0
 }
 
+// acquire takes these locks one after the other and returns how to give them back. What only reads takes the
+// one of its host first and then a slot, or a few reads that wait for one busy host would stop those of all
+// others. A mutation takes a slot first, so that a host whose turn hasn't come can still be read.
+func acquire(ctx context.Context, sems ...chan struct{}) (release func(), err error) {
+	held := 0
+	release = func() {
+		for _, sem := range sems[:held] {
+			<-sem
+		}
+	}
+	for _, sem := range sems {
+		select {
+		case sem <- struct{}{}:
+			held++
+		case <-ctx.Done():
+			release()
+			return nil, ctx.Err()
+		}
+	}
+	return release, nil
+}
+
 // pingSchedule has the schedule look at the fleet now instead of in the next minute.
 func (c *Coordinator) pingSchedule() {
 	select {
@@ -400,12 +422,21 @@ func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor st
 	if host.RackMode == "blueprint" {
 		return store.FleetJob{}, fmt.Errorf("%w: host %s is linked to a Blueprint rack", store.ErrConflict, host.Name)
 	}
-	if err := c.reserveSlot(); err != nil {
-		return store.FleetJob{}, err
-	}
 	targetRef := ""
 	if probeSudo && host.AllowRemoteApply {
 		targetRef = "probe-sudo"
+	}
+	active, err := c.store.ListActiveFleetJobs(ctx)
+	if err != nil {
+		return store.FleetJob{}, err
+	}
+	for _, j := range active { // one that still waits sees everything a new one would
+		if j.HostID == host.ID && j.Kind == "status" && j.Status == "queued" && (j.TargetRef == targetRef || targetRef == "") {
+			return j, nil
+		}
+	}
+	if err := c.reserveSlot(); err != nil {
+		return store.FleetJob{}, err
 	}
 	job, err := c.store.CreateFleetJob(ctx, store.FleetJob{
 		HostID:            host.ID,
@@ -613,33 +644,18 @@ func (c *Coordinator) spawn(job store.FleetJob) {
 func (c *Coordinator) runJob(job store.FleetJob) {
 	isMut := store.IsMutationKind(job.Kind)
 
-	// Acquire global read/mutation pool slot BEFORE the per-host lock so queued
-	// mutations waiting for a slot never starve read-only checks/diffs on other hosts.
-	sem := c.readSem
+	sems := []chan struct{}{c.hostSem(job.HostID), c.readSem}
 	if isMut {
-		sem = c.mutSem
+		sems = []chan struct{}{c.mutSem, c.hostSem(job.HostID)}
 	}
-	select {
-	case sem <- struct{}{}:
-	case <-c.bgCtx.Done():
+	release, err := acquire(c.bgCtx, sems...)
+	if err != nil {
 		if changed, err := c.markQueuedTerminalDurable(job.ID, job.HostID, isMut, true, "cancelled during shutdown"); err == nil && changed {
 			c.publishFleet(fmt.Sprintf("host:%d:job:%d:cancelled", job.HostID, job.ID))
 		}
 		return
 	}
-	defer func() { <-sem }()
-
-	// Acquire per-host exclusive lock while respecting shutdown cancellation before Start.
-	hostSem := c.hostSem(job.HostID)
-	select {
-	case hostSem <- struct{}{}:
-	case <-c.bgCtx.Done():
-		if changed, err := c.markQueuedTerminalDurable(job.ID, job.HostID, isMut, true, "cancelled during shutdown"); err == nil && changed {
-			c.publishFleet(fmt.Sprintf("host:%d:job:%d:cancelled", job.HostID, job.ID))
-		}
-		return
-	}
-	defer func() { <-hostSem }()
+	defer release()
 
 	// Re-check shutdown admission state AFTER acquiring semaphores (select is pseudo-random when both are ready),
 	// holding admitMu.RLock across the queued->running DB transition so StopAdmission waits for any in-flight
@@ -675,7 +691,6 @@ func (c *Coordinator) runJob(job store.FleetJob) {
 	}
 	var startedJob store.FleetJob
 	var host store.ManagedHost
-	var err error
 	if job.Kind == "tend_run" {
 		err = c.planRun(c.bgCtx, job)
 	}

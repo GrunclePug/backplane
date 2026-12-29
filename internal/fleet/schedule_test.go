@@ -1378,3 +1378,52 @@ func TestNextUpdate(t *testing.T) {
 		}
 	}
 }
+
+// While an update runs on one machine, whatever else wants to look at that one waits, and only that.
+func TestReadsOfABusyMachineDontStopOthers(t *testing.T) {
+	night(t, "", func(l *lab) {
+		busy, other := l.add("alpha", func(m *machine) { m.runTakes = time.Hour }), l.add("beta", nil)
+		l.start()
+		l.at(5 * time.Hour)
+		l.login()
+		if _, err := l.click(busy); err != nil {
+			l.t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		ctx, cancel := context.WithCancel(l.t.Context())
+		defer cancel()
+		for range 2 * cap(l.c.readSem) {
+			go func() { _, _ = l.c.FetchAURDiff(ctx, busy.id, "demo", testSHA) }()
+		}
+		waiting := map[int64]bool{}
+		check := func(m *machine, probe bool) int64 {
+			job, err := l.c.EnqueueRefresh(l.t.Context(), m.id, "admin", probe)
+			if err != nil {
+				l.t.Fatal(err)
+			}
+			return job.ID
+		}
+		for range 4 {
+			waiting[check(busy, false)] = true
+		}
+		// Only one that also tests the sudo rules is worth another one, and that one does for all.
+		waiting[check(busy, true)] = true
+		waiting[check(busy, false)] = true
+		waiting[check(busy, true)] = true
+		if len(waiting) != 2 {
+			l.t.Errorf("%d checks wait for the busy machine, want 2", len(waiting))
+		}
+		job := check(other, false)
+		time.Sleep(10 * time.Second)
+		if j, err := l.st.GetFleetJob(l.t.Context(), job); err != nil || j.Status != "succeeded" {
+			l.t.Errorf("the check of the other machine is %s, %v", j.Status, err)
+		}
+		cancel()
+		time.Sleep(time.Hour)
+		for id := range waiting {
+			if j, err := l.st.GetFleetJob(l.t.Context(), id); err != nil || j.Status != "succeeded" {
+				l.t.Errorf("a check of the busy machine is %s, %v", j.Status, err)
+			}
+		}
+	})
+}

@@ -470,8 +470,7 @@ func (c *Coordinator) hostTendContext(ctx context.Context, hostID int64) (tendBi
 	return tendBin, tendVersion, chk
 }
 
-// FetchAURDiff executes read-only `tend diff-aur --json` over SSH on hostID (serialized
-// with the read semaphore then per-host lock to match runJob lock ordering).
+// FetchAURDiff executes read-only `tend diff-aur --json` over SSH on hostID.
 func (c *Coordinator) FetchAURDiff(ctx context.Context, hostID int64, pkgbase, commit string) (TendAURDiffReport, error) {
 	if c.dialer == nil {
 		return TendAURDiffReport{}, ErrFleetNotConfigured
@@ -489,20 +488,11 @@ func (c *Coordinator) FetchAURDiff(ctx context.Context, hostID int64, pkgbase, c
 		return TendAURDiffReport{}, err
 	}
 
-	select {
-	case c.readSem <- struct{}{}:
-	case <-ctx.Done():
-		return TendAURDiffReport{}, ctx.Err()
+	release, err := acquire(ctx, c.hostSem(host.ID), c.readSem)
+	if err != nil {
+		return TendAURDiffReport{}, err
 	}
-	defer func() { <-c.readSem }()
-
-	hostSem := c.hostSem(host.ID)
-	select {
-	case hostSem <- struct{}{}:
-	case <-ctx.Done():
-		return TendAURDiffReport{}, ctx.Err()
-	}
-	defer func() { <-hostSem }()
+	defer release()
 
 	_, res, runErr := c.runTend(ctx, host, cmd, c.readOpts())
 	if runErr != nil || res.StdoutTruncated {
@@ -552,20 +542,11 @@ func (c *Coordinator) FetchOrRunAURAdvise(ctx context.Context, hostID int64, pkg
 		return store.AURAICacheEntry{}, false, err
 	}
 
-	select {
-	case c.readSem <- struct{}{}:
-	case <-ctx.Done():
-		return store.AURAICacheEntry{}, false, ctx.Err()
+	release, err := acquire(ctx, c.hostSem(host.ID), c.readSem)
+	if err != nil {
+		return store.AURAICacheEntry{}, false, err
 	}
-	defer func() { <-c.readSem }()
-
-	hostSem := c.hostSem(host.ID)
-	select {
-	case hostSem <- struct{}{}:
-	case <-ctx.Done():
-		return store.AURAICacheEntry{}, false, ctx.Err()
-	}
-	defer func() { <-hostSem }()
+	defer release()
 
 	advCtx, cancel := context.WithTimeout(ctx, DefaultAdviseTimeout)
 	defer cancel()
