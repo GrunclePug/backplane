@@ -379,6 +379,10 @@ func (s *Server) buildAccountView(r *http.Request, rawTok string) (views.Account
 	if err != nil {
 		return views.AccountViewData{}, err
 	}
+	tokens, err := s.store.ListAPITokens(r.Context(), sess.UserID)
+	if err != nil {
+		return views.AccountViewData{}, err
+	}
 	otpURI := ""
 	qrSize := 0
 	qrPath := ""
@@ -404,6 +408,7 @@ func (s *Server) buildAccountView(r *http.Request, rawTok string) (views.Account
 		PendingQRSize:       qrSize,
 		PendingQRPath:       qrPath,
 		Sessions:            sessions,
+		APITokens:           tokens,
 		NextURL:             safeRelativeNext(r.URL.Query().Get("next")),
 	}, nil
 }
@@ -471,8 +476,24 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	s.passwordLimiter.Reset(userKey)
 	s.setSessionCookie(w, newRaw)
 	s.publishSessionRevoked(sess.UserID)
-	s.recordAuditBestEffort(r.Context(), sess.Username, "change_password", "user", sess.Username, "password updated and other sessions revoked", "ok")
-	redirectWithMsg(w, r, "/account", "ok", "Password changed. Every other device is signed out.")
+	s.recordAuditBestEffort(r.Context(), sess.Username, "change_password", "user", sess.Username, "password updated, other sessions and API tokens revoked", "ok")
+	redirectWithMsg(w, r, "/account", "ok", "Password changed. Every other device is signed out and your API tokens are revoked.")
+}
+
+// allowCredential reports whether the user may try to confirm a security change once more. Otherwise
+// it has sent them back with the reason. A right password or code calls reset.
+func (s *Server) allowCredential(w http.ResponseWriter, r *http.Request, sess store.Session, back string) (reset func(), ok bool) {
+	limiter := s.passwordLimiter
+	if sess.Effective2FAOnSensitive() {
+		limiter = s.totpLimiter
+	}
+	userKey := fmt.Sprintf("user:%d", sess.UserID)
+	if allowed, _ := limiter.Allow(userKey); !allowed {
+		w.Header().Set("Retry-After", "300")
+		redirectWithMsg(w, r, back, "err", "Too many wrong tries. Wait a few minutes and try again.")
+		return nil, false
+	}
+	return func() { limiter.Reset(userKey) }, true
 }
 
 func (s *Server) handleSetPIN(w http.ResponseWriter, r *http.Request) {
@@ -488,14 +509,8 @@ func (s *Server) handleSetPIN(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/account#lock-settings", "err", "The two PINs are not the same")
 		return
 	}
-	userKey := fmt.Sprintf("user:%d", sess.UserID)
-	limiter := s.passwordLimiter
-	if sess.Effective2FAOnSensitive() {
-		limiter = s.totpLimiter
-	}
-	if allowed, _ := limiter.Allow(userKey); !allowed {
-		w.Header().Set("Retry-After", "300")
-		redirectWithMsg(w, r, "/account#lock-settings", "err", "Too many wrong tries. Wait a few minutes and try again.")
+	reset, ok := s.allowCredential(w, r, sess, "/account#lock-settings")
+	if !ok {
 		return
 	}
 	if err := s.store.SetUserPIN(r.Context(), sess.UserID, pin, r.FormValue("credential")); err != nil {
@@ -503,7 +518,7 @@ func (s *Server) handleSetPIN(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/account#lock-settings", "err", "Could not save the PIN: "+err.Error())
 		return
 	}
-	limiter.Reset(userKey)
+	reset()
 	s.recordAuditBestEffort(r.Context(), sess.Username, "set_pin", "user", sess.Username, fmt.Sprintf("%d-digit quick-unlock PIN updated", len(pin)), "ok")
 	redirectWithMsg(w, r, "/account#lock-settings", "ok", "PIN saved")
 }
@@ -515,14 +530,8 @@ func (s *Server) handleRemovePIN(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/account#lock-settings", "err", "The form didn't arrive complete. Try again.")
 		return
 	}
-	userKey := fmt.Sprintf("user:%d", sess.UserID)
-	limiter := s.passwordLimiter
-	if sess.Effective2FAOnSensitive() {
-		limiter = s.totpLimiter
-	}
-	if allowed, _ := limiter.Allow(userKey); !allowed {
-		w.Header().Set("Retry-After", "300")
-		redirectWithMsg(w, r, "/account#lock-settings", "err", "Too many wrong tries. Wait a few minutes and try again.")
+	reset, ok := s.allowCredential(w, r, sess, "/account#lock-settings")
+	if !ok {
 		return
 	}
 	if err := s.store.RemoveUserPIN(r.Context(), sess.UserID, r.FormValue("credential")); err != nil {
@@ -530,7 +539,7 @@ func (s *Server) handleRemovePIN(w http.ResponseWriter, r *http.Request) {
 		redirectWithMsg(w, r, "/account#lock-settings", "err", "Could not remove the PIN: "+err.Error())
 		return
 	}
-	limiter.Reset(userKey)
+	reset()
 	s.recordAuditBestEffort(r.Context(), sess.Username, "remove_pin", "user", sess.Username, "quick-unlock PIN removed", "ok")
 	redirectWithMsg(w, r, "/account#lock-settings", "ok", "PIN removed")
 }

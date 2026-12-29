@@ -259,6 +259,31 @@ func TestNightlySwitch(t *testing.T) {
 	})
 }
 
+// While a check asks tend, nobody knows whether tend is busy. That is no fault, whoever asked for the
+// check, and whatever waits behind it.
+func TestRefreshBehindACheckOfAToken(t *testing.T) {
+	t.Parallel()
+	e := newHomeEnv(t, true, nil)
+	pc := e.add(box(1, "pc", packages(2)))
+	if err := e.st.MarkManagedHostTendUnknown(t.Context(), pc.ID, pc.ConfigVersion); err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range []store.FleetJob{{Actor: "api:script", Status: "running"}, {Actor: "admin", Status: "queued"}} {
+		j.HostID, j.Kind = pc.ID, "status"
+		if _, err := e.st.CreateFleetJob(t.Context(), j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"/", fmt.Sprintf("/machines/%d", pc.ID)} {
+		if page := e.do(http.MethodGet, path, nil).Body.String(); strings.Contains(page, "answer the last check") {
+			t.Errorf("%s says that tend didn't answer", path)
+		}
+	}
+	if got := e.post("/fleet/update", url.Values{"host_ids": {fmt.Sprint(pc.ID)}}); got != "ok: Updating pc" {
+		t.Errorf("update = %q", got)
+	}
+}
+
 func TestUpdateClick(t *testing.T) {
 	t.Parallel()
 	e := newHomeEnv(t, true, nil)
@@ -354,17 +379,21 @@ func TestHomeRefresh(t *testing.T) {
 	if _, err := e.st.CreateFleetJob(t.Context(), store.FleetJob{HostID: busy.ID, Kind: "tend_run", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
+	scripted := e.add(box(5, "scripted"))
+	if _, err := e.st.CreateFleetJob(t.Context(), store.FleetJob{HostID: scripted.ID, Kind: "preview", Actor: "api:script", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
 	if got := e.post("/home/refresh", nil); got != "went to /" {
 		t.Errorf("refresh = %q", got)
 	}
-	if got, want := checks(e), []string{"guest ", "pc probe-sudo"}; !slices.Equal(got, want) {
+	if got, want := checks(e), []string{"guest ", "pc probe-sudo", "scripted probe-sudo"}; !slices.Equal(got, want) {
 		t.Errorf("checked %q, want %q", got, want)
 	}
 
 	if _, err := e.st.LockSession(t.Context(), e.cookie.Value); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.post("/home/refresh", nil); !strings.HasPrefix(got, "423: ") || len(checks(e)) != 2 {
+	if got := e.post("/home/refresh", nil); !strings.HasPrefix(got, "423: ") || len(checks(e)) != 3 {
 		t.Errorf("refresh while locked = %q, checks %q", got, checks(e))
 	}
 }

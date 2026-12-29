@@ -79,7 +79,7 @@ func hasSpaceOrControl(s string) bool {
 
 const selectManagedHostCols = `
 	h.id, h.name, h.address, h.ssh_port, h.ssh_user, h.host_key, h.enabled, h.allow_remote_apply, h.allow_auto_approve_clean_aur,
-	h.auto_update_since, h.tags, h.notes, h.device_id, COALESCE(d.name, ''), d.rack_id, COALESCE(r.name, ''), COALESCE(r.mode, ''),
+	h.auto_update_since, h.tags, h.notes, h.guest_integration_id, h.guest_vmid, h.device_id, COALESCE(d.name, ''), d.rack_id, COALESCE(r.name, ''), COALESCE(r.mode, ''),
 	h.config_version, h.mutation_seq, h.needs_reconcile, h.created_at, h.updated_at`
 
 const fromManagedHostJoined = `
@@ -90,11 +90,11 @@ const fromManagedHostJoined = `
 func scanManagedHost(scanner interface{ Scan(...any) error }) (ManagedHost, error) {
 	var h ManagedHost
 	var enabled, allowApply, allowAutoAUR, needsRec int
-	var devID, rackID sql.NullInt64
+	var devID, rackID, guestInt, guestVMID sql.NullInt64
 	var autoSince sql.NullTime
 	if err := scanner.Scan(
 		&h.ID, &h.Name, &h.Address, &h.SSHPort, &h.SSHUser, &h.HostKey, &enabled, &allowApply, &allowAutoAUR,
-		&autoSince, &h.Tags, &h.Notes, &devID, &h.DeviceName, &rackID, &h.RackName, &h.RackMode,
+		&autoSince, &h.Tags, &h.Notes, &guestInt, &guestVMID, &devID, &h.DeviceName, &rackID, &h.RackName, &h.RackMode,
 		&h.ConfigVersion, &h.MutationSeq, &needsRec, &h.CreatedAt, &h.UpdatedAt,
 	); err != nil {
 		return ManagedHost{}, err
@@ -113,6 +113,9 @@ func scanManagedHost(scanner interface{ Scan(...any) error }) (ManagedHost, erro
 	if rackID.Valid {
 		v := rackID.Int64
 		h.RackID = &v
+	}
+	if guestInt.Valid && guestVMID.Valid { // the number stays when its integration is deleted
+		h.Guest = &GuestRef{guestInt.Int64, int(guestVMID.Int64)}
 	}
 	return h, nil
 }
@@ -158,6 +161,19 @@ func (s *Store) GetManagedHostByDeviceID(ctx context.Context, deviceID int64) (M
 	}
 	if err != nil {
 		return ManagedHost{}, fmt.Errorf("get managed host by device %d: %w", deviceID, err)
+	}
+	return h, nil
+}
+
+// GetManagedHostByGuest returns the ManagedHost linked to a guest, or ErrNotFound.
+func (s *Store) GetManagedHostByGuest(ctx context.Context, g GuestRef) (ManagedHost, error) {
+	row := s.read.QueryRowContext(ctx, `SELECT `+selectManagedHostCols+fromManagedHostJoined+` WHERE h.guest_integration_id = ? AND h.guest_vmid = ?`, g.IntegrationID, g.VMID)
+	h, err := scanManagedHost(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ManagedHost{}, ErrNotFound
+	}
+	if err != nil {
+		return ManagedHost{}, fmt.Errorf("get managed host by guest %d: %w", g.VMID, err)
 	}
 	return h, nil
 }
@@ -218,21 +234,18 @@ func (s *Store) CreateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var devID any
-	if h.DeviceID != nil && *h.DeviceID > 0 {
-		if err := checkLinkableDeviceTx(ctx, tx, *h.DeviceID, 0); err != nil {
-			return ManagedHost{}, err
-		}
-		devID = *h.DeviceID
+	link, err := hostLinkTx(ctx, tx, h)
+	if err != nil {
+		return ManagedHost{}, err
 	}
 
 	if !h.AllowRemoteApply {
 		h.AllowAutoApproveCleanAUR = false
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, host_key, enabled, allow_remote_apply, allow_auto_approve_clean_aur, tags, notes, device_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		h.Name, h.Address, h.SSHPort, h.SSHUser, h.HostKey, boolToInt(h.Enabled), boolToInt(h.AllowRemoteApply), boolToInt(h.AllowAutoApproveCleanAUR), h.Tags, h.Notes, devID,
+		`INSERT INTO managed_hosts (name, address, ssh_port, ssh_user, host_key, enabled, allow_remote_apply, allow_auto_approve_clean_aur, tags, notes, device_id, guest_integration_id, guest_vmid)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		h.Name, h.Address, h.SSHPort, h.SSHUser, h.HostKey, boolToInt(h.Enabled), boolToInt(h.AllowRemoteApply), boolToInt(h.AllowAutoApproveCleanAUR), h.Tags, h.Notes, link.device, link.integration, link.vmid,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -279,12 +292,9 @@ func (s *Store) UpdateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 		return ManagedHost{}, fmt.Errorf("load existing host: %w", err)
 	}
 
-	var devID any
-	if h.DeviceID != nil && *h.DeviceID > 0 {
-		if err := checkLinkableDeviceTx(ctx, tx, *h.DeviceID, h.ID); err != nil {
-			return ManagedHost{}, err
-		}
-		devID = *h.DeviceID
+	link, err := hostLinkTx(ctx, tx, h)
+	if err != nil {
+		return ManagedHost{}, err
 	}
 
 	targetChanged := prevAddr != h.Address || prevPort != h.SSHPort || prevUser != h.SSHUser
@@ -302,10 +312,10 @@ func (s *Store) UpdateManagedHost(ctx context.Context, h ManagedHost) (ManagedHo
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE managed_hosts
 		 SET name = ?, address = ?, ssh_port = ?, ssh_user = ?, enabled = ?, allow_remote_apply = ?, allow_auto_approve_clean_aur = ?,
-		     auto_update_since = CASE WHEN NOT ? THEN NULL WHEN enabled = 0 AND auto_update_since IS NOT NULL THEN ? ELSE auto_update_since END, tags = ?, notes = ?, device_id = ?, config_version = config_version + 1, updated_at = CURRENT_TIMESTAMP
+		     auto_update_since = CASE WHEN NOT ? THEN NULL WHEN enabled = 0 AND auto_update_since IS NOT NULL THEN ? ELSE auto_update_since END, tags = ?, notes = ?, device_id = ?, guest_integration_id = ?, guest_vmid = ?, config_version = config_version + 1, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ?`,
 		h.Name, h.Address, h.SSHPort, h.SSHUser, boolToInt(h.Enabled), boolToInt(h.AllowRemoteApply), boolToInt(h.AllowAutoApproveCleanAUR),
-		h.AllowRemoteApply, time.Now().UTC(), h.Tags, h.Notes, devID, h.ID,
+		h.AllowRemoteApply, time.Now().UTC(), h.Tags, h.Notes, link.device, link.integration, link.vmid, h.ID,
 	); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return ManagedHost{}, fmt.Errorf("%w: host name, SSH target, or linked device already exists", ErrConflict)
@@ -818,22 +828,9 @@ func (s *Store) ListManagedHostsWithStatus(ctx context.Context) ([]ManagedHostWi
 	if err != nil {
 		return nil, err
 	}
-	// An update that waits for a check to finish matters more than the check.
-	weight := func(j FleetJob) int {
-		w := 0
-		if IsMutationKind(j.Kind) {
-			w += 2
-		}
-		if j.Status == "running" {
-			w++
-		}
-		return w
-	}
-	activeByHost := make(map[int64]FleetJob, len(activeJobs))
+	activeByHost := make(map[int64][]FleetJob, len(activeJobs))
 	for _, j := range activeJobs {
-		if cur, exists := activeByHost[j.HostID]; !exists || weight(j) > weight(cur) {
-			activeByHost[j.HostID] = j
-		}
+		activeByHost[j.HostID] = append(activeByHost[j.HostID], j)
 	}
 
 	previewsByHost, err := s.ListLatestUnconsumedPreviews(ctx)
@@ -852,9 +849,7 @@ func (s *Store) ListManagedHostsWithStatus(ctx context.Context) ([]ManagedHostWi
 			sc := snap
 			item.Snapshot = &sc
 		}
-		if aj, ok := activeByHost[h.ID]; ok {
-			item.SetActiveJob(aj)
-		}
+		item.SetActiveJob(activeByHost[h.ID])
 		if pj, ok := previewsByHost[h.ID]; ok {
 			pc := pj
 			item.LatestPreview = &pc
@@ -1126,11 +1121,18 @@ func (s *Store) GetFleetJob(ctx context.Context, id int64) (FleetJob, error) {
 	return j, nil
 }
 
-// ActorPoller is the actor of checks Backplane makes on its own.
-const ActorPoller = "poller"
+// Actors of checks Backplane makes on its own: in the background, and after it lost contact with an
+// update.
+const (
+	ActorPoller     = "poller"
+	ActorReconciler = "reconciler"
+)
 
-// ListFleetJobs returns recent jobs for hostID (or across all hosts when hostID == 0),
-// leaving out finished background checks. The snapshot has what the last one found.
+// finishedOwnCheck matches checks that nobody at Backplane clicked, once they are finished.
+const finishedOwnCheck = `(j.kind = 'status' AND (j.actor = '` + ActorPoller + `' OR j.` + byToken + `) AND j.status NOT IN ('queued', 'running'))`
+
+// ListFleetJobs returns recent jobs for hostID (or across all hosts when hostID == 0), leaving out
+// finished checks in the background or by an API token. The snapshot has what the last one found.
 func (s *Store) ListFleetJobs(ctx context.Context, hostID int64, limit int) ([]FleetJob, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -1141,17 +1143,17 @@ func (s *Store) ListFleetJobs(ctx context.Context, hostID int64, limit int) ([]F
 		rows, err = s.read.QueryContext(ctx,
 			`SELECT `+selectFleetJobCols+`
 			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
-			 WHERE j.host_id = ? AND NOT (j.kind = 'status' AND j.actor = ? AND j.status NOT IN ('queued', 'running'))
+			 WHERE j.host_id = ? AND NOT `+finishedOwnCheck+`
 			 ORDER BY j.id DESC LIMIT ?`,
-			hostID, ActorPoller, limit,
+			hostID, limit,
 		)
 	} else {
 		rows, err = s.read.QueryContext(ctx,
 			`SELECT `+selectFleetJobCols+`
 			 FROM fleet_jobs j LEFT JOIN managed_hosts h ON h.id = j.host_id
-			 WHERE NOT (j.kind = 'status' AND j.actor = ? AND j.status NOT IN ('queued', 'running'))
+			 WHERE NOT `+finishedOwnCheck+`
 			 ORDER BY j.id DESC LIMIT ?`,
-			ActorPoller, limit,
+			limit,
 		)
 	}
 	if err != nil {
@@ -1194,7 +1196,8 @@ func (s *Store) ListActiveFleetJobs(ctx context.Context) ([]FleetJob, error) {
 	return out, rows.Err()
 }
 
-// ListLatestUnconsumedPreviews returns the newest succeeded, unconsumed preview/merge_plan job per host.
+// ListLatestUnconsumedPreviews returns the newest succeeded, unconsumed preview/merge_plan job per
+// host. One that an API token asked for doesn't wait for anyone.
 func (s *Store) ListLatestUnconsumedPreviews(ctx context.Context) (map[int64]FleetJob, error) {
 	rows, err := s.read.QueryContext(ctx,
 		`SELECT `+selectFleetJobCols+`
@@ -1202,7 +1205,7 @@ func (s *Store) ListLatestUnconsumedPreviews(ctx context.Context) (map[int64]Fle
 		 LEFT JOIN managed_hosts h ON h.id = j.host_id
 		 WHERE j.id IN (
 			SELECT MAX(id) FROM fleet_jobs
-			WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL
+			WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL AND NOT `+byToken+`
 			GROUP BY host_id
 		 )`,
 	)
@@ -1771,7 +1774,7 @@ func (s *Store) RecoverOrphanedFleetJobs(ctx context.Context) (unknownCount int6
 }
 
 // PruneFleetJobs removes terminal (succeeded/failed/cancelled) jobs older than retention or beyond
-// maxRows, and finished checks after a day. It always keeps queued, running and outcome_unknown jobs,
+// maxRows, and finished checks and jobs of API tokens after a day. It always keeps queued, running and outcome_unknown jobs,
 // each host's latest unconsumed preview, last update and last successful update, and AUR approvals.
 func (s *Store) PruneFleetJobs(ctx context.Context, retention time.Duration, maxRows int) (int64, error) {
 	if maxRows <= 0 {
@@ -1787,11 +1790,11 @@ func (s *Store) PruneFleetJobs(ctx context.Context, retention time.Duration, max
 		   AND id NOT IN (SELECT MAX(id) FROM fleet_jobs WHERE kind = 'tend_run' AND status = 'succeeded' GROUP BY host_id)
 		   AND id NOT IN (
 		       SELECT MAX(id) FROM fleet_jobs
-		       WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL
+		       WHERE kind IN ('preview', 'merge_plan') AND status = 'succeeded' AND consumed_at IS NULL AND NOT `+byToken+`
 		       GROUP BY host_id
 		   )
-		   AND CASE WHEN kind = 'status' THEN created_at < ?
-		       ELSE created_at < ? OR id NOT IN (SELECT id FROM fleet_jobs WHERE kind <> 'status' ORDER BY id DESC LIMIT ?)
+		   AND CASE WHEN kind = 'status' OR `+byToken+` THEN created_at < ?
+		       ELSE created_at < ? OR id NOT IN (SELECT id FROM fleet_jobs WHERE kind <> 'status' AND NOT `+byToken+` ORDER BY id DESC LIMIT ?)
 		   END`,
 		now.Add(-24*time.Hour), cutoff, maxRows,
 	)
@@ -1806,6 +1809,48 @@ func (s *Store) PruneFleetJobs(ctx context.Context, retention time.Duration, max
 		return n, fmt.Errorf("prune fleet batches: %w", err)
 	}
 	return n, nil
+}
+
+// hostLink is what a host is linked to, as the database stores it.
+type hostLink struct{ device, integration, vmid any }
+
+// hostLinkTx checks what a host is linked to: a rack device or a guest, or nothing.
+func hostLinkTx(ctx context.Context, tx *sql.Tx, h ManagedHost) (hostLink, error) {
+	switch {
+	case h.DeviceID != nil && h.Guest != nil:
+		return hostLink{}, errors.New("a machine is either a device in a rack or a virtual machine")
+	case h.DeviceID != nil && *h.DeviceID > 0:
+		return hostLink{device: *h.DeviceID}, checkLinkableDeviceTx(ctx, tx, *h.DeviceID, h.ID)
+	case h.Guest != nil:
+		return hostLink{integration: h.Guest.IntegrationID, vmid: h.Guest.VMID}, checkLinkableGuestTx(ctx, tx, *h.Guest, h.ID)
+	}
+	return hostLink{}, nil
+}
+
+func checkLinkableGuestTx(ctx context.Context, tx *sql.Tx, g GuestRef, currentHostID int64) error {
+	var kind string
+	err := tx.QueryRowContext(ctx, `SELECT kind FROM integrations WHERE id = ?`, g.IntegrationID).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: the integration of this virtual machine is gone", ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("check integration of guest: %w", err)
+	}
+	if !HasGuests(kind) || g.VMID <= 0 {
+		return errors.New("this isn't a virtual machine or container")
+	}
+	var other string
+	err = tx.QueryRowContext(ctx,
+		`SELECT name FROM managed_hosts WHERE guest_integration_id = ? AND guest_vmid = ? AND id <> ?`,
+		g.IntegrationID, g.VMID, currentHostID,
+	).Scan(&other)
+	if err == nil {
+		return fmt.Errorf("%w: %s is linked to this virtual machine already", ErrConflict, other)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check guest link uniqueness: %w", err)
+	}
+	return nil
 }
 
 func checkLinkableDeviceTx(ctx context.Context, tx *sql.Tx, deviceID, currentHostID int64) error {

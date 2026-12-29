@@ -429,6 +429,53 @@ func TestNightlyUpdate(t *testing.T) {
 		l.wantRuns(arcus, "12m0s")
 	})
 
+	night(t, "a script that keeps checking a machine doesn't hold up its update", func(l *lab) {
+		a := l.add("a", nil)
+		l.change(a, func(m *machine) { m.checkTakes = 40 * time.Second })
+		l.start()
+		ctx, stop := context.WithCancel(l.t.Context())
+		defer stop()
+		go func() {
+			for ctx.Err() == nil {
+				j, err := l.c.EnqueueRefresh(ctx, a.id, "api:script", false)
+				for err == nil && j.IsActiveStatus() {
+					time.Sleep(time.Second)
+					j, err = l.st.GetFleetJob(ctx, j.ID)
+				}
+			}
+		}()
+		l.at(10 * time.Minute)
+		if len(l.seen(a).runs) != 1 {
+			l.t.Errorf("%s was updated at %q in the first 10 minutes", a.name, l.offsets(l.seen(a).runs))
+		}
+		l.wantIncident("update", "")
+	})
+
+	night(t, "a job of a script doesn't stop the hourly check, nor the one after waking up", func(l *lab) {
+		a := l.add("a", nil)
+		b := l.add("b", func(m *machine) { m.off = true })
+		for _, m := range []*machine{a, b} {
+			if err := l.st.SetHostAutoUpdate(l.t.Context(), m.id, false); err != nil {
+				l.t.Fatal(err)
+			}
+			if _, err := l.st.CreateFleetJob(l.t.Context(), store.FleetJob{HostID: m.id, Kind: "preview", Actor: "api:script", Status: "running"}); err != nil {
+				l.t.Fatal(err)
+			}
+			l.change(m, func(m *machine) { m.checks = nil })
+		}
+		l.start()
+		l.at(20 * time.Minute)
+		l.change(b, func(m *machine) { m.off = false })
+		l.at(25 * time.Minute)
+		if len(l.seen(b).checks) != 1 {
+			l.t.Errorf("b woke up and was checked at %q", l.offsets(l.seen(b).checks))
+		}
+		l.at(90 * time.Minute)
+		if len(l.seen(a).checks) == 0 {
+			l.t.Error("a wasn't checked for an hour and a half")
+		}
+	})
+
 	night(t, "one that is busy when the dotfiles are tried again gets its turn too", func(l *lab) {
 		a := l.add("a", nil)
 		l.c.cfg.FleetPollInterval = 0

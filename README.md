@@ -29,6 +29,7 @@ Keeps your homelab machines up to date, and shows your racks, network and servic
 * **Health probes & incident alerting**: hybrid ICMP, TCP, and HTTP monitors with optional self-signed TLS skip, consecutive-failure flap damping, device-linked health badges in the rack elevation, and incidents for failed probes, unreachable integrations, offline devices, unhealthy storage pools, and TrueNAS's own warnings. The navigation shows how many are open. Discord or generic JSON webhooks are queued on disk and retried for up to a day, so an outage or restart doesn't lose them.
 * **Custom & public LAN kiosk dashboards**: compose live rack elevations, switch port strips, metric tiles with editable warning/danger thresholds, probe groups, containers, IPAM summaries, and editable quick-link cards. Dashboards are private until you let them be seen without signing in, at `/d/<slug>` (with optional `?token=` and iframe support).
 * **Hardened session auth, idle lock, 2FA & audit log**: transactional first-run setup, PBKDF2-SHA256 administrator login, automatic idle session locking with optional quick-unlock PIN, optional RFC 6238 TOTP 2FA (inline SVG QR enrollment, single-use recovery codes, and per-action policies under `/account` for login, unlock, changes to machines, and security changes and database downloads), active session revocation, per-IP and per-user rate limiting, hashed `HttpOnly` session cookies, strict Content-Security-Policy, cross-origin protection, and intent-before-dispatch audit logging with entries kept for a year.
+* **JSON API & MCP server**: scripts read racks, networks, monitors and machines with a token you can revoke, and `backplane mcp` offers the same to programs that speak the Model Context Protocol. Nothing in it can change a machine.
 * **Backups, JSON export/import & SQLite snapshots**: one-click `VACUUM INTO` hot SQLite downloads, scheduled local snapshots with automatic retention pruning, a copy of the database before every schema upgrade, and portable JSON config export/import without passwords and API keys (atomic `merge` or `replace` with automatic pre-import safety snapshots) under **Backups** (`/backups`).
 * **Single static binary**: pure Go (`CGO_ENABLED=0`), embedded `templ` views, Tailwind CSS (auto-detected x64/arm64 with pinned SHA-256 verification), vendored htmx 4.0.2, and SQLite via `modernc.org/sqlite`.
 
@@ -124,7 +125,9 @@ Settings are read from environment variables, loaded from `-env` (default `.env`
 | `BACKPLANE_TRUSTED_PROXIES` | | | Optional comma-separated trusted reverse-proxy IPs/CIDRs for `X-Forwarded-For` rate-limit extraction |
 | `BACKPLANE_INSECURE_LOCAL_FLEET` | | `false` | Dev-only override that lets Backplane change machines without `BACKPLANE_SECURE_COOKIES=true` (never use in production) |
 | | `-env` | `.env` | Path to optional `.env` file |
-| | `-reset-2fa <username>` | | CLI break-glass reset of administrator 2FA and active sessions for `<username>`, then exit |
+| | `-reset-2fa <username>` | | CLI break-glass reset of administrator 2FA, active sessions and API tokens for `<username>`, then exit |
+| `BACKPLANE_URL` | `--url` | | Only for `backplane mcp`, which doesn't read `.env`: address of the running Backplane |
+| `BACKPLANE_TOKEN` | | | Only for `backplane mcp`, which doesn't read `.env`: API token |
 | | `-healthcheck` | | Probe the running instance's `/healthz` endpoint and exit `0` if healthy |
 | | `-version` | | Print version and exit |
 
@@ -154,7 +157,7 @@ Below the buttons are the decisions that are left, most urgent first:
 | A service that runs an old version | **Restart** |
 | A new version of TrueNAS or Proxmox VE | **Open TrueNAS** or **Open Proxmox** leads to the page that installs it |
 
-Next to them are your racks, drawn from the front with what you mounted in the [rack studio](#features). Each machine has its state and its own **Update** button. A machine belongs to the rack device of the same name, or to the one you choose in its settings, and a virtual machine is shown under its host. Laptops, desktops and everything without a place in a rack stand below. A rack where nothing is connected, such as a plan, is left out. Click a machine for its last check and update and the nightly switch. **Details** leads to its page, with its packages, dotfiles, planned setup changes, modules, Doctor findings, jobs and settings.
+Next to them are your racks, drawn from the front with what you mounted in the [rack studio](#features). Each machine has its state and its own **Update** button. A machine belongs to the rack device of the same name, or to the one you choose in its settings, and a [virtual machine](#virtual-machines) is shown under its host. Laptops, desktops and everything without a place in a rack stand below. A rack where nothing is connected, such as a plan, is left out. Click a machine for its last check and update and the nightly switch. **Details** leads to its page, with its packages, dotfiles, planned setup changes, modules, Doctor findings, jobs and settings.
 
 **Refresh** below the headline checks every machine, TrueNAS and Proxmox VE right away, without changing anything. Otherwise every machine is checked once an hour (`BACKPLANE_FLEET_POLL_INTERVAL`). One that is off is tried every minute and checked as soon as it answers. With the interval at `0`, only you and nightly updates start checks.
 
@@ -167,6 +170,17 @@ These install their updates themselves, so Backplane only says when one is out. 
 * A new major version of Proxmox VE, such as 9 to 10, isn't announced, because it needs other package sources first.
 
 [Integrations](#integrations) names the role each key needs.
+
+### Virtual Machines
+
+If a machine is a virtual machine or container on Proxmox VE, choose it under **Runs on** in the machine's settings. Its page then shows the live state, the node it runs on, processor, memory and address, with buttons to start, reboot and stop it. In the rack studio, the guests of a node name the machine behind them and what it needs.
+
+* The link is to the ID in the Proxmox VE cluster, so the machine moves to the right rack by itself when the guest moves to another node.
+* A machine without a link is still shown under its host if the guest has the same name.
+* A stopped guest is shown as stopped, and its machine can't be updated until it runs again. With **Update every night** on, it still counts as a machine that can't be reached.
+* While Backplane updates or changes a linked machine, its guest can't be stopped or rebooted from here.
+* The buttons go through Proxmox VE, not SSH, so they work without HTTPS and without remote apply for the machine. Here and in the rack studio, they ask for a code only if you turned on 2FA for changes to machines.
+* If Proxmox VE doesn't answer, the last known state is shown as old. Removing the integration only unlinks the machine.
 
 ### Updating
 
@@ -242,7 +256,7 @@ cp data/backups/backplane-snapshot-<stamp>.db data/backplane.db
 rm -f data/backplane.db-wal data/backplane.db-shm
 ```
 
-Keep the file owned by the user Backplane runs as, then start Backplane again. Snapshots contain API keys, webhook URLs, and the 2FA secret, so store them as carefully as a password file.
+Keep the file owned by the user Backplane runs as, then start Backplane again. Snapshots contain API keys, webhook URLs, and the 2FA secret, so store them as carefully as a password file. API tokens that you revoked after the snapshot was made work again, so revoke them once more.
 
 ## Integrations
 
@@ -253,6 +267,48 @@ Configure, edit, and test integrations under **Settings**, **Integrations**:
 * **TrueNAS (25.04+ / 25.10+)**: enter an `https://` or `wss://` URL (for example `https://nas.example.local`), a user name if it needs one (`auth.login_ex`), and an API key of a user with the role Readonly Admin, which includes updates. Plain `http://`/`ws://` is refused because TrueNAS 25.04+ revokes plaintext API keys. Read-only host info, ZFS pool health/capacity, active alerts of level Warning or higher, and the containers of its apps with their state, image and published ports, via WebSocket JSON-RPC 2.0 (`/api/current`).
 * **Prometheus / `node_exporter` (`/metrics`)**: enter an exporter base URL (for example `http://host.example.local:9100`, auto-appends `/metrics` if omitted), with a user name and password (HTTP Basic Auth) or only a token (Bearer) if it needs one. Works with `node_exporter` and Telegraf's `outputs.prometheus_client`.
 * **SNMP (`v2c` / `v3`)**: enter a host or `host:161`. Choose `v2c` with its community (`public` if you leave it empty), or `v3` with a user name and the protocols and passphrases to sign and encrypt with. Polls system identity, CPU/RAM, temperatures, physical interfaces (`ifXTable` 64-bit counters), PoE (`POWER-ETHERNET-MIB`, shown on a port only where `BRIDGE-MIB` leaves no doubt which one it is), LLDP neighbors (`LLDP-MIB`, also used for cable suggestions), fixed disks, and UPS telemetry (`UPS-MIB`).
+
+## API and MCP
+
+Scripts read Backplane under `/api/v1` with an API token. Make one under **Account** with your password, or with a two-factor code if changes to security ask for one. You see it once.
+
+```sh
+curl -H "Authorization: Bearer $BACKPLANE_TOKEN" https://backplane.example/api/v1/machines
+```
+
+| Request | Answer |
+|---------|--------|
+| `GET /api/v1/racks`, `/racks/{id}` | Racks with their space, power and weight; one rack with its devices, ports, drives and cables |
+| `GET /api/v1/devices` | Every device, with what its integration reports right now |
+| `GET /api/v1/networks`, `/networks/{id}` | Networks; one network with its addresses |
+| `GET /api/v1/probes` | Monitors with their state and uptime |
+| `GET /api/v1/incidents` | Open incidents |
+| `GET /api/v1/integrations` | Integrations with their last sync and error |
+| `GET /api/v1/machines`, `/machines/{id}` | Machines with their state and pending updates; one machine with its last jobs |
+| `POST /api/v1/machines/{id}/check` | Starts a check of a machine and answers with the job |
+| `POST /api/v1/machines/{id}/preview` | Asks `arcus` on a machine what it would change and answers with the job |
+| `GET /api/v1/jobs/{id}` | A job, with its plan and diffs once a preview has succeeded |
+
+* **What a token may do**: every token reads. Only one that may also preview changes gets the last three requests, because a plan can show files of the machine. No token can change a machine or your settings.
+* **How long it works**: 30 days, 90 days or a year. Changing your password or running `-reset-2fa` revokes all of them. A token keeps working while Backplane is locked.
+* **Answers**: lists are in `items`, and errors are `{"error": "..."}`. A machine that is being changed answers `409` to a check or preview. Asking for the same one again before it is done gives the same job. So does asking within 30 seconds after, unless Backplane has changed the machine or its settings since. Fields may be added to `v1`, but not removed. The passwords and keys that you saved in Backplane are never part of an answer. The target of a web check is only its scheme and host, because the rest can hold a key.
+* **HTTPS**: a token travels with every request, so use one only over HTTPS or on a network you trust.
+
+`backplane mcp` is a server for the [Model Context Protocol](https://modelcontextprotocol.io) on standard input and output. It asks the API of a running Backplane, so it needs the binary and a token, but not the database. Most programs that speak the protocol take a configuration like this:
+
+```json
+{
+  "mcpServers": {
+    "backplane": {
+      "command": "backplane",
+      "args": ["mcp", "--url", "https://backplane.example"],
+      "env": { "BACKPLANE_TOKEN": "bp_..." }
+    }
+  }
+}
+```
+
+Its tools are the requests above. **check_machine** and **preview_machine** wait up to two minutes for their result.
 
 ## Dashboards on a Wall
 
