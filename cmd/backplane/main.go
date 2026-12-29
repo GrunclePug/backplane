@@ -28,6 +28,9 @@ import (
 var Version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		os.Exit(runMCP(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
@@ -54,7 +57,7 @@ func run(parent context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&demoFlag, "demo", false, "seed sample demo rack, simulator, and IPAM data on an empty database")
 	fs.StringVar(&addrFlag, "addr", "", "override listen address (e.g. :8080)")
 	fs.StringVar(&dbFlag, "db", "", "override SQLite database path")
-	fs.StringVar(&reset2FAUser, "reset-2fa", "", "disable 2FA and revoke all sessions for the named administrator, then exit")
+	fs.StringVar(&reset2FAUser, "reset-2fa", "", "disable 2FA and revoke all sessions and API tokens of the named administrator, then exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -112,7 +115,7 @@ func run(parent context.Context, args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintf(stderr, "backplane: reset-2fa %q: %v\n", reset2FAUser, err)
 			return 1
 		}
-		_, _ = fmt.Fprintf(stdout, "backplane: 2FA disabled and all sessions revoked for user %q\n", reset2FAUser)
+		_, _ = fmt.Fprintf(stdout, "backplane: 2FA disabled and all sessions and API tokens revoked for user %q\n", reset2FAUser)
 		return 0
 	}
 

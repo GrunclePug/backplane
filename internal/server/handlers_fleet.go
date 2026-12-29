@@ -41,18 +41,14 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 	}
 
 	recentJobs, _ := s.store.ListFleetJobs(ctx, host.ID, 25)
-	var activeJob, latestPreview *store.FleetJob
+	var latestPreview *store.FleetJob
 	var latestPreviewPlan *fleet.ArcusPreview
 	var latestResiduals []string
 	seenLatestTendRun := false
 
 	for i := range recentJobs {
 		j := recentJobs[i]
-		if activeJob == nil && j.IsActiveStatus() {
-			jc := j
-			activeJob = &jc
-		}
-		if latestPreview == nil && (j.Kind == "preview" || j.Kind == "merge_plan") && j.Status == "succeeded" && j.ConsumedAt == nil && j.PlanJSON != "" &&
+		if latestPreview == nil && !store.IsTokenActor(j.Actor) && (j.Kind == "preview" || j.Kind == "merge_plan") && j.Status == "succeeded" && j.ConsumedAt == nil && j.PlanJSON != "" &&
 			j.HostConfigVersion == host.ConfigVersion && j.HostMutationSeq == host.MutationSeq {
 			if parsed, pErr := fleet.ParseArcusPreview(j.PlanJSON); pErr == nil {
 				jc := j
@@ -92,9 +88,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		Snapshot:      snapPtr,
 		LatestPreview: latestPreview,
 	}
-	if activeJob != nil {
-		item.SetActiveJob(*activeJob)
-	}
+	item.SetActiveJob(recentJobs)
 	verdict := fleet.EvaluateHost(item, approvedAUR, s.fleet.LiveStageForHost(host.ID))
 
 	return &views.FleetHostViewData{
@@ -103,7 +97,7 @@ func (s *Server) buildFleetHostViewData(ctx context.Context, hostID int64, sess 
 		Status:              statusPtr,
 		TendCheck:           tendCheckPtr,
 		Verdict:             verdict,
-		ActiveJob:           activeJob,
+		ActiveJob:           item.ActiveJob,
 		LatestPreview:       latestPreview,
 		LatestPreviewPlan:   latestPreviewPlan,
 		RecentJobs:          recentJobs,
@@ -130,22 +124,12 @@ func (s *Server) buildFleetRackSummary(ctx context.Context, hostID int64) (*view
 		sc := snap
 		snapPtr = &sc
 	}
-	var activeJob *store.FleetJob
+	item := store.ManagedHostWithStatus{Host: host, Snapshot: snapPtr}
 	if jobs, err := s.store.ListFleetJobs(ctx, host.ID, 5); err == nil {
-		for i := range jobs {
-			if jobs[i].IsActiveStatus() {
-				jc := jobs[i]
-				activeJob = &jc
-				break
-			}
-		}
+		item.SetActiveJob(jobs)
 	}
 	approvedAUR, _ := s.store.ListApprovedAURCommits(ctx)
-	verdict := fleet.EvaluateHost(store.ManagedHostWithStatus{
-		Host:      host,
-		Snapshot:  snapPtr,
-		ActiveJob: activeJob,
-	}, approvedAUR, s.fleet.LiveStageForHost(host.ID))
+	verdict := fleet.EvaluateHost(item, approvedAUR, s.fleet.LiveStageForHost(host.ID))
 	return &views.FleetRackSummaryData{
 		Host:     host,
 		Snapshot: snapPtr,

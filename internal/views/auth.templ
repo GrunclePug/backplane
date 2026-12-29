@@ -42,6 +42,9 @@ type AccountViewData struct {
 	PendingQRPath       string
 	FreshRecoveryCodes  []string
 	Sessions            []store.Session
+	APITokens           []store.APIToken
+	FreshTokenName      string
+	FreshToken          string
 	NextURL             string
 	LoadFailed          bool // only what is shown once is there
 }
@@ -293,6 +296,9 @@ templ AccountPage(meta PageMeta, data AccountViewData) {
 					</ul>
 				</section>
 			}
+			if data.FreshToken != "" {
+				@freshToken(data.FreshTokenName, data.FreshToken)
+			}
 			if data.LoadFailed {
 				<p class="part-about">Your settings could not be loaded. Backplane's log says why. <a class="underline underline-offset-2 hover:text-ink" href="/account">Try again</a> once you have saved what is above.</p>
 			} else {
@@ -307,7 +313,7 @@ templ accountSettings(data AccountViewData) {
 	@accountTOTP(data)
 	<section>
 		<h2>Password</h2>
-		<p class="part-about">A new password signs out every other device.</p>
+		<p class="part-about">A new password signs out every other device and revokes your API tokens.</p>
 		<form method="POST" action="/account/password" class="part-form">
 			<label>
 				<span class="field-label">Current password</span>
@@ -327,6 +333,7 @@ templ accountSettings(data AccountViewData) {
 		</form>
 	</section>
 	@accountDevices(data.Sessions)
+	@accountTokens(data)
 }
 
 // accountAction is a slab that opens to the form for something done rarely.
@@ -359,7 +366,7 @@ templ codeField(name, label string, required bool) {
 	</label>
 }
 
-// credentialField confirms a change to the PIN: with a code if security changes need one, else with the password.
+// credentialField confirms a new PIN or API token: with a code if security changes need one, else with the password.
 templ credentialField(data AccountViewData) {
 	if data.TOTPConfigured && data.TOTPEnabled && data.TOTPOnSensitive {
 		@codeField("credential", "Two-factor code", true)
@@ -551,7 +558,7 @@ templ accountTOTPRules(data AccountViewData) {
 				@totpRule("totp_on_login", "To sign in", "After your password.", data.TOTPOnLogin)
 				@totpRule("totp_on_unlock", "To unlock", "Then your PIN and password no longer unlock Backplane.", data.TOTPOnUnlock)
 				@totpRule("totp_on_fleet", "To change a machine", "Before an update, an approval, a restart or a change to its setup. Nightly updates ask once, when you turn them on.", data.TOTPOnFleet)
-				@totpRule("totp_on_sensitive", "To change security or download the database", "Before you change your PIN, loosen one of these rules or download a complete backup.", data.TOTPOnSensitive)
+				@totpRule("totp_on_sensitive", "To change security or download the database", "Before you change your PIN, make an API token, loosen one of these rules or download a complete backup.", data.TOTPOnSensitive)
 			</ul>
 		</fieldset>
 		<div class="part-form mt-5">
