@@ -866,11 +866,16 @@ func TestBrowser(t *testing.T) {
 				const pixels = new Uint32Array(ctx.getImageData(0, 0, bitmap.width, bitmap.height).data.buffer);
 				window.__png = [this.download, file.type, bitmap.width + "x" + bitmap.height, new Set(pixels).size > 20 ? "drawn" : "empty"].join(" ");
 			};
-			document.querySelector("#inspector-panel [data-picture-png]").click();
+			const button = document.querySelector("#inspector-panel [data-picture-png]");
+			button.focus();
+			button.click();
 		})()`)
 		env.waitJS(t, `window.__png && !document.querySelector("#inspector-panel [data-picture-png]").disabled`, "the PNG")
 		if got, want := eval[string](t, env, `window.__png`), "core-rack-01-split.png image/png 2960x2328 drawn"; got != want {
 			t.Errorf("PNG = %q, want %q", got, want)
+		}
+		if !eval[bool](t, env, `document.activeElement?.matches("[data-picture-png]")`) {
+			t.Error("the button lost the focus")
 		}
 
 		// A download looks like leaving the page to the browser, but the page stays and must stay live.

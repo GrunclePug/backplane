@@ -302,11 +302,13 @@
 
     const pngBtn = e.target.closest("[data-picture-png]");
     if (pngBtn) {
-      pngBtn.disabled = true;
+      const focused = document.activeElement === pngBtn;
+      pngBtn.disabled = true; // which also takes the focus away
       downloadPNG(pngBtn.form)
-        .catch(() => showToast("The PNG couldn't be made. Reload the page and try again.", true))
+        .catch(() => showToast("The PNG couldn't be made. Try again, or reload the page.", true))
         .finally(() => {
           pngBtn.disabled = false;
+          if (focused && document.activeElement === document.body) pngBtn.focus();
         });
     }
   });
