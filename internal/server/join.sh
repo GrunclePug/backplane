@@ -257,6 +257,10 @@ set_nights() {
 		restore_nights
 		die "tend can't work with $reboot_file: $(head -c 1000 "$tmp/said")"
 	fi
+	if grep -q '^off' "$tmp/said"; then
+		echo "Backplane can't restart this machine: $reboot_file turns restarts off, and an empty text leaves it alone. Change the file, or give Backplane a text for it."
+		return
+	fi
 	echo "Backplane may restart this machine at night. Asked right now, tend says: $(cat "$tmp/said")"
 	if grep -q '^no restart is due' "$tmp/said" && grep -q '^[[:space:]]*\[\[busy\]\]' "$reboot_file"; then
 		echo "So it didn't try the checks in $reboot_file. Run them once yourself, as $user."

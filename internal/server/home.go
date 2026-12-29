@@ -115,6 +115,12 @@ func buildHome(in homeInput) views.HomeData {
 			explained[id] = true
 		}
 	}
+	broken := ""
+	for _, m := range machines {
+		if m.Host.RestartFailed() {
+			broken = m.Host.Name
+		}
+	}
 	for _, m := range machines {
 		if m.hostKeyRefused() {
 			blocked = append(blocked, askHostKey(m))
@@ -148,7 +154,7 @@ func buildHome(in homeInput) views.HomeData {
 		} else if setupToReview(m.v) {
 			arcus = append(arcus, askArcus(m))
 		}
-		if ask, ok := askOverdue(m, in.now); ok {
+		if ask, ok := askOverdue(m, broken, in.now); ok {
 			overdue = append(overdue, ask)
 		}
 		if m.Host.AllowRemoteApply && m.v.HasTend && !m.v.TendSchemaUnsupported && m.v.TendConfigError == "" {
@@ -432,8 +438,8 @@ func askRestart(m homeMachine, svc fleet.TendServicePending, last store.FleetJob
 
 // askOverdue asks for a look at a machine that should restart at night but doesn't get to it: at once if
 // tend can't do it, and otherwise after a week. The question is a new one every week, so that the daily
-// message repeats it.
-func askOverdue(m homeMachine, now time.Time) (views.HomeAsk, bool) {
+// message repeats it. broken is a machine whose own restart went wrong, which holds up all others.
+func askOverdue(m homeMachine, broken string, now time.Time) (views.HomeAsk, bool) {
 	h, last := m.Host, m.runs.LastRestart
 	if !h.AutoRestart || h.RestartFailed() || !m.v.RebootRequired || m.Snapshot.RestartDueSince == nil || m.v.NeverRestarts(h) != "" {
 		return views.HomeAsk{}, false
@@ -443,7 +449,7 @@ func askOverdue(m homeMachine, now time.Time) (views.HomeAsk, bool) {
 		return views.HomeAsk{
 			ID: fmt.Sprintf("cantrestart-%d", h.ID), Kind: "blocked", HostID: h.ID, Reconnect: true,
 			Title:  h.Name + " can't restart at night",
-			Detail: views.FullStop(last.ErrorText) + " Correct /etc/tend/reboot.toml there, or connect the machine again if it's about a sudo rule or the key.",
+			Detail: views.FullStop(last.ErrorText) + " Correct /etc/tend/reboot.toml there, or connect the machine again if it's about a sudo rule or the key. It's asked again the next night.",
 		}, true
 	}
 	weeks := int(now.Sub(since) / (7 * 24 * time.Hour))
@@ -455,7 +461,11 @@ func askOverdue(m homeMachine, now time.Time) (views.HomeAsk, bool) {
 		Title:  h.Name + " still waits for the restart that finishes an update",
 		Detail: "It has been due since " + since.Local().Format("2 January") + ".",
 	}
-	if why := fleet.RestartHeldBack(m.ManagedHostWithStatus, m.runs, m.v, now); why != "" {
+	why := fleet.RestartHeldBack(m.ManagedHostWithStatus, m.runs, m.v, now)
+	if broken != "" {
+		why = "no machine restarts at night until a check finds " + broken + " in order"
+	}
+	if why != "" {
 		ask.Detail += " " + views.FullStop(why)
 	}
 	return ask, true

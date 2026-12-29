@@ -82,7 +82,7 @@ func TestNightlyRestart(t *testing.T) {
 		if len(a.asked) != 1 || len(b.asked) != 1 || a.asked[0].Before(slow.runsDone[0]) {
 			l.t.Fatalf("asked %s and %s, and the update ended at %s", l.offsets(a.asked), l.offsets(b.asked), l.offsets(slow.runsDone))
 		}
-		if gap := b.asked[0].Sub(a.restarted[0]); gap < time.Minute {
+		if gap := b.asked[0].Sub(a.restarted[0]); gap <= store.RestartSettles+time.Minute { // or a service that stays down is never noticed
 			l.t.Errorf("beta was asked %s after alpha went down for a minute", gap)
 		}
 	})

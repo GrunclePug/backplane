@@ -13,7 +13,7 @@ import (
 // the host may restart until it is back.
 const RestartKind = "tend_reboot"
 
-// RestartSettles is how long a host gets after a restart until what runs on it counts again.
+// RestartSettles is how long a host gets after a restart until what doesn't answer is worth an alert.
 const RestartSettles = 5 * time.Minute
 
 // SetHostAutoRestart turns the nightly restart of a host on or off. Turning it off ends a problem with

@@ -98,11 +98,12 @@ func decisions(in homeInput) []store.Decision {
 	return out
 }
 
-// saidByAlert reports whether an alert of the last day already gave the reason that this decision is about.
+// saidByAlert reports whether an alert of this night already gave the reason that this decision is about.
+// The text of an older one may have changed since it was sent.
 func saidByAlert(in homeInput, m homeMachine, kind string) bool {
 	return slices.ContainsFunc(in.incidents, func(a store.AlertEvent) bool {
 		id, update := fleetIncident(a.SourceKey)
-		if id == 0 || id != m.Host.ID || store.IsRestartIncident(a.SourceKey) || in.now.Sub(a.CreatedAt) > 24*time.Hour {
+		if id == 0 || id != m.Host.ID || store.IsRestartIncident(a.SourceKey) || in.now.Sub(a.CreatedAt) > 20*time.Hour {
 			return false
 		}
 		return !update || kind == "lost" || m.v.UpdateBlocked != "" && strings.Contains(a.Message, m.v.UpdateBlocked)

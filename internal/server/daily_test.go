@@ -9,6 +9,7 @@ import (
 
 	"github.com/grunclepug/backplane/internal/integrations"
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/views"
 )
 
 // restarts is a machine that restarts itself at night and has waited for that for so long.
@@ -49,7 +50,7 @@ func TestHomeRestarts(t *testing.T) {
 		{"doesn't allow it", box(1, "nas", restarts(8*day), tendWith(allFeatures, "")), nil, "wait", "Finishes updating when it restarts", []string{
 			"overdue | nas still waits for the restart that finishes an update | It has been due since 2 March. The machine itself doesn't allow it. | link=/machines/1 host=1"}},
 		{"tend can't do it", box(1, "nas", restarts(day)), blocked, "ok", "Restarts tonight to finish an update", []string{
-			"blocked | nas can't restart at night | tend can't restart it: line 3: unknown key. Correct /etc/tend/reboot.toml there, or connect the machine again if it's about a sudo rule or the key. | host=1 reconnect"}},
+			"blocked | nas can't restart at night | tend can't restart it: line 3: unknown key. Correct /etc/tend/reboot.toml there, or connect the machine again if it's about a sudo rule or the key. It's asked again the next night. | host=1 reconnect"}},
 		{"tend couldn't do an older one", box(1, "nas", restarts(time.Hour)), blocked, "ok", "Restarts tonight to finish an update", nil},
 	} {
 		in := input(tt.m)
@@ -65,6 +66,13 @@ func TestHomeRestarts(t *testing.T) {
 		if !slices.Equal(asks, tt.asks) {
 			t.Errorf("%s: asks\n%s\nwant\n%s", tt.name, strings.Join(asks, "\n"), strings.Join(tt.asks, "\n"))
 		}
+	}
+
+	broken := box(2, "web", host(func(h *store.ManagedHost) { h.AutoRestart, h.RestartProblem = true, "It isn't back." }))
+	if !slices.ContainsFunc(buildHome(input(box(1, "nas", restarts(8*day)), broken)).Asks, func(a views.HomeAsk) bool {
+		return a.HostID == 1 && a.Detail == "It has been due since 2 March. No machine restarts at night until a check finds web in order."
+	}) {
+		t.Error("the look at nas doesn't name web, whose restart went wrong")
 	}
 }
 

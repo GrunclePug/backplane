@@ -30,6 +30,7 @@ var defaultRestartTimes = restartTimes{
 const (
 	askAgainAfter  = 30 * time.Minute // a host that was busy
 	updatePatience = 90 * time.Minute // how long restarts wait for the updates of other hosts
+	nextAfter      = 7 * time.Minute  // the last host is back: longer than alerts pause, so that they aren't silent all the time
 	ownTurn        = time.Hour        // before the window closes, when Backplane's own host no longer waits for the others
 )
 
@@ -133,7 +134,7 @@ func (c *Coordinator) restartNightly(ctx context.Context, now time.Time, hosts [
 	over := false
 	for _, r := range runs { // also those of hosts that were turned off since
 		if last := restartTonight(r, w); last != nil && last.StartedAt != nil {
-			over = over || last.Status == "failed" || last.Status == "succeeded" && now.Sub(*last.FinishedAt) < store.RestartSettles
+			over = over || last.Status == "failed" || last.Status == "succeeded" && now.Sub(*last.FinishedAt) < nextAfter
 		}
 	}
 	for _, h := range hosts {
