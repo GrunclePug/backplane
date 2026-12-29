@@ -679,7 +679,7 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 			if prev != nil {
 				for _, outlets := range prev.OutletsByDev {
 					for _, o := range outlets {
-						o.HasMetering = false // nobody measures it now
+						o.HasMetering, o.CanCycle, o.CanToggle = false, false, false // nobody knows what it does now
 						snap.Outlets = append(snap.Outlets, o)
 					}
 				}

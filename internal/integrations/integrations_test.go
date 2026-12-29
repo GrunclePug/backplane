@@ -876,7 +876,7 @@ func TestUniFiClassicEnrichmentOutletsSFPLLDPAndActions(t *testing.T) {
 		t.Fatalf("reconnect_client failed: action=%q err=%v", gotClientAction, err)
 	}
 
-	// The last known outlets stay when the local login stops working, but not what they measured.
+	// The last known outlets stay when the local login stops working, but only as what they were.
 	_, prev := NewLiveStore().ReplaceSuccess(cfg.ID, cfg.SiteID, snap)
 	lockedOut := cfg
 	lockedOut.LocalPassword = "changed since"
@@ -884,7 +884,7 @@ func TestUniFiClassicEnrichmentOutletsSFPLLDPAndActions(t *testing.T) {
 	if err != nil || len(old.PartialErrors) != 1 {
 		t.Fatalf("poll without the local login: %v, %q", err, old.PartialErrors)
 	}
-	if len(old.Outlets) != 1 || !old.Outlets[0].RelayState || old.Outlets[0].HasMetering {
+	if len(old.Outlets) != 1 || !old.Outlets[0].RelayState || old.Outlets[0].HasMetering || old.Outlets[0].CanCycle || old.Outlets[0].CanToggle {
 		t.Fatalf("outlets without the local login = %+v", old.Outlets)
 	}
 
