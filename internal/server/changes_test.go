@@ -362,6 +362,7 @@ func TestDeviceButtonsInTemplates2FA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	asks := regexp.MustCompile(`data-confirm-totp=\{ strconv\.FormatBool\((data\.Require2FAOnFleet|needCode)\) \}`)
 	tags := 0
 	for _, path := range templates {
 		source, err := os.ReadFile(path)
@@ -370,7 +371,7 @@ func TestDeviceButtonsInTemplates2FA(t *testing.T) {
 		}
 		for _, tag := range regexp.MustCompile(`<\w+\s[^<>]*/actions/[^<>]*>`).FindAllString(string(source), -1) {
 			tags++
-			if !strings.Contains(tag, "data-confirm-totp={ strconv.FormatBool(") && !strings.Contains(tag, "{ locateQuestion(data)... }") {
+			if !(asks.MatchString(tag) && strings.Contains(tag, "-confirm={ ")) && !strings.Contains(tag, "{ locateQuestion(data)... }") {
 				t.Errorf("%s: this doesn't ask for a code: %s", path, tag)
 			}
 		}
