@@ -203,6 +203,52 @@ func TestWebhookErrorHidesToken(t *testing.T) {
 	}
 }
 
+func TestRepeatedKeyStaysOutOfAlerts(t *testing.T) {
+	const key = "7f3a9c2e-5b71-4d8e-9a60-c01be2d4f583"
+	// Something in between refuses every request and shows what it got.
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_ = r.Header.Write(w)
+	}))
+	defer proxy.Close()
+
+	for _, cfg := range []store.Integration{
+		{Kind: "unifi", BaseURL: proxy.URL, APIKey: key},
+		{Kind: "unifi", BaseURL: strings.Replace(proxy.URL, "//", "//admin:hunter2@", 1)},
+		{Kind: "proxmox", BaseURL: proxy.URL, APIKey: "root@pam!backplane=" + key},
+	} {
+		st, r, it := newAlertEnv(t)
+		if err := st.CreateAlertWebhook(t.Context(), "chat", "generic", "http://127.0.0.1:1/"); err != nil {
+			t.Fatal(err)
+		}
+		cfg.ID, cfg.SiteID, cfg.Name = it.ID, it.SiteID, it.Name
+		m := integrations.NewManager(st, integrations.NewLiveStore(), nil, r.logger, 15*time.Second)
+		m.SetPollHandler(r.HandleIntegrationPoll)
+		for range pollFailureThreshold {
+			if err := m.SyncOne(t.Context(), cfg); err == nil {
+				t.Fatal("the poll worked")
+			}
+		}
+		saved, err := st.GetIntegration(t.Context(), it.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alerts, err := st.ListAlerts(t.Context(), 1)
+		if err != nil || len(alerts) != 1 {
+			t.Fatalf("alerts = %v, %v; want one", alerts, err)
+		}
+		due, err := st.DueAlertDeliveries(t.Context(), time.Now().Add(time.Minute))
+		if err != nil || len(due) != 1 {
+			t.Fatalf("notifications = %v, %v; want one", due, err)
+		}
+		for where, text := range map[string]string{"integration": saved.LastError, "incident": alerts[0].Message, "webhook": due[0].Message} {
+			if !strings.HasSuffix(text, "returned 502: the answer isn't shown, because it repeats the key or password") {
+				t.Errorf("%s at %s, %s: %q", cfg.Kind, cfg.BaseURL, where, text)
+			}
+		}
+	}
+}
+
 func TestWebAlertHidesSignIn(t *testing.T) {
 	st, r, _ := newAlertEnv(t)
 	var up atomic.Bool

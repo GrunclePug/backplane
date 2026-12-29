@@ -116,11 +116,7 @@ func (u *UniFiProvider) doJSON(ctx context.Context, client *http.Client, cfg sto
 		return resp.StatusCode, fmt.Errorf("read unifi response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(raw))
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
-		return resp.StatusCode, fmt.Errorf("unifi %s %s returned %d: %s", method, path, resp.StatusCode, msg)
+		return resp.StatusCode, fmt.Errorf("unifi %s %s returned %d: %s", method, path, resp.StatusCode, refusal(resp, raw))
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -854,10 +850,7 @@ func (cs *classicSession) do(ctx context.Context, client *http.Client, method, r
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(raw))
-		if len(msg) > 160 {
-			msg = msg[:160]
-		}
+		msg := refusal(resp, raw)
 		if resp.StatusCode == http.StatusUnauthorized {
 			return fmt.Errorf("classic %s %s returned %w: %s", method, relPath, errUnauthorized, msg)
 		}

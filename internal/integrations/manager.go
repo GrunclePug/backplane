@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -577,6 +578,43 @@ func safeReason(it store.Integration, err error) error {
 		}
 	}
 	return store.SafeReason(raw, err)
+}
+
+// refusal is what a system says about a request that it refused. If the answer repeats how the request
+// signed in, as a proxy with a page for debugging does, it is left out. That is looked for before the text
+// is cut to length, which could leave a part of a key.
+func refusal(resp *http.Response, body []byte) string {
+	req, text := resp.Request, strings.TrimSpace(string(body))
+	text = text[:min(len(text), 4096)] // far more than is shown
+	// "Basic KEY==" and "PVEAPIToken=USER!NAME=KEY"
+	auth := strings.TrimRight(req.Header.Get("Authorization"), "=")
+	_, password, _ := req.BasicAuth() // of an address with a sign-in
+	secrets := []string{req.Header.Get("X-API-Key"), req.Header.Get("X-Csrf-Token"), auth[strings.LastIndexAny(auth, " =")+1:], password}
+	for _, c := range req.Cookies() {
+		if len(c.Value) >= 8 { // a load balancer adds short ones, which are no secret
+			secrets = append(secrets, c.Value)
+		}
+	}
+	if repeats(text+html.UnescapeString(text), secrets...) {
+		return hiddenAnswer
+	}
+	return shorten(text)
+}
+
+const hiddenAnswer = "the answer isn't shown, because it repeats the key or password"
+
+// repeats reports whether text holds one of the secrets. Eight characters in a row are enough, because
+// a page may cut a long one short or escape some of its characters. A shorter one counts as a whole.
+func repeats(text string, secrets ...string) bool {
+	for _, secret := range secrets {
+		n := min(len(secret), 8)
+		for i := 0; n > 0 && i+n <= len(secret); i++ {
+			if strings.Contains(text, secret[i:i+n]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // clientFor returns the client of the integration's worker. Without a worker, or if the client
