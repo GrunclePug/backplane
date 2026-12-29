@@ -233,6 +233,15 @@ func TestMergeLinks(t *testing.T) {
 		{name: "a link without ports behind panels", cables: []string{"sw1-panel1", "far-panel2-far-sw1"}, links: []store.DiscoveredLink{link("sw", 0, "far-sw", 0, "uplink")}, want: []string{"far-sw 1 to sw 1 via far-panel 2 via panel 1: live 1000"}},
 		{name: "a link without ports, and two cables it could be", cables: []string{"sw1-panel1", "sw2-panel2"}, links: []store.DiscoveredLink{link("sw", 0, "far-sw", 0, "uplink")}, want: []string{
 			"far-sw 0 to sw 0: live 1000", "panel 1 to sw 1: unsure 0", "panel 2 to sw 2: unsure 0"}},
+		{name: "links without ports, and one cable that each could be", cables: []string{"sw1-panel1"}, links: []store.DiscoveredLink{link("sw", 0, "far-sw", 0, "uplink"), link("nvr", 0, "sw", 0, "uplink")}, want: []string{
+			"far-sw 0 to sw 0: live 1000", "nvr 0 to sw 0: live 1000", "panel 1 to sw 1: unsure 0"}},
+		{name: "links without ports, and only one that has no cable yet", cables: []string{"sw1-panel1", "sw2-nas2"}, links: []store.DiscoveredLink{link("sw", 0, "far-sw", 0, "uplink"), link("nas", 0, "sw", 0, "uplink")}, want: []string{
+			"far-sw 0 to sw 1 via panel 1: live 1000", "nas 2 to sw 2: live 1000"}},
+		{name: "a link that is reported with and without ports, and one without", cables: []string{"sw1-panel1", "sw2-panel2"}, links: []store.DiscoveredLink{
+			link("sw", 0, "far-sw", 0, "uplink"), link("sw", 1, "far-sw", 1, "uplink"), link("nvr", 0, "sw", 0, "uplink")}, want: []string{
+			"far-sw 1 to sw 1 via panel 1: live 1000", "nvr 0 to sw 2 via panel 2: live 1000"}},
+		{name: "a port that the rack doesn't have", cables: []string{"sw1-nas4"}, links: []store.DiscoveredLink{link("sw", 1, "nas", 9, "lldp")}, want: []string{"nas 4 to sw 1: live 1000"}},
+		{name: "two links on ports that the rack doesn't have", links: []store.DiscoveredLink{link("sw", 8, "nas", 8, "lldp"), link("sw", 9, "nas", 9, "lldp")}, want: []string{"nas 8 to sw 8: undrawn 1000", "nas 9 to sw 9: undrawn 1000"}},
 		{name: "a link without ports over one cable", cables: []string{"sw1-nas1"}, links: []store.DiscoveredLink{link("sw", 0, "nas", 0, "uplink")}, want: []string{"nas 1 to sw 1: live 1000"}},
 		{name: "a link without ports over two cables", cables: []string{"sw1-nas1", "sw2-nas2"}, links: []store.DiscoveredLink{link("sw", 0, "nas", 0, "uplink")}, want: []string{"nas 1 to sw 1: live 1000", "nas 2 to sw 2: live 1000"}},
 		{name: "two links that each say only one port", links: []store.DiscoveredLink{link("sw", 1, "far-sw", 0, "lldp"), link("sw", 2, "far-sw", 0, "lldp"), link("sw", 0, "far-sw", 3, "lldp")}, want: []string{
@@ -337,6 +346,16 @@ func TestMapLeavesPowerOut(t *testing.T) {
 	data := drawTopology(srv.buildTopology(n, []store.Cable{{ID: 1, PortAID: 21, PortBID: 31, CableType: "power"}}))
 	if len(data.Links) != 1 || data.Links[0].A.Port != "Port 3" || data.Links[0].B.Port != "Port 1" || data.Links[0].B.PortURL != "" {
 		t.Errorf("links = %+v", data.Links)
+	}
+
+	// With a cable to the port that someone added for it, that's the port.
+	n = srv.netDevicesOf(devs, map[int64][]store.DevicePort{
+		1: {{ID: 13, PortIdx: 3, Name: "Port 3", Kind: "rj45"}},
+		2: {{ID: 21, PortIdx: 1, Name: "PSU 1", Kind: "power"}, {ID: 22, PortIdx: 2, Name: "LAN", Kind: "rj45"}},
+	})
+	links := srv.buildTopology(n, []store.Cable{{ID: 1, PortAID: 13, PortBID: 22, CableType: "cat6"}}).links
+	if len(links) != 1 || describe(links[0]) != "nas 2 to sw 3: live 0" {
+		t.Errorf("with a cable, %d links, the first %s", len(links), describe(links[0]))
 	}
 }
 

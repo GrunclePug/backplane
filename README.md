@@ -271,7 +271,7 @@ Configure, edit, and test integrations under **Settings**, **Integrations**:
 
 ## Network Map
 
-**Network map** on the **Racks** page shows a site as columns: gateways, then the switches behind them, then what is plugged in. It draws itself, so there is nothing to arrange. A cable that runs through patch panels is one line. That also works between two racks, when the switch reports the port or only one cable of the device ends at a panel. Point at a device to see its way to the gateway, and click one that stands in a rack to open it there. The list below the map has every link with its ports, cable, speed and VLAN.
+**Network map** on the **Racks** page shows a site as columns: gateways, then the switches behind them, then what is plugged in. It draws itself, so there is nothing to arrange. A cable that runs through patch panels is one line. That also works between two racks, when the switch reports the port, or when a device has only one cable to a panel and one link that it can be. Point at a device to see its way to the gateway, and click one that stands in a rack to open it there. The list below the map has every link with its ports, cable, speed and VLAN.
 
 A yellow line is a link that the network reports and that has no cable in the rack yet. A dotted line isn't confirmed: it's only a cable, or whatever reported it doesn't answer now. UniFi reports the ports of its links only with a local account; with just an API key, the map knows which device each one is connected through.
 
