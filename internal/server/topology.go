@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/grunclepug/backplane/internal/store"
 )
@@ -21,10 +22,11 @@ type topoLink struct {
 	asA, asB int       // the ports as a report calls them, which can be numbers that the rack doesn't have
 	via      []netPort // the patch panels in between
 	cables   []store.Cable
-	reported bool // the network reports this link
-	stale    bool // it did, but whoever said so doesn't answer now
-	shared   bool // others are on the same port, so something is in between
-	mbps     int  // what it runs at, 0 when nothing reports it
+	reported bool      // the network reports this link
+	seen     time.Time // when it last did, if that wasn't just now
+	named    time.Time // the same for its ports, when no cable says them
+	shared   bool      // others are on the same port, so something is in between
+	mbps     int       // what it runs at, 0 when nothing reports it
 	vlan     string
 	network  string
 	down     bool // one end reports a dead port
@@ -193,7 +195,9 @@ func cableRuns(n *netDevices, cables []store.Cable) []*topoLink {
 // mergeReports marks the cables that the reported links run over, and adds the links that no cable is
 // drawn for. The most certain ones come first: they say which of several cables they are.
 func mergeReports(links []*topoLink, reports []netLink) []*topoLink {
-	slices.SortStableFunc(reports, func(x, y netLink) int { return cmp.Compare(y.certainty(), x.certainty()) })
+	slices.SortStableFunc(reports, func(x, y netLink) int {
+		return cmp.Or(cmp.Compare(y.certainty(), x.certainty()), newestFirst(x.seen, y.seen))
+	})
 	reports = slices.DeleteFunc(reports, func(r netLink) bool { return confirm(links, r) })
 	for i, r := range reports {
 		if !confirm(links, r) { // or one before it was the same link
@@ -246,11 +250,11 @@ func (p netPort) inRack() bool {
 }
 
 func (l *topoLink) report(r netLink) {
-	if l.reported && (!l.stale || r.stale) {
+	if l.reported && newestFirst(l.seen, r.seen) <= 0 {
 		return
 	}
-	l.reported, l.stale, l.shared = true, r.stale, r.shared
-	if !r.stale {
+	l.reported, l.seen, l.shared = true, r.seen, r.shared
+	if r.seen.IsZero() {
 		l.mbps = r.mbps
 	}
 }
@@ -258,6 +262,9 @@ func (l *topoLink) report(r netLink) {
 // name takes over the ports that a report names.
 func (l *topoLink) name(r netLink) {
 	r = l.along(r)
+	if len(l.cables) == 0 && (l.asA == 0 && r.a.number > 0 || l.asB == 0 && r.b.number > 0) {
+		l.named = r.seen
+	}
 	l.a.number, l.b.number = cmp.Or(l.a.number, r.a.number), cmp.Or(l.b.number, r.b.number)
 	l.asA, l.asB = cmp.Or(l.asA, r.a.number), cmp.Or(l.asB, r.b.number)
 }
@@ -369,7 +376,7 @@ func (s *Server) clientLinks(n *netDevices, links []*topoLink) []netLink {
 		if there := busy[at]; there != nil && there != d {
 			continue
 		}
-		seen[at] = append(seen[at], netLink{a: at, b: netPort{d: d}, stale: n.stale(key)})
+		seen[at] = append(seen[at], netLink{a: at, b: netPort{d: d}, seen: cmp.Or(c.PortSeen, c.LastSeen)})
 	}
 	place := func(d *netDevice) int { return slices.Index(n.all, d) }
 	ports := slices.SortedFunc(maps.Keys(seen), func(x, y netPort) int {
@@ -388,7 +395,9 @@ func (s *Server) clientLinks(n *netDevices, links []*topoLink) []netLink {
 				on = slices.DeleteFunc(on, func(l netLink) bool { return !first(l) })
 			}
 		}
-		slices.SortFunc(on, func(x, y netLink) int { return cmp.Compare(place(x.b.d), place(y.b.d)) })
+		slices.SortFunc(on, func(x, y netLink) int {
+			return cmp.Or(cmp.Compare(place(x.b.d), place(y.b.d)), newestFirst(x.seen, y.seen))
+		})
 		on = slices.CompactFunc(on, func(x, y netLink) bool { return x.b.d == y.b.d })
 		for i := range on {
 			on[i].shared = len(on) > 1

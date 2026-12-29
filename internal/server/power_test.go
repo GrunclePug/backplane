@@ -10,8 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/grunclepug/backplane/internal/store"
+	"github.com/grunclepug/backplane/internal/views"
 )
 
 func TestRackShowsItsMeasuredLoad(t *testing.T) {
@@ -224,10 +226,13 @@ func TestOutletOnASilentPDUIsNoBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.ints.Live().ReplaceSuccess(it.ID, sites[0].ID, store.SnapshotPayload{
-		Devices: []store.LiveDevice{{ExternalID: "pdu-02", Name: "pdu-02", State: "offline"}},
-		Outlets: []store.LiveOutlet{{DeviceExternalID: "pdu-02", Index: 1, RelayState: true}},
-	})
+	report := func(state string, outletSeen time.Time) {
+		srv.ints.Live().ReplaceSuccess(it.ID, sites[0].ID, store.SnapshotPayload{
+			Devices: []store.LiveDevice{{ExternalID: "pdu-02", Name: "pdu-02", State: state}},
+			Outlets: []store.LiveOutlet{{DeviceExternalID: "pdu-02", Index: 1, RelayState: true, LastSeen: outletSeen}},
+		})
+	}
+	report("offline", time.Time{})
 	pdu, err := st.CreateDevice(ctx, store.Device{
 		RackID: 1, Name: "pdu-02", Category: "pdu", UPosition: 12, UHeight: 1, IntegrationID: &it.ID, ExternalID: "pdu-02",
 	}, []store.TemplatePort{{Idx: 1, Name: "Outlet 1", Kind: "power"}})
@@ -239,22 +244,38 @@ func TestOutletOnASilentPDUIsNoBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for path, want := range map[string]string{
-		fmt.Sprintf("/racks/1/devices/%d/inspector", byName["pdu-01"].ID):     "off? compute-01 may lose power: PSU 2 is on pdu-02, which doesn't answer.",
-		fmt.Sprintf("/racks/1/devices/%d/inspector", byName["compute-01"].ID): "PSU 2 of compute-01 is on pdu-02, which doesn't answer.",
-	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.AddCookie(cookie)
-		rec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, req)
-		page := html.UnescapeString(rec.Body.String())
-		if !strings.Contains(page, want) {
-			t.Errorf("%s: missing %q", path, want)
-		}
-		if strings.Contains(page, "Fed by") {
-			t.Errorf("%s: counts a silent PDU as a feed", path)
+	inspector := func(name string) string { return fmt.Sprintf("/racks/1/devices/%d/inspector", byName[name].ID) }
+	check := func(pages map[string]string) {
+		t.Helper()
+		for path, want := range pages {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.AddCookie(cookie)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			page := strings.Join(strings.Fields(html.UnescapeString(rec.Body.String())), " ")
+			if !strings.Contains(page, want) {
+				t.Errorf("%s: missing %q", path, want)
+			}
+			if strings.Contains(page, "Fed by") {
+				t.Errorf("%s: counts a silent PDU as a feed", path)
+			}
 		}
 	}
+	check(map[string]string{
+		inspector("pdu-01"):     "off? compute-01 may lose power: PSU 2 is on pdu-02, which doesn't answer.",
+		inspector("compute-01"): "PSU 2 of compute-01 is on pdu-02, which doesn't answer.",
+	})
+
+	// It is there, but its outlets are from an earlier poll. That one was on then says nothing about now.
+	now := time.Now()
+	seen := now.Add(-50 * time.Hour)
+	report("online", seen)
+	byName["pdu-02"] = pdu
+	check(map[string]string{
+		inspector("pdu-01"):     "off? compute-01 may lose power: PSU 2 is on pdu-02, and nothing says now whether that outlet is on.",
+		inspector("compute-01"): "PSU 2 of compute-01 is on pdu-02, which doesn't say now whether that outlet is on.",
+		inspector("pdu-02"):     "pdu-02 doesn't say now which outlets are on. It last did " + views.Clock(seen, now) + ".",
+	})
 }
 
 // The buttons of an outlet follow the switch for changes to machines, like those of a virtual machine.

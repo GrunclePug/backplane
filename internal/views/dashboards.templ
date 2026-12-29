@@ -562,6 +562,9 @@ templ outletsTile(w WidgetRenderData) {
 	} else if w.OutletDevName != "" {
 		<p class="tile-label">{ w.OutletDevName }</p>
 	}
+	if len(w.Outlets) > 0 && !w.Outlets[0].LastSeen.IsZero() {
+		<p class="tile-more">{ Sentence(seenAgo(w.Outlets[0].LastSeen)) }</p>
+	}
 	<ul class="tile-rows tile-pairs">
 		for _, o := range w.Outlets {
 			<li>

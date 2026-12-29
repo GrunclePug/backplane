@@ -67,6 +67,7 @@ func (s *Server) computeSuggestedRackCables(n *netDevices, rackID int64, existin
 			CableType:   cType,
 			Color:       color,
 			Source:      l.source,
+			Seen:        l.seen,
 		})
 	}
 	return out

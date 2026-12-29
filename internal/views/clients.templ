@@ -78,14 +78,16 @@ templ clientsPick(data ClientsViewData, filterType, label string, count int) {
 }
 
 templ clientRow(row ClientRowView) {
-	{{ c := row.Client }}
+	{{ c, here := row.Client, row.Client.LastSeen.IsZero() }}
 	<tr>
 		<td data-cell="name">
 			<div class="flex items-center gap-3">
 				if c.IsBlocked {
 					@lamp("bad")
-				} else {
+				} else if here {
 					@lamp("ok")
+				} else {
+					@lamp("off")
 				}
 				<strong class="slab-name">{ c.Name }</strong>
 				if c.IsBlocked {
@@ -94,6 +96,9 @@ templ clientRow(row ClientRowView) {
 			</div>
 			if c.Hostname != "" && c.Hostname != c.Name {
 				<p class="slab-more pl-[21px]">{ c.Hostname }</p>
+			}
+			if !here {
+				<p class="slab-more pl-[21px]">{ Sentence(seenAgo(c.LastSeen)) }</p>
 			}
 		</td>
 		<td data-cell="address" class="tabular">
@@ -113,7 +118,7 @@ templ clientRow(row ClientRowView) {
 					if c.Channel > 0 {
 						<span>Channel { strconv.Itoa(c.Channel) }</span>
 					}
-					if c.SignalDBm < 0 {
+					if here && c.SignalDBm < 0 {
 						<span class={ signalClass(c.SignalDBm) }>{ fmt.Sprintf("%d dBm", c.SignalDBm) }</span>
 					}
 				</p>
@@ -130,6 +135,9 @@ templ clientRow(row ClientRowView) {
 			} else {
 				Wired
 			}
+			if here && !c.PortSeen.IsZero() {
+				<p class="slab-more">Port { seenAgo(c.PortSeen) }</p>
+			}
 		</td>
 		<td data-cell="network">
 			{ c.NetworkName }
@@ -138,23 +146,23 @@ templ clientRow(row ClientRowView) {
 			}
 		</td>
 		<td data-cell="in" class="text-right tabular">
-			if c.RxBps > 0 || c.TxBps > 0 {
+			if here && (c.RxBps > 0 || c.TxBps > 0) {
 				{ FormatBps(c.RxBps) }
 			}
 		</td>
 		<td data-cell="out" class="text-right tabular">
-			if c.RxBps > 0 || c.TxBps > 0 {
+			if here && (c.RxBps > 0 || c.TxBps > 0) {
 				{ FormatBps(c.TxBps) }
 			}
 		</td>
 		<td data-cell="uptime" class="text-right tabular">
-			if c.UptimeSec > 0 {
+			if here && c.UptimeSec > 0 {
 				{ FormatUptime(c.UptimeSec) }
 			}
 		</td>
 		<td data-cell="actions">
 			<div class="flex justify-end gap-2">
-				if c.CanReconnect && !c.IsBlocked {
+				if here && c.CanReconnect && !c.IsBlocked {
 					<form
 						method="POST"
 						action={ templ.SafeURL(fmt.Sprintf("/actions/clients/%d/%s/reconnect", c.IntegrationID, url.PathEscape(c.ClientID))) }
@@ -163,7 +171,7 @@ templ clientRow(row ClientRowView) {
 						<button type="submit" class="btn btn-small text-mute hover:text-ink" aria-label={ "Reconnect " + c.Name }>Reconnect</button>
 					</form>
 				}
-				if c.CanBlock {
+				if here && c.CanBlock {
 					if c.IsBlocked {
 						<form
 							method="POST"

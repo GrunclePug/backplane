@@ -467,6 +467,7 @@ type LivePort struct {
 	LLDPNeighborName    string
 	LLDPNeighborMAC     string
 	LLDPNeighborPort    string
+	NeighborSeen        time.Time // when the neighbour was last reported, if the latest poll couldn't ask for it
 	ConnectedClientName string
 	ConnectedClientIP   string
 	ConnectedClientMAC  string
@@ -489,6 +490,7 @@ type LiveOutlet struct {
 	VoltageV         float64
 	CanCycle         bool
 	CanToggle        bool
+	LastSeen         time.Time // when it was last reported, if the latest poll couldn't ask for it
 	UpdatedAt        time.Time
 }
 
@@ -558,7 +560,8 @@ type DiscoveredLink struct {
 	DeviceBExtID  string
 	PortBIdx      int
 	SpeedMbps     int
-	Source        string // lldp, uplink
+	Source        string    // lldp, uplink
+	LastSeen      time.Time // when it was last reported, if the latest poll couldn't ask for it
 }
 
 // LiveClient is a discovered wired/wireless client from a network controller.
@@ -586,6 +589,8 @@ type LiveClient struct {
 	IsBlocked      bool
 	CanReconnect   bool
 	CanBlock       bool
+	LastSeen       time.Time // when it was last reported, if the latest poll couldn't ask for it
+	PortSeen       time.Time // the same for the port it is on
 	UpdatedAt      time.Time
 }
 

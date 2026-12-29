@@ -2,6 +2,7 @@ package integrations
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -494,7 +495,7 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 		dev          store.LiveDevice
 		ports        []store.LivePort
 		radios       []store.LiveRadio
-		uplink       string // ID of the device it is connected through
+		uplink       store.DiscoveredLink // to the device it is connected through
 		partialError string
 	}
 	results := make([]devFetchResult, len(devices))
@@ -519,13 +520,15 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 			if detErr != nil {
 				errs = append(errs, fmt.Sprintf("device %s detail: %v", d.Name, detErr))
 			}
-			uplink := ""
+			// The API names the device but not the ports. Those come with a local account, below.
+			uplink := store.DiscoveredLink{IntegrationID: cfg.ID, DeviceAExtID: d.ID, Source: "uplink"}
 			if detErr == nil && detail.Uplink != nil {
-				uplink = detail.Uplink.DeviceID
+				uplink.DeviceBExtID = detail.Uplink.DeviceID
 			} else if detErr != nil && prev != nil {
 				for _, lk := range prev.Links {
 					if lk.DeviceAExtID == d.ID && lk.Source == "uplink" && lk.PortAIdx == 0 {
-						uplink = lk.DeviceBExtID
+						uplink = lk
+						uplink.LastSeen = cmp.Or(lk.LastSeen, prev.LastSuccessAt)
 					}
 				}
 			}
@@ -672,11 +675,8 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 		snap.Devices = append(snap.Devices, r.dev)
 		snap.Ports = append(snap.Ports, r.ports...)
 		snap.Radios = append(snap.Radios, r.radios...)
-		if r.uplink != "" {
-			// The API names the device but not the ports. Those come with a local account, below.
-			snap.Links = append(snap.Links, store.DiscoveredLink{
-				IntegrationID: cfg.ID, DeviceAExtID: r.dev.ExternalID, DeviceBExtID: r.uplink, Source: "uplink",
-			})
+		if r.uplink.DeviceBExtID != "" {
+			snap.Links = append(snap.Links, r.uplink)
 		}
 		if r.partialError != "" {
 			snap.PartialErrors = append(snap.PartialErrors, r.partialError)
@@ -685,25 +685,123 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 
 	// Optional classic local-controller enrichment ONLY when explicit local credentials are provided.
 	if hasUniFiLocalCreds(cfg) {
+		var clientsErr error
 		if err := u.withClassic(ctx, client, cfg, siteInternalRef, func(cs *classicSession) error {
-			return u.enrichFromClassic(ctx, client, cfg, cs, &snap)
+			var err error
+			clientsErr, err = u.enrichFromClassic(ctx, client, cfg, cs, &snap)
+			return err
 		}); err != nil {
 			snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("classic enrichment: %v", err))
-			// Without the last known outlets, a power supply on one that is off would look fine again.
+			clientsErr = err
 			if prev != nil {
-				for _, outlets := range prev.OutletsByDev {
-					for _, o := range outlets {
-						o.HasMetering, o.CanCycle, o.CanToggle = false, false, false // nobody knows what it does now
-						snap.Outlets = append(snap.Outlets, o)
-					}
-				}
+				keepOutlets(&snap, prev)
+				keepLinks(&snap, prev)
 			}
 		} else {
 			snap.Capabilities = append(snap.Capabilities, "classic_enrichment", "locate", "sfp_dom", "lldp_links", "outlets", "port_overrides", "realtime_ws")
+			if clientsErr != nil {
+				snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("classic clients: %v", clientsErr))
+			}
+		}
+		if clientsErr != nil && prev != nil {
+			keepClients(&snap, prev, cerr == nil)
 		}
 	}
 
 	return snap, nil
+}
+
+// keepOutlets carries the outlets over from the last poll. Without them, a power supply on one that is
+// off would look fine again.
+func keepOutlets(snap *store.SnapshotPayload, prev *IntegrationSnapshot) {
+	for _, outlets := range prev.OutletsByDev {
+		for _, o := range outlets {
+			o.HasMetering, o.CanCycle, o.CanToggle = false, false, false // nobody knows what it does now
+			o.LastSeen = cmp.Or(o.LastSeen, prev.LastSuccessAt)
+			snap.Outlets = append(snap.Outlets, o)
+		}
+	}
+}
+
+// keepLinks carries over from the last poll what only the local account reports about connections: the
+// links with ports, and what each port knows about its neighbour.
+func keepLinks(snap *store.SnapshotPayload, prev *IntegrationSnapshot) {
+	known := make(map[string]bool, len(snap.Devices))
+	byMAC := make(map[string]string, len(snap.Devices))
+	for _, d := range snap.Devices {
+		known[d.ExternalID], byMAC[d.MAC] = true, d.ExternalID
+	}
+	uplinks := make(map[string]string, len(snap.Links))
+	for _, l := range snap.Links {
+		uplinks[l.DeviceAExtID] = l.DeviceBExtID
+	}
+	// The API reports a device that now hangs on another one, so its old link is gone.
+	moved := make(map[[2]string]bool)
+	for _, l := range prev.Links {
+		if now := uplinks[l.DeviceAExtID]; l.PortAIdx == 0 && now != "" && now != l.DeviceBExtID {
+			moved[[2]string{l.DeviceAExtID, l.DeviceBExtID}] = true
+			moved[[2]string{l.DeviceBExtID, l.DeviceAExtID}] = true
+		}
+	}
+	for _, l := range prev.Links {
+		if l.PortAIdx > 0 && known[l.DeviceAExtID] && known[l.DeviceBExtID] && !moved[[2]string{l.DeviceAExtID, l.DeviceBExtID}] {
+			l.LastSeen = cmp.Or(l.LastSeen, prev.LastSuccessAt)
+			snap.Links = append(snap.Links, l)
+		}
+	}
+	for i := range snap.Ports {
+		p := &snap.Ports[i]
+		old := prev.PortsByDev[p.DeviceExternalID][p.PortIdx]
+		p.LLDPNeighborName, p.LLDPNeighborMAC, p.LLDPNeighborPort, p.NeighborSeen = "", "", "", time.Time{}
+		if (old.LLDPNeighborName != "" || old.LLDPNeighborMAC != "") && !moved[[2]string{p.DeviceExternalID, byMAC[old.LLDPNeighborMAC]}] {
+			p.LLDPNeighborName, p.LLDPNeighborMAC, p.LLDPNeighborPort = old.LLDPNeighborName, old.LLDPNeighborMAC, old.LLDPNeighborPort
+			p.NeighborSeen = cmp.Or(old.NeighborSeen, prev.LastSuccessAt)
+		}
+	}
+}
+
+// keepClients carries over from the last poll what only the local account reports about clients: some
+// of them, and the ports of the others. listed says that the API gave its own list, so a client from
+// that list which is no longer on it has left.
+func keepClients(snap *store.SnapshotPayload, prev *IntegrationSnapshot, listed bool) {
+	byMAC := make(map[string]int, len(snap.Clients))
+	for i, c := range snap.Clients {
+		if c.MAC != "" {
+			byMAC[c.MAC] = i
+		}
+	}
+	for _, old := range prev.Clients {
+		seen := cmp.Or(old.LastSeen, prev.LastSuccessAt)
+		if i, here := byMAC[old.MAC]; here {
+			c := &snap.Clients[i]
+			same := c.ConnectionType == old.ConnectionType && (c.UplinkDeviceID == "" || c.UplinkDeviceID == old.UplinkDeviceID)
+			if same && c.UplinkPortIdx <= 0 && old.UplinkPortIdx > 0 {
+				c.UplinkDeviceID, c.UplinkPortIdx, c.PortSeen = old.UplinkDeviceID, old.UplinkPortIdx, cmp.Or(old.PortSeen, seen)
+			}
+			continue
+		}
+		// The local account calls a client by its MAC address, and the API gives it an ID.
+		if listed && old.ClientID != old.MAC {
+			continue
+		}
+		old.LastSeen = seen
+		snap.Clients = append(snap.Clients, old)
+	}
+	onPort := make(map[string]map[int][]store.LiveClient)
+	for _, c := range snap.Clients {
+		if c.UplinkDeviceID == "" || c.UplinkPortIdx <= 0 {
+			continue
+		}
+		if onPort[c.UplinkDeviceID] == nil {
+			onPort[c.UplinkDeviceID] = make(map[int][]store.LiveClient)
+		}
+		onPort[c.UplinkDeviceID][c.UplinkPortIdx] = append(onPort[c.UplinkDeviceID][c.UplinkPortIdx], c)
+	}
+	for i := range snap.Ports {
+		p := &snap.Ports[i]
+		p.ConnectedClients, p.ConnectedClientName, p.ConnectedClientIP, p.ConnectedClientMAC = nil, "", "", ""
+		applyPortClients(p, onPort[p.DeviceExternalID][p.PortIdx])
+	}
 }
 
 // classicSession holds an authenticated local UniFi controller session (UniFi OS or standalone).
@@ -888,7 +986,9 @@ func (cs *classicSession) cookieHeader() string {
 	return strings.Join(parts, "; ")
 }
 
-func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Client, cfg store.Integration, cs *classicSession, snap *store.SnapshotPayload) error {
+// enrichFromClassic adds what the controller only tells a local account. With clientsErr that is all but
+// what it knows about clients.
+func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Client, cfg store.Integration, cs *classicSession, snap *store.SnapshotPayload) (clientsErr, err error) {
 	// 1. Network configs (for VLAN/CIDR IPAM sync and resolving port native_networkconf_id -> names).
 	netNameByID := make(map[string]string)
 	netVLANByID := make(map[string]string)
@@ -1044,7 +1144,11 @@ func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Clie
 		} `json:"data"`
 	}
 	if err := cs.do(ctx, client, http.MethodGet, "/stat/device", nil, &statDev); err != nil {
-		return err
+		return nil, err
+	}
+	for i := range snap.Ports { // some can be from an earlier poll, with the neighbours of that time
+		p := &snap.Ports[i]
+		p.LLDPNeighborName, p.LLDPNeighborMAC, p.LLDPNeighborPort, p.NeighborSeen = "", "", "", time.Time{}
 	}
 
 	// 3. Active stations (wired + wireless clients with SSID, signal dBm, channel, band, rates, uptime).
@@ -1071,7 +1175,7 @@ func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Clie
 			Blocked  bool    `json:"blocked"`
 		} `json:"data"`
 	}
-	_ = cs.do(ctx, client, http.MethodGet, "/stat/sta", nil, &statSta)
+	clientsErr = cs.do(ctx, client, http.MethodGet, "/stat/sta", nil, &statSta)
 
 	// 4. Site health (WAN status, ISP, latency, WAN throughput).
 	var statHealth struct {
@@ -1487,7 +1591,7 @@ func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Clie
 		}
 	}
 
-	return nil
+	return clientsErr, nil
 }
 
 func applyPortClients(lp *store.LivePort, clist []store.LiveClient) {

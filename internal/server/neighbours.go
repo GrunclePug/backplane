@@ -1,12 +1,14 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"net"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/grunclepug/backplane/internal/store"
 )
@@ -43,9 +45,20 @@ type netPort struct {
 type netLink struct {
 	a, b   netPort
 	mbps   int
-	source string // lldp, uplink
-	stale  bool   // the integration that said so doesn't answer now
-	shared bool   // others are on the same port, so something is in between
+	source string    // lldp, uplink
+	seen   time.Time // when it was last reported, if that wasn't just now
+	shared bool      // others are on the same port, so something is in between
+}
+
+// newestFirst sorts by when things were last reported. What is reported now has no time.
+func newestFirst(x, y time.Time) int {
+	switch {
+	case x.IsZero() == y.IsZero():
+		return y.Compare(x)
+	case x.IsZero():
+		return -1
+	}
+	return 1
 }
 
 // netDevices finds the devices of a site by what others call them.
@@ -257,89 +270,102 @@ func (n *netDevices) at(key liveKey, idx int) netPort {
 	return netPort{d, 0}
 }
 
-// stale reports whether the integration that knows a device by this key has stopped answering.
-func (n *netDevices) stale(key liveKey) bool {
-	d := n.byKey[key]
-	return d != nil && slices.ContainsFunc(d.live, func(l liveDevice) bool { return keyOf(l.LiveDevice) == key && l.Stale })
-}
-
 // reportedLinks returns the connections between these devices that the network reports. A port that
 // nobody names is 0, and a report that the other end contradicts is left out.
 func (s *Server) reportedLinks(n *netDevices) []netLink {
-	var links []netLink
-	seen := map[netPort]bool{} // ports whose other end is known
-	add := func(l netLink) {
-		if l.a.d == nil || l.b.d == nil || l.a.d == l.b.d || seen[l.a] || seen[l.b] {
-			return
-		}
-		links = append(links, l)
-		if l.a.number > 0 && l.b.number > 0 {
-			seen[l.a], seen[l.b] = true, true
-		}
-	}
 	// A controller knows both ends of the links between its own devices, and uplinks best: it takes
 	// the port in an LLDP message from a number in its name.
+	var both []netLink // that name both ports, or come from a controller
 	for _, uplinks := range []bool{true, false} {
 		for _, lk := range s.ints.Live().ListAllLinks() {
 			if (lk.Source == "uplink") == uplinks {
 				a, b := liveKey{lk.IntegrationID, lk.DeviceAExtID}, liveKey{lk.IntegrationID, lk.DeviceBExtID}
-				add(netLink{a: n.at(a, lk.PortAIdx), b: n.at(b, lk.PortBIdx), mbps: lk.SpeedMbps, source: lk.Source, stale: n.stale(a)})
+				both = append(both, netLink{a: n.at(a, lk.PortAIdx), b: n.at(b, lk.PortBIdx), mbps: lk.SpeedMbps, source: lk.Source, seen: lk.LastSeen})
 			}
 		}
 	}
 
 	// Everything else is in what each port knows about its neighbour: what it calls itself and its port.
-	type report struct {
-		from, to netPort
-		mbps     int
-		stale    bool
-	}
-	var reports []report
-	at := map[netPort]report{}
+	var reports []netLink // from a port to its neighbour
 	for _, d := range n.all {
 		for _, l := range d.live {
 			for _, idx := range slices.Sorted(maps.Keys(l.ports)) {
 				p := l.ports[idx]
-				from := n.at(keyOf(l.LiveDevice), idx)
-				to := n.find(p.LLDPNeighborMAC, p.LLDPNeighborName)
-				if _, twice := at[from]; twice || to == nil {
-					continue
-				}
-				r := report{from, netPort{to, to.portNamed(p.LLDPNeighborPort)}, p.SpeedMbps, l.Stale}
-				reports = append(reports, r)
-				if from.number > 0 {
-					at[from] = r
+				if to := n.find(p.LLDPNeighborMAC, p.LLDPNeighborName); to != nil {
+					r := netLink{a: n.at(keyOf(l.LiveDevice), idx), b: netPort{to, to.portNamed(p.LLDPNeighborPort)}, mbps: p.SpeedMbps, source: "lldp", seen: p.NeighborSeen}
+					if l.Stale {
+						r.seen = cmp.Or(r.seen, l.UpdatedAt)
+					}
+					reports = append(reports, r)
 				}
 			}
 		}
 	}
-	reports = slices.DeleteFunc(reports, func(r report) bool {
-		back, answers := at[r.to]
-		return answers && (back.to.d != r.from.d || back.to.number > 0 && r.from.number > 0 && back.to.number != r.from.number)
-	})
-	link := func(r report, to netPort) {
-		add(netLink{a: r.from, b: to, mbps: r.mbps, source: "lldp", stale: r.stale})
-	}
-	for _, r := range reports {
-		if r.from.number > 0 && r.to.number > 0 {
-			link(r, r.to)
+	// What was seen earlier only counts where nothing newer says otherwise.
+	order := func(x, y netLink) int { return newestFirst(x.seen, y.seen) }
+	slices.SortStableFunc(reports, order)
+	at := map[netPort]netLink{}
+	reports = slices.DeleteFunc(reports, func(r netLink) bool {
+		_, twice := at[r.a]
+		if !twice && r.a.number > 0 {
+			at[r.a] = r
 		}
+		return twice
+	})
+	reports = slices.DeleteFunc(reports, func(r netLink) bool {
+		back, answers := at[r.b]
+		return answers && newestFirst(back.seen, r.seen) <= 0 && (back.b.d != r.a.d || back.b.number > 0 && r.a.number > 0 && back.b.number != r.a.number)
+	})
+	for _, r := range reports {
+		if r.a.number > 0 && r.b.number > 0 {
+			both = append(both, r)
+		}
+	}
+	slices.SortStableFunc(both, order)
+	now := map[netPort]*netDevice{} // what is on a port at this moment
+	for _, l := range slices.Concat(both, reports) {
+		if l.seen.IsZero() {
+			now[l.a], now[l.b] = cmp.Or(now[l.a], l.b.d), cmp.Or(now[l.b], l.a.d)
+		}
+	}
+
+	var links []netLink
+	taken := map[netPort]netLink{} // ports whose other end is known
+	// free reports whether nothing at least as new says what is on this port.
+	free := func(at netPort, l netLink, peer *netDevice) bool {
+		if known, ok := taken[at]; ok && newestFirst(known.seen, l.seen) <= 0 {
+			return false
+		}
+		return l.seen.IsZero() || at.number == 0 || now[at] == nil || now[at] == peer
+	}
+	add := func(l netLink) {
+		if l.a.d == nil || l.b.d == nil || l.a.d == l.b.d || !free(l.a, l, l.b.d) || !free(l.b, l, l.a.d) {
+			return
+		}
+		links = append(links, l)
+		if l.a.number > 0 && l.b.number > 0 {
+			taken[l.a], taken[l.b] = l, l
+		}
+	}
+	for _, l := range both {
+		add(l)
 	}
 	// Ports that see a device, but not which port of it. When one is left on both sides, that's the
 	// two ends of one cable.
 	type pair struct{ from, to *netDevice }
 	left := map[pair][]netPort{}
 	for _, r := range reports {
-		if r.from.number > 0 && r.to.number == 0 && !seen[r.from] {
-			left[pair{r.from.d, r.to.d}] = append(left[pair{r.from.d, r.to.d}], r.from)
+		if _, known := taken[r.a]; r.a.number > 0 && r.b.number == 0 && !known {
+			left[pair{r.a.d, r.b.d}] = append(left[pair{r.a.d, r.b.d}], r.a)
 		}
 	}
 	for _, r := range reports {
-		here, there := left[pair{r.from.d, r.to.d}], left[pair{r.to.d, r.from.d}]
-		if len(here) == 1 && len(there) == 1 && r.from == here[0] {
-			link(r, there[0])
-		} else if r.from.number == 0 || r.to.number == 0 {
-			link(r, r.to)
+		here, there := left[pair{r.a.d, r.b.d}], left[pair{r.b.d, r.a.d}]
+		if len(here) == 1 && len(there) == 1 && r.a == here[0] {
+			r.b = there[0]
+			add(r)
+		} else if r.a.number == 0 || r.b.number == 0 {
+			add(r)
 		}
 	}
 	return links

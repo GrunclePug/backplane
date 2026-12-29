@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/grunclepug/backplane/internal/store"
 )
@@ -62,14 +63,24 @@ templ powerRows(data DeviceInspectorData, supplies []store.PowerSupply, face str
 					} else {
 						<div class="truncate text-xs text-mute tabular">
 							{ s.Outlet.Device.Name }, { s.Outlet.Port.Name }
-							if s.Off() {
+							if s.Off() && !s.Unread {
 								<span class="ml-1.5 text-warn">switched off</span>
-							} else if s.Silent {
+							} else if s.Silent && !s.Unread {
 								<span class="ml-1.5 text-warn">doesn't answer</span>
 							} else if s.Live != nil && s.Live.HasMetering {
 								<span class="ml-1.5">{ fmt.Sprintf("%.1f W", s.Live.PowerW) }</span>
 							}
 						</div>
+						if s.Unread {
+							<div class="text-xs text-warn">
+								if s.Off() {
+									Off
+								} else {
+									On
+								}
+								when { seenAgo(s.Live.LastSeen) }
+							</div>
+						}
 					}
 				</div>
 				if s.CableID != 0 {
@@ -135,6 +146,9 @@ templ plugInForm(data DeviceInspectorData, supplies []store.PowerSupply, outlets
 // outletRows lists the live outlets of a PDU with what is plugged in. Its confirmations name what loses power, so an
 // open list has to follow the rack. Like those of a guest, they also ask for a 2FA code if changes to machines need one.
 templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.PowerMap, needCode bool) {
+	if len(outlets) > 0 && !outlets[0].LastSeen.IsZero() {
+		<p class="mb-3 text-warn">{ dev.Name } doesn't say now which outlets are on. It last did { Clock(outlets[0].LastSeen, time.Now()) }.</p>
+	}
 	<div class="rows">
 		for _, o := range outlets {
 			<div class="row">
@@ -227,6 +241,10 @@ func PowerRiskText(r store.PowerRisk) string {
 		texts = append(texts, fmt.Sprintf("%s of %s %s switched off.", List(r.Off), r.Device.Name, Verb(n, "is on an outlet that is", "are on outlets that are")))
 	}
 	for _, s := range r.Silent {
+		if s.Unread {
+			texts = append(texts, fmt.Sprintf("%s of %s is on %s, which doesn't say now whether that outlet is on.", s.Port.Name, r.Device.Name, s.Outlet.Device.Name))
+			continue
+		}
 		texts = append(texts, fmt.Sprintf("%s of %s is on %s, which doesn't answer.", s.Port.Name, r.Device.Name, s.Outlet.Device.Name))
 	}
 	return strings.Join(texts, " ")
@@ -259,8 +277,10 @@ func outletLoss(power store.PowerMap, dev store.Device, idx int, while string) s
 		return "What is plugged in loses power" + while + "."
 	}
 	var working, silent []string
+	unread := false
 	for _, s := range others {
 		if s.Silent {
+			unread = unread || s.Unread
 			silent = append(silent, fmt.Sprintf("%s is on %s", s.Port.Name, s.Outlet.Device.Name))
 		} else {
 			working = append(working, fmt.Sprintf("%s (%s, %s)", s.Port.Name, s.Outlet.Device.Name, s.Outlet.Port.Name))
@@ -269,6 +289,8 @@ func outletLoss(power store.PowerMap, dev store.Device, idx int, while string) s
 	switch {
 	case len(working) > 0:
 		return fmt.Sprintf("%s should keep running on %s.", plug.Device.Name, List(working))
+	case unread:
+		return fmt.Sprintf("%s may lose power%s: %s, and nothing says now whether %s on.", plug.Device.Name, while, List(silent), Verb(len(silent), "that outlet is", "those outlets are"))
 	case len(silent) > 0:
 		return fmt.Sprintf("%s may lose power%s: %s, which %s answer.", plug.Device.Name, while, List(silent), Verb(len(silent), "doesn't", "don't"))
 	}

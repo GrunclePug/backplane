@@ -24,7 +24,8 @@ type PowerSupply struct {
 	CableID int64 // 0 when it isn't plugged in, and Outlet is empty
 	Outlet  PowerPlug
 	Live    *LiveOutlet // nil when the outlet doesn't report its state
-	Silent  bool        // the PDU or UPS doesn't answer, so nobody knows whether the outlet has power
+	Silent  bool        // nobody knows whether the outlet has power now, because the PDU or UPS doesn't answer
+	Unread  bool        // it does answer, but not about its outlets, so Live is old. Always Silent too.
 }
 
 // Off reports whether the supply is plugged into an outlet that is switched off.
@@ -106,10 +107,12 @@ func (m PowerMap) Supplies(deviceID int64) []PowerSupply {
 			}
 			s.CableID = c.ID
 			s.Outlet = m.plugs[other]
+			s.Silent = m.silent[s.Outlet.Device.ID]
 			if o, ok := m.live[other]; ok {
 				s.Live = &o
+				s.Unread = !s.Silent && !o.LastSeen.IsZero()
+				s.Silent = s.Silent || s.Unread
 			}
-			s.Silent = m.silent[s.Outlet.Device.ID]
 		}
 		out = append(out, s)
 	}
@@ -138,7 +141,7 @@ type PowerRisk struct {
 	Supplies  int
 	Unplugged []string      // the names of those that aren't plugged in
 	Off       []string      // the names of those on an outlet that is off
-	Silent    []PowerSupply // those on a PDU or UPS that doesn't answer
+	Silent    []PowerSupply // those on an outlet that may or may not have power
 	Source    *Device       // the PDU or UPS that all of them are on, when that is what's wrong
 }
 

@@ -136,6 +136,9 @@ templ TopologyFragment(data TopologyData) {
 								@lamp(l.lamp())
 								{ l.says() }
 							</span>
+							if age := l.age(); age != "" {
+								<p class="slab-more pl-[21px]">{ age }</p>
+							}
 						</td>
 					</tr>
 				}

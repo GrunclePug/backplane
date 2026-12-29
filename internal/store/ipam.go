@@ -570,8 +570,11 @@ func (s *Store) ReconcileIPAM(ctx context.Context, liveDevs []LiveDevice, liveCl
 		}
 	}
 
-	// 3. Live UniFi clients.
+	// 3. Live UniFi clients. The address of one that was seen earlier can belong to something else by now.
 	for _, c := range liveClients {
+		if !c.LastSeen.IsZero() {
+			continue
+		}
 		if netID, ip, ok := matchNetwork(c.SiteID, c.IP); ok {
 			name := c.Hostname
 			if name == "" {
