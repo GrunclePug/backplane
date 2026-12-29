@@ -1,13 +1,14 @@
 package fleet
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/grunclepug/backplane/internal/integrations"
@@ -16,18 +17,9 @@ import (
 )
 
 const (
-	// dockerCmd lists the containers of a machine and changes nothing. Its last part runs as root,
-	// because an account that may use Docker's socket could do anything on the machine. sudo compares
-	// that part letter for letter with the rule in join.sh. It has a limit of its own, because
-	// nothing on the machine ends a command when Backplane hangs up. The first two parts keep it quiet
-	// where there is no Docker, and from starting a Docker that only runs when somebody needs it.
-	dockerCmd = "test -x /usr/bin/docker || exit 127; systemctl is-active -q docker.service || exit 3; " +
-		"sudo -n /usr/bin/timeout -k 5 15 /usr/bin/docker ps --all --format '" + integrations.DockerFormat + "'"
-	dockerNotRunning = 3
-	dockerTimedOut   = 124
-	dockerKilled     = 137 // it took no notice of the timeout
+	tendTooOldForDocker = "To list the containers of this machine, Backplane needs tend 0.7.0 or newer there. If Docker runs on it, connect the machine again under Settings."
 
-	dockerPatience = 30 * time.Second
+	dockerPatience = 40 * time.Second
 	dockerEvery    = 5*time.Minute - 10*time.Second // the schedule looks once a minute
 )
 
@@ -95,9 +87,17 @@ func (c *Coordinator) pollDocker(now time.Time, hosts []store.ManagedHostWithSta
 			if d.set(d.stale(), "") { // the machine has a bigger problem, and says so itself
 				news = append(news, h.Host.ID)
 			}
+		case !TendVersionSupportsContainers(h.Snapshot.TendVersion):
+			problem := ""
+			if h.Snapshot.TendVersion != "" {
+				problem = tendTooOldForDocker
+			}
+			if d.often = false; d.set(nil, problem) {
+				news = append(news, h.Host.ID)
+			}
 		case h.Snapshot.CheckedAt.After(d.asked) || d.often && c.cfg.FleetPollInterval > 0 && now.Sub(d.asked) >= dockerEvery:
 			d.asked, d.asking = now, true
-			c.wg.Go(func() { c.askDocker(c.bgCtx, h.Host) })
+			c.wg.Go(func() { c.askDocker(c.bgCtx, h.Host, ResolveTendBin(h.Snapshot)) })
 		}
 		c.docker[h.Host.ID] = d
 	}
@@ -107,7 +107,9 @@ func (c *Coordinator) pollDocker(now time.Time, hosts []store.ManagedHostWithSta
 	}
 }
 
-func (c *Coordinator) askDocker(ctx context.Context, h store.ManagedHost) {
+// askDocker has tend list the containers. An account that may use Docker's socket could do anything on
+// the machine, so tend reads one fixed list as root and gives it back. It never starts Docker.
+func (c *Coordinator) askDocker(ctx context.Context, h store.ManagedHost, tendBin string) {
 	select {
 	case c.readSem <- struct{}{}:
 	case <-ctx.Done():
@@ -115,18 +117,16 @@ func (c *Coordinator) askDocker(ctx context.Context, h store.ManagedHost) {
 	}
 	opts := c.readOpts()
 	opts.ReadTimeout = dockerPatience
-	res, err := c.dialer.Run(ctx, sshTarget(h), dockerCmd, opts)
+	var res bpssh.ExecResult
+	cmd, err := BuildTendContainersCmd(tendBin)
+	if err == nil {
+		res, err = c.dialer.Run(ctx, sshTarget(h), cmd, opts)
+	}
 	<-c.readSem
 	if ctx.Err() != nil {
 		return
 	}
-	var containers []store.LiveContainer
-	if err == nil && res.StdoutTruncated {
-		err = errors.New("the list of containers is too long")
-	}
-	if err == nil {
-		containers, err = integrations.ParseDocker(res.Stdout)
-	}
+	rep, containers, err := readContainers(res, err)
 
 	c.mu.Lock()
 	d := c.docker[h.ID]
@@ -137,25 +137,25 @@ func (c *Coordinator) askDocker(ctx context.Context, h store.ManagedHost) {
 	d.asking = false
 	problem := ""
 	switch {
-	case err == nil:
-		d.often = true
-	case isNotInstalledErr(res, err):
-		d.often = false
-	case refusedBySudo(res):
-		d.often = false
-		problem = "Backplane may not list the containers of this machine yet. To allow it, connect the machine again under Settings."
 	case errors.Is(err, bpssh.ErrNotConnected): // this says nothing about Docker, and the next check says more
 		containers, problem = d.stale(), d.problem
-	case res.ExitCode == dockerNotRunning:
+	case isNotInstalledErr(res, err) || rep.Status == "not_installed":
+		d.often = false
+	case rep.Status == "not_allowed":
+		d.often = false
+		problem = "Backplane may not list the containers of this machine yet. To allow it, connect the machine again under Settings."
+	case rep.Status == "not_running":
 		if containers = d.stale(); len(containers) > 0 {
 			problem = "Docker isn't running."
 		}
-	case res.ExitCode == dockerTimedOut || res.ExitCode == dockerKilled:
+	case rep.Status == "no_answer":
 		d.often = true
 		containers, problem = d.stale(), "Docker is running, but it doesn't answer."
+	case err != nil:
+		d.often = true
+		containers, problem = d.stale(), "The containers can't be read: "+capRunes(StripControlChars(err.Error()), 300)
 	default:
 		d.often = true
-		containers, problem = d.stale(), "The containers can't be read: "+capRunes(formatSSHError(err, res), 300)
 	}
 	news := d.set(containers, problem)
 	c.docker[h.ID] = d
@@ -173,9 +173,27 @@ func (c *Coordinator) publishContainers(hostID int64) {
 	c.publishFleet(detail)
 }
 
-// refusedBySudo tells a missing rule from a Docker that doesn't answer. sudo may also warn before it
-// starts a command, so only its last word counts.
-func refusedBySudo(res bpssh.ExecResult) bool {
-	lines := strings.Split(strings.TrimSpace(res.Stderr), "\n")
-	return res.ExitCode == 1 && strings.HasPrefix(lines[len(lines)-1], "sudo")
+// readContainers takes tend's answer apart. tend also prints one when it fails.
+func readContainers(res bpssh.ExecResult, err error) (TendContainersReport, []store.LiveContainer, error) {
+	var rep TendContainersReport
+	if errors.Is(err, bpssh.ErrNotConnected) {
+		return rep, nil, err
+	}
+	if res.StdoutTruncated {
+		return rep, nil, errors.New("the list of containers is too long")
+	}
+	if jsonErr := json.Unmarshal([]byte(res.Stdout), &rep); jsonErr != nil {
+		if err != nil {
+			return TendContainersReport{}, nil, errors.New(formatSSHError(err, res))
+		}
+		return TendContainersReport{}, nil, fmt.Errorf("unexpected answer from tend: %w", jsonErr)
+	}
+	switch rep.Status {
+	case "not_installed", "not_running", "not_allowed", "no_answer":
+		return rep, nil, nil
+	case "ok":
+		containers, err := integrations.DockerContainers(rep.Containers)
+		return rep, containers, err
+	}
+	return rep, nil, errors.New(cmp.Or(rep.Error, "unexpected answer from tend"))
 }

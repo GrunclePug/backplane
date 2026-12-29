@@ -227,7 +227,7 @@ This works on Debian and Ubuntu without `arcus`, and on Arch with `arcus` (in `/
 | Account | a system user `backplane` with the home `/var/lib/backplane` | none, it uses the login that ran `sudo` |
 | SSH | one line for Backplane's key in `authorized_keys`, which lets it start `tend gate` and nothing else, or marked `restrict` where `tend` has no gate yet | the same |
 | `tend` | `/usr/local/bin/tend`, in the version this Backplane was built for | none, it comes from its package |
-| sudo | `/etc/sudoers.d/zz-backplane`: the normal package upgrade and the list of Docker's containers | the same file: also AUR packages and setup changes by `arcus` |
+| sudo | `/etc/sudoers.d/zz-backplane`: the normal package upgrade, the list of Docker's containers, and a restart if [the machine allows it](https://github.com/grunclepug/tend#restarting-the-machine) | the same file: also AUR packages and setup changes by `arcus` |
 
 At the end it prints how to undo this. To read it first, open `/join` in a browser.
 
@@ -239,15 +239,15 @@ Backplane signs in at the address the machine had when it was added, which you c
 
 Backplane lists the containers of every machine where Docker runs, with their state, image, published ports and Compose project. You find them on the page of the machine, on its device in the rack, on the Proxmox VE node that runs it as a guest, and on a dashboard tile. They are read every five minutes, unless `BACKPLANE_FLEET_POLL_INTERVAL` is `0`: then only after a check.
 
-* It runs one fixed `docker ps` over SSH, through a sudo rule that allows exactly this command. The account doesn't join the group `docker`, because that would let it do anything on the machine, and Docker needs no open port.
+* `tend containers` reads one fixed list as root and gives it to Backplane over SSH. The account doesn't join the group `docker`, because that would let it do anything on the machine, and Docker needs no open port.
 * It never starts Docker. If Docker or the machine stops, its last containers show as not seen lately.
-* Machines you added before this existed say so on their page until you **Connect again**.
+* It needs `tend` 0.7.0 or newer on the machine. Machines you added before this existed say so on their page until you **Connect again**.
 * Podman and rootless Docker aren't read.
 
 ### Security
 
 * **What the SSH key can do**: where `tend` has it, the key only starts [`tend gate`](https://github.com/grunclepug/tend#limiting-an-ssh-key), which lets through the commands Backplane sends and refuses a shell, file copies and everything else. Whoever has the key can still do what Backplane can: update packages, pull the dotfiles that are on their upstream, approve AUR changes and switch `arcus` modules. With an older `tend`, the key has a shell, and the script that adds the machine says so.
-* **What the account can do**: on Arch with `arcus`, the sudo rules let the login do anything root can. On Debian and Ubuntu, they only let it start the normal package upgrade and list Docker's containers.
+* **What the account can do**: on Arch with `arcus`, the sudo rules let the login do anything root can. On Debian and Ubuntu, they only let it start the normal package upgrade, list Docker's containers, and restart a machine whose own file `/etc/tend/reboot.toml` allows it.
 * **Adding machines**: making a code needs the same permission as any other change. The code is the only secret in the line. A new line for one machine can't change another one.
 * **Changes**: every change needs HTTPS (`BACKPLANE_SECURE_COOKIES=true`), remote apply for that machine, and an unlocked session, plus a 2FA code if you turned that on. Nightly updates have no session: they rest on the machine's switch and can do nothing but update. All changes are in the audit log.
 * **Setup changes**: applying a preview runs exactly the plan you saw, once. If the machine or its dotfiles changed since, you need a new preview.

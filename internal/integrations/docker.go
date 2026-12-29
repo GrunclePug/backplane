@@ -1,44 +1,35 @@
 package integrations
 
 import (
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"strconv"
 	"strings"
 
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-// DockerFormat makes `docker ps` print what ParseDocker reads: six JSON strings for each container.
-// It names every field, because {{json .}} would also measure their disks and print all labels. A
-// sudo rule repeats it, so it has no spaces and nothing that sudoers wants escaped.
-const DockerFormat = `{{.Names|json}}{{.Image|json}}{{.State|json}}{{.Status|json}}{{.Ports|json}}{{"com.docker.compose.project"|.Label|json}}`
+// DockerContainer has the texts that `docker ps` prints about a container.
+type DockerContainer struct {
+	Name    string `json:"name"`
+	Image   string `json:"image"`
+	State   string `json:"state"`
+	Status  string `json:"status"`
+	Ports   string `json:"ports"`
+	Project string `json:"project"` // of Docker Compose
+}
 
-// ParseDocker reads the containers that `docker ps` printed in DockerFormat.
-func ParseDocker(out string) ([]store.LiveContainer, error) {
+// DockerContainers brings the list of a machine into the form that all container hosts share.
+func DockerContainers(list []DockerContainer) ([]store.LiveContainer, error) {
 	var cs []store.LiveContainer
-	dec := json.NewDecoder(strings.NewReader(out))
-	for {
-		var name, image, state, status, ports, project string
-		for i, field := range []*string{&name, &image, &state, &status, &ports, &project} {
-			err := dec.Decode(field)
-			if i == 0 && errors.Is(err, io.EOF) {
-				if err := checkCount(cs); err != nil {
-					return nil, err
-				}
-				SortContainers(cs)
-				return cs, nil
-			}
-			if err != nil {
-				return nil, fmt.Errorf("unexpected answer from docker ps: %w", err)
-			}
-		}
-		c := store.LiveContainer{Name: name, Project: project, Image: image, Ports: dockerPorts(ports)}
-		c.State, c.Since = dockerState(state, status)
+	for _, d := range list {
+		c := store.LiveContainer{Name: d.Name, Project: d.Project, Image: d.Image, Ports: dockerPorts(d.Ports)}
+		c.State, c.Since = dockerState(d.State, d.Status)
 		cs = append(cs, c)
 	}
+	if err := checkCount(cs); err != nil {
+		return nil, err
+	}
+	SortContainers(cs)
+	return cs, nil
 }
 
 // dockerState adds what only the status says, like "Up 3 days (unhealthy)" or "Exited (1) 2 hours ago".

@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/grunclepug/backplane/internal/config"
+	"github.com/grunclepug/backplane/internal/fleet"
 	bpssh "github.com/grunclepug/backplane/internal/ssh"
 	"github.com/grunclepug/backplane/internal/store"
 )
@@ -96,14 +96,14 @@ func TestContainersOfAHost(t *testing.T) {
 func TestContainersOfAMachine(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dialer := &stubDialer{fn: func(_ context.Context, target bpssh.Target, cmd string, _ bpssh.ExecOptions) (bpssh.ExecResult, error) {
-			if !strings.Contains(cmd, "/usr/bin/docker ps") {
+			if cmd != fleet.TendBinaryPackage+" containers --json" {
 				return bpssh.ExecResult{}, fmt.Errorf("unexpected command %q", cmd)
 			}
 			if target.Address == "new.invalid" {
-				return bpssh.ExecResult{ExitCode: 1, Stderr: "sudo: a password is required"}, errors.New("exit status 1")
+				return bpssh.ExecResult{Stdout: `{"schema_version":2,"status":"not_allowed"}`}, nil
 			}
 			name, _, _ := strings.Cut(target.Address, ".")
-			return bpssh.ExecResult{Stdout: fmt.Sprintf(`"%s-app""private/image""running""Up 3 days""0.0.0.0:4711->80/tcp"""`, name)}, nil
+			return bpssh.ExecResult{Stdout: fmt.Sprintf(`{"schema_version":2,"status":"ok","containers":[{"name":"%s-app","image":"private/image","state":"running","status":"Up 3 days","ports":"0.0.0.0:4711->80/tcp"}]}`, name)}, nil
 		}}
 		e := newHomeEnvWith(t, config.Config{SecureCookies: true, FleetPollInterval: 24 * time.Hour}, dialer)
 		site, err := e.st.CreateSite(t.Context(), "Lab", "lab", "")
@@ -129,7 +129,7 @@ func TestContainersOfAMachine(t *testing.T) {
 		machine := func(name string, deviceID *int64) store.ManagedHost {
 			return e.add(store.ManagedHostWithStatus{
 				Host:     store.ManagedHost{Name: name, Address: name + ".invalid", SSHUser: "ops", Enabled: true, DeviceID: deviceID},
-				Snapshot: &store.ManagedHostSnapshot{Reachable: true},
+				Snapshot: &store.ManagedHostSnapshot{Reachable: true, TendVersion: "0.7.0"},
 			})
 		}
 		first := machine("linked", &linked.ID)

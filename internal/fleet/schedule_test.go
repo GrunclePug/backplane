@@ -40,7 +40,8 @@ type machine struct {
 
 	checkTakes, runTakes time.Duration
 
-	docker *bpssh.ExecResult // the answer about its containers, nil without Docker
+	docker  *bpssh.ExecResult // the answer about its containers, nil without Docker
+	oldTend bool              // tend can't list containers yet
 
 	checks, runs, runsDone []time.Time
 	dockerAsked            []time.Time
@@ -180,7 +181,7 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 		m.runs, m.cmds = append(m.runs, time.Now()), append(m.cmds, cmd)
 	case strings.HasPrefix(cmd, ArcusBinaryLocal+" status"):
 		m.checks = append(m.checks, time.Now())
-	case cmd == dockerCmd:
+	case strings.HasSuffix(cmd, " containers --json"):
 		m.dockerAsked = append(m.dockerAsked, time.Now())
 	}
 	l.mu.Unlock()
@@ -196,8 +197,8 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 		return bpssh.ExecResult{Stdout: string(b)}, err
 	}
 	switch {
-	case cmd == dockerCmd:
-		answer := bpssh.ExecResult{ExitCode: 127}
+	case strings.HasSuffix(cmd, " containers --json"):
+		answer := bpssh.ExecResult{Stdout: `{"schema_version":2,"status":"not_installed"}`}
 		if see.docker != nil {
 			answer = *see.docker
 		}
@@ -248,9 +249,12 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 			return bpssh.ExecResult{ExitCode: 127}, errors.New("exit status 127")
 		}
 		chk := TendCheckReport{
-			SchemaVersion: 2, TendVersion: "0.3.2", OSBackend: "pacman", PackagesCount: see.packages, LockHeld: see.locked,
+			SchemaVersion: 2, TendVersion: "0.7.0", OSBackend: "pacman", PackagesCount: see.packages, LockHeld: see.locked,
 			Features: TendFeatures{Packages: true, Dotfiles: true, Arcus: true, AUR: "aurlock"},
 			Dot:      &TendDotStatus{Dirty: see.dirty},
+		}
+		if see.oldTend {
+			chk.TendVersion = "0.6.3"
 		}
 		if see.bare {
 			chk.OSBackend, chk.Features, chk.Dot = "apt", TendFeatures{Packages: true}, nil

@@ -3,9 +3,9 @@
 #
 #   curl -fsS https://backplane.example/join | sudo sh -s -- https://backplane.example CODE
 #
-# On Debian and Ubuntu, Backplane gets its own account, which can start the normal package upgrade
-# and list Docker's containers as root, and nothing else. On Arch with arcus, it uses your login and
-# can do what root can.
+# On Debian and Ubuntu, Backplane gets its own account. As root, it can start the normal package
+# upgrade, list Docker's containers, and restart the machine if you allow that in a file of its own.
+# On Arch with arcus, it uses your login and can do what root can.
 #
 # It asks Backplane before it changes anything. Running it again gives the same result, and the last
 # lines it prints say how to undo it.
@@ -142,7 +142,8 @@ allow() {
 rules() {
 	echo "# Made by the Backplane join script, which replaces this file when it runs again."
 	allow "$tend exec-system -proto 1 -op probe"
-	allow '/usr/bin/timeout -k 5 15 /usr/bin/docker ps --all --format {{.Names|json}}{{.Image|json}}{{.State|json}}{{.Status|json}}{{.Ports|json}}{{"com.docker.compose.project"|.Label|json}}' # also for a Docker that is installed later
+	allow "$tend exec-system -proto 1 -op containers" # also for a Docker that is installed later
+	allow "$tend exec-system -proto 1 -op reboot"     # does nothing until root allows it in /etc/tend/reboot.toml
 	if [ "$system" != 'arch with arcus' ]; then
 		allow "$tend exec-system -proto 1 -op apt-upgrade"
 	else

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -14,7 +13,8 @@ import (
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-const oneContainer = `"web""nginx""running""Up 3 days""0.0.0.0:80->80/tcp"""` + "\n"
+const oneContainer = `{"schema_version":2,"tend_version":"0.7.0","status":"ok","containers":[` +
+	`{"name":"web","image":"nginx","state":"running","status":"Up 3 days","ports":"0.0.0.0:80->80/tcp","project":""}]}`
 
 // containers returns what is known about Docker on a machine, as "name state, name state; problem".
 func (l *lab) containers(m *machine) string {
@@ -81,6 +81,38 @@ func TestDockerIsAskedWhereItRuns(t *testing.T) {
 	})
 }
 
+// A machine whose tend can't list containers isn't asked. It says so until there is a newer one.
+func TestDockerWithAnOldTend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLab(t, 4*time.Hour)
+		m := l.add("web", func(m *machine) { m.docker, m.oldTend = up, true })
+		none := l.add("none", func(m *machine) { m.docker, m.noTendBin = up, true })
+		l.start()
+		l.at(-8 * time.Minute)
+		if got, n := l.containers(m), l.asked(m); got != "; "+tendTooOldForDocker || n != 0 {
+			t.Errorf("containers: %q, asked %d times", got, n)
+		}
+		if got, n := l.containers(none), l.asked(none); got != "" || n != 0 {
+			t.Errorf("without tend: %q, asked %d times", got, n)
+		}
+		for _, old := range []bool{false, true} { // an update, and going back
+			l.change(m, func(m *machine) { m.oldTend = old })
+			if _, err := l.c.EnqueueRefresh(t.Context(), m.id, "admin", false); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(2 * time.Minute)
+			synctest.Wait()
+			want := "web running"
+			if old {
+				want = "; " + tendTooOldForDocker
+			}
+			if got := l.containers(m); got != want {
+				t.Errorf("old tend: %v, containers: %q", old, got)
+			}
+		}
+	})
+}
+
 func TestDockerWithoutBackgroundChecks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLab(t, 4*time.Hour)
@@ -96,8 +128,13 @@ func TestDockerWithoutBackgroundChecks(t *testing.T) {
 
 var (
 	up            = &bpssh.ExecResult{Stdout: oneContainer}
-	refusedByRule = &bpssh.ExecResult{ExitCode: 1, Stderr: "sudo: unable to resolve host web\nsudo: a password is required\n"}
+	refusedByRule = says("not_allowed")
+	hanging       = says("no_answer")
 )
+
+func says(status string) *bpssh.ExecResult {
+	return &bpssh.ExecResult{Stdout: fmt.Sprintf(`{"schema_version":2,"tend_version":"0.7.0","status":%q}`, status)}
+}
 
 func TestDockerTrouble(t *testing.T) {
 	const refused = "; Backplane may not list the containers of this machine yet. To allow it, connect the machine again under Settings."
@@ -107,18 +144,23 @@ func TestDockerTrouble(t *testing.T) {
 		off         bool
 		want, fresh string // with and without containers from before
 	}{
-		{"Docker doesn't accept", &bpssh.ExecResult{ExitCode: 1, Stderr: "Cannot connect to the Docker daemon"}, false,
-			"web stale; The containers can't be read: exit status 1: Cannot connect to the Docker daemon",
-			"; The containers can't be read: exit status 1: Cannot connect to the Docker daemon"},
-		{"Docker hangs", &bpssh.ExecResult{ExitCode: 124}, false, "web stale; Docker is running, but it doesn't answer.", "; Docker is running, but it doesn't answer."},
-		{"Docker hangs for good", &bpssh.ExecResult{ExitCode: 137}, false, "web stale; Docker is running, but it doesn't answer.", "; Docker is running, but it doesn't answer."},
-		{"Docker stopped", &bpssh.ExecResult{ExitCode: 3}, false, "web stale; Docker isn't running.", ""},
+		{"Docker doesn't accept", &bpssh.ExecResult{ExitCode: 1, Stdout: `{"schema_version":2,"status":"blocked","error":"Cannot connect to the Docker daemon"}`}, false,
+			"web stale; The containers can't be read: Cannot connect to the Docker daemon",
+			"; The containers can't be read: Cannot connect to the Docker daemon"},
+		{"Docker hangs", hanging, false, "web stale; Docker is running, but it doesn't answer.", "; Docker is running, but it doesn't answer."},
+		{"Docker stopped", says("not_running"), false, "web stale; Docker isn't running.", ""},
 		{"Docker is gone", nil, false, "", ""},
+		{"tend is gone", &bpssh.ExecResult{ExitCode: 127, Stderr: "sh: 1: /usr/bin/tend: not found"}, false, "", ""},
+		{"the key may not", &bpssh.ExecResult{ExitCode: 126, Stderr: "tend gate: this SSH key may not run that command"}, false,
+			"web stale; The containers can't be read: exit status 126: tend gate: this SSH key may not run that command",
+			"; The containers can't be read: exit status 126: tend gate: this SSH key may not run that command"},
+		{"an answer from the future", says("asleep"), false,
+			"web stale; The containers can't be read: unexpected answer from tend", "; The containers can't be read: unexpected answer from tend"},
 		{"no permission", refusedByRule, false, refused, refused},
 		{"machine is off", up, true, "web stale", ""},
 		{"no list", &bpssh.ExecResult{Stdout: "Welcome!"}, false,
-			"web stale; The containers can't be read: unexpected answer from docker ps: invalid character 'W' looking for beginning of value",
-			"; The containers can't be read: unexpected answer from docker ps: invalid character 'W' looking for beginning of value"},
+			"web stale; The containers can't be read: unexpected answer from tend: invalid character 'W' looking for beginning of value",
+			"; The containers can't be read: unexpected answer from tend: invalid character 'W' looking for beginning of value"},
 		{"cut off", &bpssh.ExecResult{Stdout: oneContainer, StdoutTruncated: true}, false,
 			"web stale; The containers can't be read: the list of containers is too long", "; The containers can't be read: the list of containers is too long"},
 	} {
@@ -160,7 +202,7 @@ func TestDockerOfAnUnreachableMachine(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLab(t, 4*time.Hour)
 		m := l.add("web", func(m *machine) { m.docker = up })
-		hangs := l.add("hangs", func(m *machine) { m.docker = &bpssh.ExecResult{ExitCode: 124} })
+		hangs := l.add("hangs", func(m *machine) { m.docker = hanging })
 		l.start()
 		l.at(-8 * time.Minute)
 		n := l.asked(m)
@@ -232,7 +274,7 @@ type slowDocker struct {
 
 func (d slowDocker) Run(ctx context.Context, target bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
 	res, err := d.Dialer.Run(ctx, target, cmd, opts)
-	if cmd == dockerCmd {
+	if strings.HasSuffix(cmd, " containers --json") {
 		if opts.ReadTimeout != dockerPatience {
 			return res, fmt.Errorf("the limit is %s", opts.ReadTimeout)
 		}
@@ -292,20 +334,4 @@ func TestDockerForgetsMachines(t *testing.T) {
 			t.Errorf("a deleted machine still has %q", got)
 		}
 	})
-}
-
-// sudo compares the command with the rule letter for letter.
-func TestDockerCommandMatchesItsRule(t *testing.T) {
-	script, err := os.ReadFile("../server/join.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, command, _ := strings.Cut(dockerCmd, "sudo -n ")
-	rule := strings.ReplaceAll(command, "'", "")
-	if !strings.Contains(string(script), "\tallow '"+rule+"'") {
-		t.Errorf("join.sh has no rule for %s", rule)
-	}
-	if strings.ContainsAny(rule, `,:=\*?[]!#`) {
-		t.Errorf("sudoers gives a character of this rule a meaning: %s", rule)
-	}
 }

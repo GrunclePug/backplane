@@ -2,26 +2,26 @@ package integrations
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/grunclepug/backplane/internal/store"
 )
 
-func TestParseDocker(t *testing.T) {
+func TestDockerContainers(t *testing.T) {
 	// As Docker 29 prints it, apart from the names.
-	out := `"proxy""nginx:1.29""running""Up 6 weeks (healthy)""0.0.0.0:80-81->80-81/tcp, [::]:80-81->80-81/tcp, 0.0.0.0:443->8443/tcp, [::]:443->8443/tcp""edge"
-"photos-db-1""postgres:18""running""Up About an hour (health: starting)""5432/tcp""photos"
-"photos-web-1""photos@sha256:0f""running""Up 2 minutes (unhealthy)""127.0.0.1:9200->9200/tcp, 514/tcp, 0.0.0.0:514->514/udp, :::514->514/udp, [fd00::1]:53->53/udp""photos"
-"init""busybox""exited""Exited (0) 4 weeks ago"""""
-"stopped""busybox""exited""Exited (143) Less than a second ago"""""
-"broken""busybox""exited""Exited (1) 2 hours ago"""""
-"slow""busybox""exited""Exited (137) 3 days ago"""""
-"loop""busybox""restarting""Restarting (1) 5 seconds ago"""""
-"asleep""busybox""paused""Up 3 days (Paused)"""""
-"new""a \"b\" <c>""created""Created"""""
-`
-	got, err := ParseDocker(out)
+	list := []DockerContainer{
+		{"proxy", "nginx:1.29", "running", "Up 6 weeks (healthy)", "0.0.0.0:80-81->80-81/tcp, [::]:80-81->80-81/tcp, 0.0.0.0:443->8443/tcp, [::]:443->8443/tcp", "edge"},
+		{"photos-db-1", "postgres:18", "running", "Up About an hour (health: starting)", "5432/tcp", "photos"},
+		{"photos-web-1", "photos@sha256:0f", "running", "Up 2 minutes (unhealthy)", "127.0.0.1:9200->9200/tcp, 514/tcp, 0.0.0.0:514->514/udp, :::514->514/udp, [fd00::1]:53->53/udp", "photos"},
+		{"init", "busybox", "exited", "Exited (0) 4 weeks ago", "", ""},
+		{"stopped", "busybox", "exited", "Exited (143) Less than a second ago", "", ""},
+		{"broken", "busybox", "exited", "Exited (1) 2 hours ago", "", ""},
+		{"slow", "busybox", "exited", "Exited (137) 3 days ago", "", ""},
+		{"loop", "busybox", "restarting", "Restarting (1) 5 seconds ago", "", ""},
+		{"asleep", "busybox", "paused", "Up 3 days (Paused)", "", ""},
+		{"new", `a "b" <c>`, "created", "Created", "", ""},
+	}
+	got, err := DockerContainers(list)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,12 +52,10 @@ func TestParseDocker(t *testing.T) {
 		}
 	}
 
-	if got, err := ParseDocker(""); err != nil || len(got) != 0 {
+	if got, err := DockerContainers(nil); err != nil || len(got) != 0 {
 		t.Errorf("no containers: %v, %v", got, err)
 	}
-	for _, bad := range []string{"Welcome to this machine!", `"a""b""running"`, `{"Names":"a"}`, strings.Replace(out, `"edge"`, "null}", 1), strings.Repeat(out, maxContainers/9)} {
-		if got, err := ParseDocker(bad); err == nil {
-			t.Errorf("%.30q was read as %v", bad, got)
-		}
+	if got, err := DockerContainers(slices.Repeat(list, maxContainers/9)); err == nil {
+		t.Errorf("a list of %d was accepted", len(got))
 	}
 }

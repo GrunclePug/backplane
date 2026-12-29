@@ -68,6 +68,7 @@ func TestRemoteCommands(t *testing.T) {
 		add(BuildTendApproveAURCmd(bin, "some-pkg", commit, true))
 		add(BuildTendRestartServiceCmd(bin, 2, "some-service"))
 		add(BuildTendDotFetchCmd(bin))
+		add(BuildTendContainersCmd(bin))
 	}
 
 	if *updateCommands {
