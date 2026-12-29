@@ -2181,6 +2181,19 @@ func TestBrowser(t *testing.T) {
 		env.exec(t, `document.querySelector("[data-machine-guest] button").click()`)
 		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden && document.activeElement?.id === "bp-confirm-totp-input"`, "dialog asking for a code before a virtual machine is turned on")
 		env.exec(t, `document.getElementById("bp-confirm-cancel-btn").click()`)
+		// So do those of an outlet.
+		devs, err := env.st.ListRackDevices(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pdu := devs[slices.IndexFunc(devs, func(d store.Device) bool { return d.Name == "pdu-01" })]
+		env.open(t, "/racks/1")
+		env.exec(t, fmt.Sprintf(`document.querySelector('#rack-elevations-live [hx-get^="/racks/1/devices/%d/inspector"]').click()`, pdu.ID))
+		cycle := fmt.Sprintf(`#inspector-panel form[hx-post="/actions/devices/%d/outlets/10/power-cycle"] button`, pdu.ID)
+		env.waitJS(t, fmt.Sprintf("Boolean(document.querySelector(%q))", cycle), "outlets")
+		env.exec(t, fmt.Sprintf("document.querySelector(%q).click()", cycle))
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden && document.activeElement?.id === "bp-confirm-totp-input"`, "dialog asking for a code before an outlet is switched")
+		env.exec(t, `document.getElementById("bp-confirm-cancel-btn").click()`)
 	})
 
 	t.Run("refresh checks the machines without asking for a code", func(t *testing.T) {

@@ -501,6 +501,7 @@ type RackViewData struct {
 	Live              store.RackLiveState
 	Summary           store.RackSummary
 	Power             store.PowerMap
+	Require2FAOnFleet bool // before an outlet is switched
 	TotalPorts        int
 	FreePorts         int
 	FreePortsBySpeed  []PortSpeedCount
@@ -577,7 +578,7 @@ type DeviceInspectorData struct {
 	LiveDevices       []store.LiveDevice
 	Integration       *store.Integration
 	FleetHost         *FleetRackSummaryData
-	Require2FAOnFleet bool // before a guest is turned on or off
+	Require2FAOnFleet bool // before a guest or an outlet is turned on or off
 	ViewFace          string
 	ActiveTab         string // overview | ports | drives | devices | outlets | arcus | settings
 	WarmingUp         bool

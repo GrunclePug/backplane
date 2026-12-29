@@ -133,8 +133,8 @@ templ plugInForm(data DeviceInspectorData, supplies []store.PowerSupply, outlets
 }
 
 // outletRows lists the live outlets of a PDU with what is plugged in. Its confirmations name what loses power, so an
-// open list has to follow the rack.
-templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.PowerMap) {
+// open list has to follow the rack. Like those of a guest, they also ask for a 2FA code if changes to machines need one.
+templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.PowerMap, needCode bool) {
 	<div class="rows">
 		for _, o := range outlets {
 			<div class="row">
@@ -170,6 +170,7 @@ templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.Power
 							hx-target="#inspector-panel"
 							hx-swap="innerHTML"
 							hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s off and on again? %s", o.Index, o.Name, dev.Name, outletLoss(power, dev, o.Index, " for a moment")) }
+							data-confirm-totp={ strconv.FormatBool(needCode) }
 						>
 							<button type="submit" class="btn btn-small">Cycle</button>
 						</form>
@@ -181,6 +182,7 @@ templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.Power
 								hx-target="#inspector-panel"
 								hx-swap="innerHTML"
 								hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s off? %s", o.Index, o.Name, dev.Name, outletLoss(power, dev, o.Index, "")) }
+								data-confirm-totp={ strconv.FormatBool(needCode) }
 							>
 								<input type="hidden" name="state" value="off"/>
 								<button type="submit" class="btn btn-small btn-danger">Off</button>
@@ -191,6 +193,7 @@ templ outletRows(dev store.Device, outlets []store.LiveOutlet, power store.Power
 								hx-target="#inspector-panel"
 								hx-swap="innerHTML"
 								hx-confirm={ fmt.Sprintf("Turn outlet %d (%s) on %s on?", o.Index, o.Name, dev.Name) }
+								data-confirm-totp={ strconv.FormatBool(needCode) }
 							>
 								<input type="hidden" name="state" value="on"/>
 								<button type="submit" class="btn btn-small">On</button>

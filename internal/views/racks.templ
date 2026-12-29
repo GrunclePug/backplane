@@ -588,7 +588,7 @@ templ RackStudioFragment(data RackViewData) {
 	for _, d := range data.Devices {
 		if outlets := data.Live.Outlets[d.ID]; len(outlets) > 0 {
 			<div id={ outletsID(d.ID) } hx-swap-oob="innerMorph">
-				@outletRows(d, outlets, data.Power)
+				@outletRows(d, outlets, data.Power, data.Require2FAOnFleet)
 			</div>
 		}
 	}
@@ -2660,7 +2660,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 		if showOutletsTab {
 			<div id="bp-dev-panel-outlets" role="tabpanel" data-inspector-panel="outlets" hidden?={ activeTab != "outlets" } class="space-y-2.5">
 				<div id={ outletsID(data.Device.ID) }>
-					@outletRows(data.Device, data.Outlets, data.Power)
+					@outletRows(data.Device, data.Outlets, data.Power, data.Require2FAOnFleet)
 				</div>
 			</div>
 		}

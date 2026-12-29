@@ -257,6 +257,60 @@ func TestOutletOnASilentPDUIsNoBackup(t *testing.T) {
 	}
 }
 
+// The buttons of an outlet follow the switch for changes to machines, like those of a virtual machine.
+func TestOutlet2FA(t *testing.T) {
+	for _, asks := range []bool{false, true} {
+		t.Run(fmt.Sprintf("switch %t", asks), func(t *testing.T) {
+			e := newHomeEnv(t, true, nil)
+			e.demoLab()
+			devices, err := e.st.ListAllDevices(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			pdu := devices[slices.IndexFunc(devices, func(d store.Device) bool { return d.ExternalID == "demo-pdu-01" })]
+			code := e.enable2FA()
+			if !asks {
+				if err := e.st.UpdateAuthPolicies(t.Context(), e.userID, store.AuthPolicyUpdate{TOTPOnLogin: true, TOTPOnUnlock: true, TOTPOnSensitive: true, IdleLockMinutes: 15}, code()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			outlets := fmt.Sprintf(`hx-post="/actions/devices/%d/outlets/`, pdu.ID)
+			for _, path := range []string{fmt.Sprintf("/racks/%d/devices/%d/inspector", pdu.RackID, pdu.ID), fmt.Sprintf("/racks/%d/fragment?face=front", pdu.RackID)} {
+				forms := strings.Split(e.page(path), outlets)[1:]
+				if len(forms) == 0 {
+					t.Errorf("%s has no outlets", path)
+				}
+				for _, form := range forms {
+					if tag, _, _ := strings.Cut(form, ">"); !strings.Contains(tag, fmt.Sprintf(`data-confirm-totp="%t"`, asks)) {
+						t.Errorf("%s: a button doesn't say %t: %s", path, asks, tag)
+					}
+				}
+			}
+			for action, path := range map[string]string{"power_cycle_outlet": "power-cycle", "toggle_outlet": "toggle"} {
+				path = fmt.Sprintf("/actions/devices/%d/outlets/10/%s", pdu.ID, path)
+				form := url.Values{"state": {"off"}}
+				if asks {
+					for _, wrong := range []string{"", "000000"} {
+						form.Set("totp_code", wrong)
+						rec := e.do(http.MethodPost, path, form, "HX-Request")
+						if told := rec.Header().Get("HX-Trigger"); rec.Code != http.StatusNoContent || !strings.Contains(told, "2FA") || !strings.Contains(told, `"isError":true`) {
+							t.Errorf("%s with code %q: %d %s", path, wrong, rec.Code, told)
+						}
+					}
+					if n := e.audited(action); n != 0 {
+						t.Errorf("%s: %d went out without a code", path, n)
+					}
+					form.Set("totp_code", code())
+				}
+				e.do(http.MethodPost, path, form, "HX-Request")
+				if n := e.audited(action); n != 1 {
+					t.Errorf("%s: %d went out, want 1", path, n)
+				}
+			}
+		})
+	}
+}
+
 func TestDashboardCountsNetworkPortsOnly(t *testing.T) {
 	srv, st, _ := newTestServer(t)
 	devs, _ := st.ListRackDevices(t.Context(), 1)
