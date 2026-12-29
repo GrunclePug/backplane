@@ -170,7 +170,7 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 			     tend_sudo_probed = 0, tend_sudo_ready = 0,
 			     tend_packages_count = 0, tend_packages_major = 0,
 			     tend_aur_count = 0, tend_aur_flagged = 0,
-			     tend_reboot_required = 0, restart_due_since = NULL, tend_services_pending = 0, tend_lock_held = 0, tend_unknown = 0, tend_silent_since = NULL,
+			     tend_reboot_required = 0, tend_services_pending = 0, tend_lock_held = 0, tend_unknown = 0, tend_silent_since = NULL,
 			     tend_json = '{}'
 			 WHERE host_id = ?`,
 			hostID,

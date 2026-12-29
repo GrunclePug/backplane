@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -52,6 +53,13 @@ func TestRestartDueSince(t *testing.T) {
 			t.Errorf("%s: due since %v, want %v", name, got, first)
 		}
 	}
+	if err := st.UpdateManagedHostTendSnapshot(t.Context(), h.ID, 0, TendSnapshotUpdate{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := dueSince(t, st, h); got == nil || !got.Equal(*first) {
+		t.Errorf("without tend: due since %v, want %v", got, first)
+	}
+	tendSays(t, st, h, TendSnapshotUpdate{RebootRequired: true})
 
 	// It's only late from the moment Backplane may do it.
 	if err := st.SetHostAutoRestart(t.Context(), h.ID, true); err != nil {
@@ -97,11 +105,49 @@ func TestRestartIncidentEndsWithItsProblem(t *testing.T) {
 	if changed, err := st.SyncRestartIncidents(ctx); changed || err != nil || open() != 1 {
 		t.Fatalf("changed %v, %v, %d open, want the alert to stay", changed, err, open())
 	}
+
+	// Backplane says that it's over only if it knows that.
+	if err := st.CreateAlertWebhook(ctx, "chat", "discord", "https://chat.invalid", ""); err != nil {
+		t.Fatal(err)
+	}
+	told := func() (titles []string) {
+		t.Helper()
+		rows, err := st.read.QueryContext(ctx, `SELECT title FROM alert_deliveries ORDER BY id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var title string
+			if err := rows.Scan(&title); err != nil {
+				t.Fatal(err)
+			}
+			titles = append(titles, title)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return titles
+	}
 	if err := st.SetHostAutoRestart(ctx, h.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := st.SyncRestartIncidents(ctx); !changed || err != nil || open() != 0 {
-		t.Fatalf("changed %v, %v, %d open, want it over", changed, err, open())
+	if changed, err := st.SyncRestartIncidents(ctx); !changed || err != nil || open() != 0 || len(told()) != 0 {
+		t.Fatalf("switched off: changed %v, %v, %d open, told %q", changed, err, open(), told())
+	}
+	if err := st.SetHostAutoRestart(ctx, h.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	job = addJob(t, st, FleetJob{HostID: h.ID, Kind: RestartKind, Actor: ActorSchedule}, "queued", true)
+	if err := st.CompleteFleetJob(ctx, job, FleetJobCompletion{Status: "failed", RestartProblem: "It isn't back."}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.write.ExecContext(ctx, `UPDATE managed_hosts SET restart_problem = ''`); err != nil { // as a good check does
+		t.Fatal(err)
+	}
+	want := []string{"The restart of a went wrong", "Resolved: The restart of a went wrong"}
+	if changed, err := st.SyncRestartIncidents(ctx); !changed || err != nil || open() != 0 || !slices.Equal(told(), want) {
+		t.Fatalf("in order again: changed %v, %v, %d open, told %q, want %q", changed, err, open(), told(), want)
 	}
 }
 

@@ -416,9 +416,12 @@ templ FleetHostTendSection(data FleetHostViewData) {
 						<p class="mt-3 text-mute" data-update-note>{ note }</p>
 					}
 				</div>
-				if !(v.TendProxmox && v.Features.Packages) || data.Host.AutoUpdateSince != nil {
+				{{ nightly := !(v.TendProxmox && v.Features.Packages) || data.Host.AutoUpdateSince != nil }}
+				if nightly || data.Host.AutoRestart {
 					<div class="max-w-[44ch] space-y-3">
-						@nightlySwitch(data.Host.ID, data.Host.Name, data.Host.AutoUpdateSince != nil, data.Host.AllowRemoteApply, home.CanChange, home.NeedCode)
+						if nightly {
+							@nightlySwitch(data.Host.ID, data.Host.Name, data.Host.AutoUpdateSince != nil, data.Host.AllowRemoteApply, home.CanChange, home.NeedCode)
+						}
 						@restartSwitch(RestartSwitchOf(data.Host, v), home.CanChange, home.NeedCode)
 					</div>
 				}

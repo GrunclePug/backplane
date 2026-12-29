@@ -70,7 +70,7 @@ func TestNoAlertsAboutARestart(t *testing.T) {
 		{"it has just come back", "succeeded", 9 * time.Minute, 4 * time.Minute, ""},
 		{"it has been back for a while", "succeeded", 9 * time.Minute, 6 * time.Minute, both},
 		{"it didn't come back", "failed", 9 * time.Minute, time.Second, both},
-		{"nobody ever ended the job", "running", 16 * time.Minute, 0, both},
+		{"nobody ever ended the job", "running", 21 * time.Minute, 0, both},
 	} {
 		now := time.Now().UTC()
 		if _, err := raw.ExecContext(ctx, `UPDATE fleet_jobs SET status = ?, started_at = ?, finished_at = ? WHERE id = ?`,
@@ -92,6 +92,23 @@ func TestNoAlertsAboutARestart(t *testing.T) {
 			t.Errorf("%s: still open once everything answers: %q", tt.name, got)
 		}
 	}
+
+	// Of several devices, one can be over its problem while another one gets its own.
+	poll := func(alpha, beta, want string) {
+		t.Helper()
+		r.HandleIntegrationPoll(ctx, it, integrations.IntegrationSnapshot{LastSuccessAt: time.Now(), Devices: []store.LiveDevice{
+			{ExternalID: "a", Name: "alpha", State: alpha}, {ExternalID: "b", Name: "beta", State: beta},
+		}})
+		if got := openTitles(t, st); got != want {
+			t.Errorf("alpha %s, beta %s: open incidents = %q, want %q", alpha, beta, got, want)
+		}
+	}
+	poll("offline", "online", "alpha is offline")
+	if _, err := raw.ExecContext(ctx, `UPDATE fleet_jobs SET status = 'running', started_at = ? WHERE id = ?`, time.Now().UTC(), job.ID); err != nil {
+		t.Fatal(err)
+	}
+	poll("offline", "offline", "alpha is offline")
+	poll("online", "offline", "")
 }
 
 func TestNotificationEndsWithALink(t *testing.T) {

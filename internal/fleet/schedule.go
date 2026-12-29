@@ -270,7 +270,7 @@ func (c *Coordinator) syncProblems(ctx context.Context, now time.Time, hosts []s
 	}
 	changed, err := c.store.SyncIncidents(ctx, incidentPrefix, want, func(key string) bool {
 		return !undecided[key] && !store.IsRestartIncident(key)
-	})
+	}, false)
 	if err != nil {
 		c.logger.Warn("sync fleet incidents", "err", err)
 		return

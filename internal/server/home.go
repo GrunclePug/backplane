@@ -855,11 +855,11 @@ func machineLog(m homeMachine, now time.Time) []views.HomeLogLine {
 	}
 	if j := m.runs.LastRestart; j != nil && j.FinishedAt != nil {
 		text := "Restarted in " + views.Minutes(j.FinishedAt.Sub(*cmp.Or(j.StartedAt, j.FinishedAt)))
-		switch j.Status {
-		case "failed":
-			text = "The restart went wrong: " + j.ErrorText
-		case "cancelled":
+		switch {
+		case j.Status == "cancelled" || j.StartedAt == nil:
 			text = "Didn't restart: " + j.ErrorText
+		case j.Status == "failed":
+			text = "The restart went wrong: " + j.ErrorText
 		}
 		add(*j.FinishedAt, text)
 	}

@@ -258,6 +258,11 @@ func (s *Server) join(ctx context.Context, jc joinCode, form url.Values, save bo
 			return refuse("Backplane is working on %s right now, so it changed nothing. Run the same line again when it's done.", old.Name)
 		}
 	}
+	if jc.nights { // it may have become a laptop since the code was made
+		if why := s.noNights(ctx, old); why != "" {
+			return refuse("%s", why)
+		}
+	}
 	if !save {
 		answer = "This machine may join."
 		if jc.nights { // the script looks for exactly this line and saves what follows

@@ -303,10 +303,7 @@ func (r *Runner) HandleIntegrationPoll(ctx context.Context, it store.Integration
 		}
 	}
 
-	if len(want) > 0 && r.restarting(ctx) {
-		return
-	}
-	changed, err := r.store.SyncIncidents(ctx, prefix, want, over)
+	changed, err := r.store.SyncIncidents(ctx, prefix, want, over, len(want) > 0 && r.restarting(ctx))
 	if err != nil {
 		if ctx.Err() == nil {
 			r.logger.Warn("sync integration incidents", "integration", it.Name, "err", err)

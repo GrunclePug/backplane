@@ -285,6 +285,24 @@ func TestNightlyRestartSwitch(t *testing.T) {
 	if e.audited("fleet_restarts_on") != 1 || e.audited("fleet_restarts_off") != 1 {
 		t.Error("the switch isn't in the audit log")
 	}
+
+	// Proxmox VE may come later. The switch does nothing then, but it's there to be turned off.
+	late := e.add(box(9, "late", proxmox))
+	for _, on := range []bool{true, false} {
+		if err := e.st.SetHostAutoRestart(t.Context(), late.ID, on); err != nil {
+			t.Fatal(err)
+		}
+		for _, page := range []string{"/", fmt.Sprintf("/machines/%d", late.ID)} {
+			html := e.do(http.MethodGet, page, nil).Body.String()
+			if has := strings.Contains(html, fmt.Sprintf(`action="/fleet/hosts/%d/restarts"`, late.ID)); has != on {
+				t.Errorf("%s has the switch of a Proxmox VE: %t, want %t", page, has, on)
+			}
+			if strings.Contains(html, fmt.Sprintf(`action="/fleet/hosts/%d/nightly"`, late.ID)) {
+				t.Errorf("%s offers nightly updates for Proxmox VE", page)
+			}
+		}
+	}
+
 	for _, tt := range []struct {
 		host store.ManagedHost
 		want string

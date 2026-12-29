@@ -163,7 +163,7 @@ func (s *Store) RestartRunning(ctx context.Context) (bool, error) {
 	now := time.Now().UTC()
 	err := s.read.QueryRowContext(ctx,
 		`SELECT EXISTS (SELECT 1 FROM fleet_jobs WHERE kind = ?1 AND (status = 'running' AND started_at > ?2 OR status = 'succeeded' AND finished_at > ?3))`,
-		RestartKind, now.Add(-15*time.Minute), now.Add(-RestartSettles)).Scan(&running)
+		RestartKind, now.Add(-20*time.Minute), now.Add(-RestartSettles)).Scan(&running)
 	if err != nil {
 		return false, fmt.Errorf("look for a running restart: %w", err)
 	}
@@ -192,8 +192,9 @@ func RestartIncident(h ManagedHost) Incident {
 	}
 }
 
-// SyncRestartIncidents ends the alerts about restarts whose problem is over. It looks at the hosts and
-// writes in one transaction, because a restart may fail at any moment.
+// SyncRestartIncidents ends the alerts about restarts whose problem is over. It sends no notification about a
+// host that doesn't take part any more, because nobody knows whether that one is back. It looks at the hosts
+// and writes in one transaction, because a restart may fail at any moment.
 func (s *Store) SyncRestartIncidents(ctx context.Context) (changed bool, err error) {
 	open, err := s.openIncidents(ctx, "fleet:")
 	if err != nil {
@@ -220,11 +221,15 @@ func (s *Store) SyncRestartIncidents(ctx context.Context) (changed bool, err err
 			if err == nil && host.RestartFailed() {
 				continue
 			}
-			ended, err := resolveProblemTx(ctx, tx, inc, now)
+			if gone := err != nil || !host.AutoRestart || !host.Enabled || host.RackMode == "blueprint"; gone {
+				_, err = tx.ExecContext(ctx, `UPDATE alert_events SET resolved_at = ? WHERE source_key = ? AND resolved_at IS NULL`, now, inc.Key)
+			} else {
+				_, err = resolveProblemTx(ctx, tx, inc, now)
+			}
 			if err != nil {
 				return err
 			}
-			changed = changed || ended
+			changed = true
 		}
 		return nil
 	})
@@ -236,8 +241,8 @@ func IsRestartIncident(key string) bool {
 	return strings.HasPrefix(key, "fleet:") && strings.HasSuffix(key, ":restart")
 }
 
-// failRestartTx records what went wrong with a restart and alerts at once, unless the switch of the
-// host has been turned off in the meantime.
+// failRestartTx records what went wrong with a restart and alerts at once. If the switch of the host has been
+// turned off in the meantime, the alert ends with the next sync, because the host holds up nobody then.
 func failRestartTx(ctx context.Context, tx *sql.Tx, hostID int64, problem string, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE managed_hosts SET restart_problem = ? WHERE id = ?`, strings.TrimSpace(problem), hostID); err != nil {
 		return fmt.Errorf("record failed restart: %w", err)
@@ -246,10 +251,9 @@ func failRestartTx(ctx context.Context, tx *sql.Tx, hostID int64, problem string
 	if err != nil {
 		return err
 	}
-	if !host.RestartFailed() {
-		_, err := tx.ExecContext(ctx, `UPDATE managed_hosts SET restart_problem = '' WHERE id = ?`, hostID)
+	if _, err := openIncidentTx(ctx, tx, RestartIncident(host), now); err != nil || host.RestartFailed() {
 		return err
 	}
-	_, err = openIncidentTx(ctx, tx, RestartIncident(host), now)
+	_, err = tx.ExecContext(ctx, `UPDATE managed_hosts SET restart_problem = '' WHERE id = ?`, hostID)
 	return err
 }

@@ -639,9 +639,15 @@ func TestJoinForNights(t *testing.T) {
 		}
 		e.code(h.ID) // connecting it again works all the same
 	}
+	code = e.codeWith(h.ID, nights(""))
 	h.Tags = "work-laptop"
 	if h, err := e.st.UpdateManagedHost(ctx, h); err != nil || h.Tags == "" {
 		t.Fatal(h, err)
+	}
+	for _, path := range []string{"/join/check", "/join"} { // with a line from before it was one
+		if status, answer := e.curl(path, m.form(code, "nas")); status != http.StatusConflict || !strings.Contains(answer, "laptop") {
+			t.Errorf("%s of a laptop: %d %q", path, status, answer)
+		}
 	}
 	refused("Backplane can't look after nas at night, because it's a laptop.")
 	h.Tags, h.AllowRemoteApply = "", false
@@ -728,6 +734,68 @@ func TestJoinScriptFindsArcus(t *testing.T) {
 		if got := strings.ReplaceAll(string(out), root, ""); err != nil || got != want {
 			t.Errorf("arcus in %v: %v, rules\n%swant\n%s", at, err, got, want)
 		}
+	}
+}
+
+// Whatever stops the script before Backplane has saved the machine, reboot.toml is as it was.
+func TestJoinScriptPutsRebootFileBack(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh here")
+	}
+	e := newJoinEnv(t)
+	functions, _, ok := strings.Cut(e.do(http.MethodGet, "/join", nil).Body.String(), "\nmain \"$@\"")
+	if !ok {
+		t.Fatal("the script doesn't end with main")
+	}
+	trap := regexp.MustCompile(`(?m)^\ttrap '(restore_nights .*)' EXIT$`).FindStringSubmatch(functions)
+	if trap == nil {
+		t.Fatal("main sets no trap that puts the file back")
+	}
+	for name, before := range map[string]string{"a file": "enabled = false\n", "a link": "link", "no file": ""} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "reboot.toml")
+			switch before {
+			case "":
+			case "link":
+				before = "enabled = false # elsewhere\n"
+				err = errors.Join(os.WriteFile(filepath.Join(dir, "elsewhere"), []byte(before), 0o644), os.Symlink("elsewhere", file))
+			default:
+				err = os.WriteFile(file, []byte(before), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// It's stopped while tend tries the checks in the new file.
+			cmd := exec.Command(sh, "-s", dir)
+			cmd.Stdin = strings.NewReader(functions + `
+install() { shift 6; cp "$1" "$2"; }
+undo() { :; }
+as_login() { cat "$reboot_file"; kill -TERM $$; }
+reboot_file=$1/reboot.toml tend=tend user=ops nights=yes aside= changed= tmp=$1/tmp
+mkdir "$tmp"
+echo 'enabled = true' >"$tmp/reboot.toml"
+trap 'exit 130' HUP INT TERM
+trap '` + trap[1] + `' EXIT
+set_nights
+echo done
+`)
+			out, err := cmd.CombinedOutput()
+			if err == nil || strings.Contains(string(out), "done") {
+				t.Fatalf("it wasn't stopped: %v\n%s", err, out)
+			}
+			got, err := os.ReadFile(file)
+			if before == "" && !errors.Is(err, os.ErrNotExist) || before != "" && (err != nil || string(got) != before) {
+				t.Errorf("reboot.toml is %q, %v, and was %q\n%s", got, err, before, out)
+			}
+			if to, _ := os.Readlink(file); name == "a link" && to != "elsewhere" {
+				t.Error("the link is gone")
+			}
+			if left, _ := filepath.Glob(file + ".*"); len(left) != 0 {
+				t.Errorf("it leaves %q", left)
+			}
+		})
 	}
 }
 

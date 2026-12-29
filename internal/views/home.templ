@@ -337,6 +337,8 @@ templ askToggle(label string) {
 templ machineBody(m HomeMachine, data HomeData) {
 	if m.Managed && (!m.ByHand || m.Nightly) {
 		@nightlySwitch(m.ID, m.Name, m.Nightly, m.RemoteApply, data.CanChange, data.NeedCode)
+	}
+	if m.Managed && (!m.ByHand || m.Nightly || m.Restarts.On) {
 		@restartSwitch(m.Restarts, data.CanChange, data.NeedCode)
 	}
 	@homeLog(m.Log)

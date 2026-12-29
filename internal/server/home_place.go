@@ -228,7 +228,7 @@ func lately(in homeInput, machines []homeMachine) []views.HomeLogLine {
 		}
 		if j := m.runs.LastRestart; j != nil && j.Status == "succeeded" {
 			add(j.FinishedAt, m.Host.Name+" restarted to finish an update")
-		} else if j != nil && j.Status == "failed" {
+		} else if j != nil && j.Status == "failed" && j.StartedAt != nil { // otherwise it never began
 			add(j.FinishedAt, "The restart of "+m.Host.Name+" went wrong")
 		}
 	}

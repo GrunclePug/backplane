@@ -781,7 +781,7 @@ templ machineJobRow(j store.FleetJob) {
 			<p class="flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-mute">
 				<span>Job { strconv.FormatInt(j.ID, 10) }</span>
 				if j.Actor == store.ActorSchedule {
-					<span>Started by the nightly update</span>
+					<span>Started by the nightly schedule</span>
 				} else if j.Actor != "" {
 					<span>Started by { j.Actor }</span>
 				}

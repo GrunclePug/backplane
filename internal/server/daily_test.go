@@ -28,6 +28,33 @@ func asked(ago time.Duration, status, reason, answer string) *store.FleetJob {
 	return &store.FleetJob{Kind: store.RestartKind, Status: status, ErrorText: reason, PlanJSON: answer, CreatedAt: *at, StartedAt: at, FinishedAt: ptr(at.Add(2 * time.Minute))}
 }
 
+// A restart that was refused before it began didn't go wrong.
+func TestLogOfRestarts(t *testing.T) {
+	began := asked(time.Hour, "failed", "It answers, but still needs a restart.", "")
+	refused := asked(time.Hour, "failed", "failed to start job: nas needs no restart", "")
+	refused.StartedAt = nil
+	for _, tt := range []struct {
+		last          *store.FleetJob
+		machine, home string
+	}{
+		{asked(time.Hour, "succeeded", "", ""), "Restarted in 2 minutes", "nas restarted to finish an update"},
+		{asked(time.Hour, "cancelled", "it was busy", ""), "Didn't restart: it was busy", ""},
+		{began, "The restart went wrong: It answers, but still needs a restart.", "The restart of nas went wrong"},
+		{refused, "Didn't restart: failed to start job: nas needs no restart", ""},
+	} {
+		m := homeMachine{ManagedHostWithStatus: box(1, "nas"), runs: store.HostRuns{LastRestart: tt.last}}
+		has := func(lines []views.HomeLogLine, want string) bool {
+			return slices.ContainsFunc(lines, func(l views.HomeLogLine) bool { return l.Text == want })
+		}
+		if got := machineLog(m, homeNow); !has(got, tt.machine) {
+			t.Errorf("on the machine's page: %+v, want %q", got, tt.machine)
+		}
+		if got := lately(homeInput{now: homeNow}, []homeMachine{m}); tt.home != "" && !has(got, tt.home) || tt.home == "" && len(got) != 0 {
+			t.Errorf("on the home page: %+v, want %q", got, tt.home)
+		}
+	}
+}
+
 func TestHomeRestarts(t *testing.T) {
 	const day = 24 * time.Hour
 	busy := asked(3*time.Hour, "cancelled", "it was busy: players: 3 people", `{"schema_version":2,"status":"busy"}`)

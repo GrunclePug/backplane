@@ -328,15 +328,15 @@ set_nights() {
 	if { [ -n "$sent" ] || [ ! -e "$reboot_file" ]; } && ! is_set; then
 		mkdir -p "${reboot_file%/*}"
 		if [ -e "$reboot_file" ]; then
-			aside=$reboot_file.$(date +%Y%m%d-%H%M%S)
-			cp -p "$reboot_file" "$aside"
+			copy=$reboot_file.$(date +%Y%m%d-%H%M%S)
+			cp -Pp "$reboot_file" "$copy"
+			aside=$copy # only now, because a full disk leaves half a copy
 		fi
+		changed=yes
 		install -o root -g root -m 0644 "$tmp/reboot.toml" "$reboot_file.new"
 		mv -f "$reboot_file.new" "$reboot_file"
-		changed=yes
 	fi
 	if ! as_login "$tend" reboot -n >"$tmp/said" 2>&1; then
-		restore_nights
 		die "tend can't work with $reboot_file: $(head -c 1000 "$tmp/said")"
 	fi
 	if grep -q '^off' "$tmp/said"; then
@@ -349,13 +349,15 @@ set_nights() {
 	fi
 }
 
-# restore_nights takes back what set_nights changed.
+# restore_nights takes back what set_nights changed. Whatever stops the script before the last request calls it.
 restore_nights() {
 	if [ -n "$aside" ]; then
 		mv -f "$aside" "$reboot_file"
 	elif [ -n "$changed" ]; then
 		rm -f "$reboot_file"
 	fi
+	aside=
+	changed=
 }
 
 undo() {
@@ -397,7 +399,7 @@ main() {
 	visudo -cf "$tmp/sudoers" >/dev/null || die "sudo doesn't accept the rules for tend"
 
 	# Nothing has changed up to here.
-	trap 'undo; rm -rf "$tmp"' EXIT
+	trap 'restore_nights || true; undo; rm -rf "$tmp"' EXIT
 	getent passwd "$user" >/dev/null || useradd --system --user-group --password '*' --comment "$account_mark" \
 		--create-home --home-dir "$home" --shell /bin/sh "$user"
 	if [ -e "$tmp/tend" ]; then
@@ -411,10 +413,11 @@ main() {
 		die "sudo doesn't let $user start tend"
 	set_nights
 
-	# Without an answer the new line stays, because Backplane may have saved this machine.
-	trap 'forget_old_key || true; undo; rm -rf "$tmp"' EXIT
+	trap 'forget_old_key || true; restore_nights || true; undo; rm -rf "$tmp"' EXIT
 	add_key
 	[ -z "$lost" ] || echo "Backplane's key had options that are gone now: $lost. Add them again in $home/.ssh/authorized_keys if you need them."
+	# Without an answer everything stays, because Backplane may have saved this machine.
+	trap 'forget_old_key || true; undo; rm -rf "$tmp"' EXIT
 	ask /join
 	cat "$tmp/answer"
 }

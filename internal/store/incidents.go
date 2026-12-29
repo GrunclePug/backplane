@@ -53,15 +53,15 @@ func (s *Store) ResolveIncident(ctx context.Context, key, title, message string)
 // SyncIncidents makes the open incidents under prefix match want: new problems open and
 // ongoing ones are updated. An open incident that isn't in want resolves if over says its
 // problem has ended; a source that answered only in part can't tell that for all of them.
-// Nothing is written while nothing changes.
-func (s *Store) SyncIncidents(ctx context.Context, prefix string, want []Incident, over func(key string) bool) (changed bool, err error) {
+// Nothing is written while nothing changes. With quiet, no new problem opens and no ongoing one changes.
+func (s *Store) SyncIncidents(ctx context.Context, prefix string, want []Incident, over func(key string) bool, quiet bool) (changed bool, err error) {
 	open, err := s.openIncidents(ctx, prefix)
 	if err != nil {
 		return false, err
 	}
 	var toOpen, toResolve []Incident
 	for _, inc := range want {
-		if cur, ok := open[inc.Key]; !ok || cur != inc {
+		if cur, ok := open[inc.Key]; !quiet && (!ok || cur != inc) {
 			toOpen = append(toOpen, inc)
 		}
 		delete(open, inc.Key)

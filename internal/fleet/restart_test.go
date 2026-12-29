@@ -213,6 +213,82 @@ func TestNightlyRestart(t *testing.T) {
 	})
 }
 
+// The machine's owner updates it by hand right after Backplane did, before Backplane has the result of its own update.
+func TestNoRestartAfterAFailedUpdateByHand(t *testing.T) {
+	night(t, "", func(l *lab) {
+		m := l.addDue("alpha", nil)
+		l.start()
+		for len(l.seen(m).runs) == 0 {
+			time.Sleep(time.Second)
+		}
+		l.change(m, func(m *machine) {
+			m.runState = `{"schema_version":2,"status":"failed","started_at":"` + time.Now().Add(time.Second).UTC().Format(time.RFC3339) + `"}`
+		})
+		l.at(4 * time.Hour)
+		l.wantRuns(m, "1m0s")
+		l.wantAsked(m, "")
+	})
+}
+
+// Before tend is asked, the machine is checked once more. That takes a while, and a lot can happen meanwhile.
+func TestLastLookBeforeRestart(t *testing.T) {
+	looking := func(l *lab, m *machine) {
+		for r := l.hostRuns(m).LastRestart; r == nil || r.Status != "running"; r = l.hostRuns(m).LastRestart {
+			time.Sleep(time.Second)
+		}
+		time.Sleep(10 * time.Second)
+		l.wantAsked(m, "")
+	}
+	slow := func(m *machine) { m.checkTakes = 35 * time.Second }
+
+	night(t, "the switch goes off", func(l *lab) {
+		m := l.addDue("alpha", nil)
+		l.change(m, slow)
+		l.start()
+		looking(l, m)
+		if err := l.st.SetHostAutoRestart(l.t.Context(), m.id, false); err != nil {
+			l.t.Fatal(err)
+		}
+		l.at(4 * time.Hour)
+		l.wantAsked(m, "")
+		l.wantRestart(m, "cancelled", "its nightly restarts were turned off")
+	})
+
+	night(t, "the night ends", func(l *lab) {
+		m := l.addDue("alpha", nil)
+		if err := l.st.SetHostAutoRestart(l.t.Context(), m.id, false); err != nil {
+			l.t.Fatal(err)
+		}
+		l.start()
+		l.at(nightlyWindow - l.c.restart.back - 90*time.Second)
+		l.change(m, func(m *machine) { m.checkTakes = 50 * time.Second })
+		if err := l.st.SetHostAutoRestart(l.t.Context(), m.id, true); err != nil {
+			l.t.Fatal(err)
+		}
+		l.at(nightlyWindow)
+		l.wantAsked(m, "")
+		l.wantRestart(m, "cancelled", "the night was almost over")
+	})
+
+	night(t, "Backplane stops", func(l *lab) {
+		m := l.addDue("alpha", nil)
+		l.change(m, slow)
+		stop := l.start()
+		looking(l, m)
+		stop()
+		l.c.Shutdown()
+		time.Sleep(time.Minute)
+		l.wantAsked(m, "")
+		l.wantRestart(m, "cancelled", "Backplane stopped")
+		l.restart()
+		l.at(4 * time.Hour)
+		l.wantRestart(m, "succeeded", "")
+		if n := len(l.seen(m).asked); n != 1 {
+			l.t.Errorf("asked %d times, want once", n)
+		}
+	})
+}
+
 func TestRestartGoesWrong(t *testing.T) {
 	night(t, "it doesn't come back", func(l *lab) {
 		a := l.addDue("alpha", func(m *machine) { m.downFor = 100 * time.Hour })
@@ -267,6 +343,31 @@ func TestRestartGoesWrong(t *testing.T) {
 		l.wantAsked(b, "") // but not in the same night
 		l.at(26 * time.Hour)
 		l.wantRestart(b, "succeeded", "")
+	})
+
+	night(t, "it still says so when the switch goes off meanwhile", func(l *lab) {
+		a := l.addDue("alpha", func(m *machine) { m.downFor = 100 * time.Hour })
+		b := l.addDue("beta", nil)
+		l.start()
+		for len(l.seen(a).restarted) == 0 {
+			time.Sleep(time.Second)
+		}
+		if err := l.st.SetHostAutoRestart(l.t.Context(), a.id, false); err != nil {
+			l.t.Fatal(err)
+		}
+		for l.hostRuns(a).LastRestart.Status == "running" {
+			time.Sleep(time.Second)
+		}
+		alerts, err := l.st.ListAlerts(l.t.Context(), 1)
+		if err != nil || len(alerts) != 1 || !strings.HasPrefix(alerts[0].Message, "It isn't back after 10 minutes: ") {
+			l.t.Errorf("no alert: %+v, %v", alerts, err)
+		}
+		if err := l.st.DeleteManagedHost(l.t.Context(), a.id); err != nil {
+			l.t.Fatal(err)
+		}
+		l.at(4 * time.Hour)
+		l.wantIncident("restart", "")
+		l.wantAsked(b, "")
 	})
 
 	night(t, "deleting the machine doesn't free the others the same night", func(l *lab) {
@@ -337,7 +438,7 @@ func TestRestartOfOwnMachine(t *testing.T) {
 		time.Sleep(40 * time.Minute)
 		l.restart()
 		time.Sleep(3 * time.Minute)
-		l.wantRestart(m, "failed", "It was only back after 38 minutes.")
+		l.wantRestart(m, "failed", "It was only back after 37 minutes.")
 		l.at(4 * time.Hour)
 		l.wantIncident("restart", "") // a later check found nothing wrong
 		if n := len(l.seen(m).asked); n != 1 {
