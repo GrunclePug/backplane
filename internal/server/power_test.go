@@ -282,6 +282,7 @@ func TestOutletOnASilentPDUIsNoBackup(t *testing.T) {
 	check(map[string]string{inspector("compute-01"): "On when last seen " + views.Clock(seen, now)})
 	report("online", outlet(false, seen))
 	check(map[string]string{inspector("compute-01"): "PSU 2 of compute-01 is on an outlet that was switched off, and nothing says now whether it still is."})
+	check(map[string]string{inspector("compute-01"): "pdu-02, Outlet 1 </div><div class=\"text-xs text-warn\">Off when last seen " + views.Clock(seen, now)})
 
 	// Nobody has read the outlets yet, so nobody knows either.
 	report("online")

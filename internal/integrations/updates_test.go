@@ -619,26 +619,41 @@ func (unreachable) Poll(context.Context, *http.Client, store.Integration, *Integ
 
 // What was read at the old address says nothing about the system at the new one.
 func TestNewAddressDropsLiveData(t *testing.T) {
-	inUpdatesLab(t, &pretender{answer: answers(nas)}, func(l *updatesLab) {
-		l.m.providers["truenas"] = unreachable{}
+	p := &pretender{answer: answers(nas)}
+	inUpdatesLab(t, p, func(l *updatesLab) {
 		for _, step := range []struct {
-			name   string
-			change func()
-			reload func()
-			want   int
+			name     string
+			change   func()
+			imported bool
+			keeps    bool
 		}{
-			{"another name", func() { l.it.Name = "NAS" }, func() { l.m.ReloadIntegration(l.t.Context(), l.it.ID) }, 1},
-			{"an import with the same settings", func() {}, func() { l.m.ReconcileAll(l.t.Context()) }, 1},
-			{"another address", func() { l.it.BaseURL = "https://nas-02.example" }, func() { l.m.ReloadIntegration(l.t.Context(), l.it.ID) }, 0},
+			{"another name", func() { l.it.Name = "NAS" }, false, true},
+			{"an import with the same settings", func() {}, true, true},
+			{"another address", func() { l.it.BaseURL = "https://nas-02.example" }, false, false},
+			{"an import with another address", func() { l.it.BaseURL = "https://nas-03.example" }, true, false},
+			{"another UniFi site", func() { l.it.SiteRef = "garage" }, false, false},
+			{"a first local account", func() { l.it.LocalUsername, l.it.LocalPassword = "local", "p" }, false, false},
+			{"another local account", func() { l.it.LocalPassword = "q" }, false, true},
 		} {
+			l.m.providers["truenas"] = p
+			l.after(time.Hour)
+			before, _ := l.m.Live().Snapshot(l.it.ID)
+			l.m.providers["truenas"] = unreachable{}
 			step.change()
 			if err := l.st.UpdateIntegration(l.t.Context(), l.it); err != nil {
 				t.Fatal(err)
 			}
-			step.reload()
+			if step.imported {
+				l.m.ReconcileAll(l.t.Context())
+			} else {
+				l.m.ReloadIntegration(l.t.Context(), l.it.ID)
+			}
 			synctest.Wait()
-			if got := len(l.m.Live().ListDevices(l.it.ID)); got != step.want {
-				t.Errorf("after %s: %d devices, want %d", step.name, got, step.want)
+			if got := l.m.Live().ListDevices(l.it.ID); len(before.Devices) != 1 || (len(got) == 1) != step.keeps {
+				t.Errorf("after %s: %d devices, before %d", step.name, len(got), len(before.Devices))
+			}
+			if it, err := l.st.GetIntegration(l.t.Context(), l.it.ID); err != nil || !step.keeps && (it.LastSyncAt == nil || !it.LastSyncAt.Equal(before.LastSuccessAt)) {
+				t.Errorf("after %s: last sync %v, want %v (%v)", step.name, it.LastSyncAt, before.LastSuccessAt, err)
 			}
 		}
 	})

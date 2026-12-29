@@ -25,7 +25,8 @@ func TestUniFiKeepsWhatOnlyTheLocalAccountReports(t *testing.T) {
 		apiClients      = true
 		detail          = true
 		swDetail        = true
-		moved           = false // the server and the printer are gone from the switch
+		moved           = false // the server is gone from the switch, and the nas is on another port
+		plugs           = `{"id":"plug","name":"plug","macAddress":"02:00:5e:00:00:04","state":"ONLINE"}`
 		uplink          = "sw"
 		clients         string
 	)
@@ -55,7 +56,7 @@ func TestUniFiKeepsWhatOnlyTheLocalAccountReports(t *testing.T) {
 			body = page(`{"id":"sw","name":"sw","macAddress":"02:00:5e:00:00:01","state":"ONLINE"},
 				{"id":"sw2","name":"sw2","macAddress":"02:00:5e:00:00:02","state":"ONLINE"},
 				{"id":"ap","name":"ap","macAddress":"02:00:5e:00:00:03","state":"ONLINE"},
-				{"id":"plug","name":"plug","macAddress":"02:00:5e:00:00:04","state":"ONLINE"}`)
+				` + plugs)
 		case site + "/devices/sw":
 			if swDetail {
 				body = `{` + ports(5) + `}`
@@ -66,7 +67,7 @@ func TestUniFiKeepsWhatOnlyTheLocalAccountReports(t *testing.T) {
 			if detail {
 				body = `{"uplink":{"deviceId":"` + uplink + `"},` + ports(1) + `}`
 			}
-		case site + "/devices/plug":
+		case site + "/devices/plug", site + "/devices/plug2":
 			body = `{}`
 		case site + "/clients":
 			if apiClients {
@@ -222,8 +223,9 @@ func TestUniFiKeepsWhatOnlyTheLocalAccountReports(t *testing.T) {
 
 	// The local account says what is on the ports of a switch whose details can't be read.
 	moved, swDetail = true, false
+	clients = everyone + `,{"id":"c-cam","name":"cam","type":"WIRED","macAddress":"02:00:5e:00:00:15","uplinkDeviceId":"sw","uplinkPortIdx":1}`
 	snap = poll()
-	check("without the details of the switch", snap, "ap.0-sw.0, sw2.0-sw.0", "nas sw.4, phone ap.0, pi sw.3, printer sw.3")
+	check("without the details of the switch", snap, "ap.0-sw.0, sw2.0-sw.0", "cam sw.1, nas sw.4, phone ap.0, pi sw.3, printer sw.3")
 	if on := snap.PortsByDev["sw"]; len(on) != 5 || len(on[2].ConnectedClients) != 0 || on[2].ConnectedClientName != "" || len(on[3].ConnectedClients) != 2 {
 		t.Errorf("without the details of the switch, ports = %+v", on)
 	}
@@ -247,6 +249,10 @@ func TestUniFiKeepsWhatOnlyTheLocalAccountReports(t *testing.T) {
 	login = false
 	if snap = poll(); snap.DevicesByExt["plug"].OutletsUnread {
 		t.Error("outlets that were read before count as unread")
+	}
+	plugs += `,{"id":"plug2","name":"plug2","macAddress":"02:00:5e:00:00:05","state":"ONLINE"}`
+	if snap = poll(); !snap.DevicesByExt["plug2"].OutletsUnread || snap.DevicesByExt["plug"].OutletsUnread {
+		t.Errorf("a new plug while the login fails: %+v", snap.DevicesByExt)
 	}
 }
 

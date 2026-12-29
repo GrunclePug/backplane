@@ -495,10 +495,14 @@ func (ls *LiveStore) SetOutlet(integrationID int64, externalID string, idx int, 
 	}
 }
 
+// setRelay records that an outlet was just switched.
 func setRelay(outlets []store.LiveOutlet, idx int, on bool) {
 	for i := range outlets {
 		if outlets[i].Index == idx {
 			outlets[i].RelayState = on
+			if !outlets[i].LastSeen.IsZero() {
+				outlets[i].LastSeen = time.Now().UTC() // of an integration that didn't answer the last poll
+			}
 		}
 	}
 }

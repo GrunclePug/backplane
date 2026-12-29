@@ -70,6 +70,42 @@ func TestNeighboursFromBefore(t *testing.T) {
 	}
 }
 
+// A cable is only as sure as the older of its ports, whichever report names them first.
+func TestOlderPortDatesTheCable(t *testing.T) {
+	before := time.Now().Add(-time.Hour)
+	x, y := &netDevice{}, &netDevice{}
+	now, old := netLink{a: netPort{x, 1}, b: netPort{y, 0}}, netLink{a: netPort{x, 0}, b: netPort{y, 2}, seen: before}
+	for _, reports := range [][]netLink{{now, old}, {old, now}} {
+		l := &topoLink{a: netPort{d: x}, b: netPort{d: y}}
+		for _, r := range reports {
+			l.name(r)
+		}
+		if l.a.number != 1 || l.b.number != 2 || !l.named.Equal(before) {
+			t.Errorf("ports %d and %d from %v, want 1 and 2 from %v", l.a.number, l.b.number, l.named, before)
+		}
+	}
+
+	e := newNetEnv(t)
+	unifi, snmp, rack := e.integration("unifi", "unifi"), e.integration("far", "snmp"), e.rack("Rack")
+	e.mount(rack, store.Device{Name: "sw", Category: "switch", IntegrationID: &unifi, ExternalID: "sw"}, portNames("Port %d", 4)...)
+	e.mount(rack, store.Device{Name: "far", Category: "switch", IntegrationID: &snmp, ExternalID: "far"}, portNames("Port %d", 4)...)
+	report := func(id int64, dev, sees string, port int, seen time.Time) {
+		e.srv.ints.Live().ReplaceSuccess(id, e.site, store.SnapshotPayload{
+			Devices: []store.LiveDevice{{ExternalID: dev, Name: dev, State: "online"}},
+			Ports:   []store.LivePort{{DeviceExternalID: dev, PortIdx: port, Name: fmt.Sprintf("Port %d", port), State: "UP", LLDPNeighborName: sees, NeighborSeen: seen}},
+		})
+	}
+	report(unifi, "sw", "far", 1, before)
+	report(snmp, "far", "sw", 2, time.Time{})
+	n, err := e.srv.siteDevices(t.Context(), e.site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.srv.computeSuggestedRackCables(n, rack.ID, nil); len(got) != 1 || !got[0].Seen.Equal(before) {
+		t.Errorf("suggested cables = %+v, want one from %v", got, before)
+	}
+}
+
 // What an integration couldn't be asked for again says when it was last seen.
 func TestPagesDateWhatIsOld(t *testing.T) {
 	e := newNetEnv(t)
