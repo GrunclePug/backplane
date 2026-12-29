@@ -112,7 +112,10 @@ ask() {
 		"$url$path") || die "$url doesn't answer"
 	[ "$status" = 200 ] && return
 	case $path$status in
-	/join4??) restore_key || true ;; # Backplane refused. After any other answer it may have saved this machine.
+	/join4??) # Backplane refused. After any other answer it may have saved this machine.
+		restore_key || true
+		[ -z "$kept" ] || echo "Backplane's key has limits in $home/.ssh/authorized_keys. Check that they still let it in."
+		;;
 	esac
 	die "$(head -c 1000 "$tmp/answer") ($status)"
 }
@@ -157,16 +160,72 @@ rules() {
 	fi
 }
 
+# For awk: read the options in front of Backplane's key, split like sshd does it. The answer's first line has
+# the limits to keep: the addresses the key works from, and the day it ends. sshd lets a key in if any of its
+# lines does, so limits only count when every line has some. The second line names the options that get lost.
+# Those that restrict includes don't.
+read_options='
+{
+	sub(/\r$/, "")
+	sub(/^[ \t]+/, "")
+}
+/^(#|$)/ { next }
+{
+	limits = ""
+	quoted = 0
+	start = 1
+	end = (/^(ssh|ecdsa|sk)-/ ? 0 : length($0))
+	for (i = 1; i <= end; i++) {
+		c = substr($0, i, 1)
+		if (c == "\\" && substr($0, i + 1, 1) == "\"")
+			i++
+		else if (c == "\"")
+			quoted = !quoted
+		else if (!quoted && c ~ /[, \t]/) {
+			option = substr($0, start, i - start)
+			start = i + 1
+			name = tolower(option)
+			sub(/=.*/, "", name)
+			if (name ~ /^(from|expiry-time)$/) {
+				limits = limits "," option
+				limited[name]
+			} else if (name !~ /^(restrict|no-(pty|port-forwarding|agent-forwarding|x11-forwarding|user-rc))$/ && !(name == "command" && option ~ /tend +gate/))
+				lost[name]
+			if (c != ",")
+				break
+		}
+	}
+	if (limits == "")
+		open = 1
+	else
+		kept = limits
+}
+END {
+	print (open ? "" : kept)
+	if (open)
+		for (name in limited)
+			lost[name]
+	for (name in lost) {
+		gsub(/[^a-z0-9-]/, "", name)
+		names = names " " name
+	}
+	print names
+}'
+
 # find_gate leaves the options for Backplane's key in $options. Where tend has a gate, the key can only
 # start that: it knows every command Backplane sends and refuses all others. A key that could only read
-# stays that way, and one that was limited never gets a shell back.
+# stays that way, and one that was limited never gets a shell back. A key that only worked from some addresses,
+# or until some day, stays that way too.
 find_gate() {
-	options=restrict
 	old=$(runuser -u "$user" -- awk -v key="${key#* }" -v mark="$key_mark" "$is_ours" "$home/.ssh/authorized_keys" 2>/dev/null) || true
+	printf '%s\n' "$old" | awk "$read_options" >"$tmp/options"
+	{ IFS= read -r kept && read -r lost; } <"$tmp/options"
+	[ -z "$lost" ] || echo "Backplane's key had options that are gone now: $lost. Add them again in $home/.ssh/authorized_keys if you need them."
+	options="restrict$kept"
 	if runuser -u "$user" -- env SSH_ORIGINAL_COMMAND=true "$tend" gate >/dev/null 2>&1; then
 		gate="$tend gate"
 		case $old in *command=*gate*--read-only*) gate="$gate --read-only" ;; esac
-		options="restrict,command=\"$gate\""
+		options="$options,command=\"$gate\""
 		return
 	fi
 	case $old in
@@ -188,7 +247,7 @@ add_key() {
 		new=$(mktemp "$file.XXXXXX")
 		trap "rm -f \"\$new\"" EXIT
 		awk -v key="${2#* }" -v mark="$3" "!($5)" "$file" >"$new"
-		echo "$4 $2 $3" >>"$new"
+		printf "%s %s %s\n" "$4" "$2" "$3" >>"$new"
 		mv -f "$new" "$file"
 	' sh "$home" "$key" "$key_mark" "$options" "$is_ours"
 }

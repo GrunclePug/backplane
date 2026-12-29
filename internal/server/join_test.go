@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -659,17 +660,27 @@ func TestJoinScriptLimitsKey(t *testing.T) {
 		name, before string
 		noGate       bool
 		options      string // of the new line, or empty when the script stops
+		gone         string // the options it says are gone
 	}{
-		{"new", "", false, `restrict,command="TEND gate"`},
-		{"from before the gate", "restrict " + key + " backplane-join", false, `restrict,command="TEND gate"`},
-		{"added by hand", key, false, `restrict,command="TEND gate"`},
-		{"added by hand, with CRLF", key + "\r", false, `restrict,command="TEND gate"`},
-		{"read-only", `restrict,command="TEND gate --read-only" ` + key + " backplane-join", false, `restrict,command="TEND gate --read-only"`},
-		{"read-only, and Backplane has a new key", `restrict,command="TEND gate --read-only" ssh-ed25519 AAAAold backplane-join`, false, `restrict,command="TEND gate --read-only"`},
-		{"read-only, written by hand with other spaces and CRLF", "command=\"TEND  gate   --read-only\",restrict ssh-ed25519 AAAAold\tbackplane-join\r", false, `restrict,command="TEND gate --read-only"`},
-		{"no gate", "restrict " + key + " backplane-join", true, "restrict"},
-		{"no gate any more", `restrict,command="TEND gate" ` + key + " backplane-join", true, ""},
-		{"no gate any more, written by hand with other spaces", "command=\"TEND  gate\",restrict\t" + key, true, ""},
+		{"new", "", false, `restrict,command="TEND gate"`, ""},
+		{"from before the gate", "restrict " + key + " backplane-join", false, `restrict,command="TEND gate"`, ""},
+		{"added by hand", key, false, `restrict,command="TEND gate"`, ""},
+		{"added by hand, with CRLF", key + "\r", false, `restrict,command="TEND gate"`, ""},
+		{"read-only", `restrict,command="TEND gate --read-only" ` + key + " backplane-join", false, `restrict,command="TEND gate --read-only"`, ""},
+		{"read-only, and Backplane has a new key", `restrict,command="TEND gate --read-only" ssh-ed25519 AAAAold backplane-join`, false, `restrict,command="TEND gate --read-only"`, ""},
+		{"read-only, written by hand with other spaces and CRLF", "command=\"TEND  gate   --read-only\",restrict ssh-ed25519 AAAAold\tbackplane-join\r", false, `restrict,command="TEND gate --read-only"`, ""},
+		{"no gate", "restrict " + key + " backplane-join", true, "restrict", ""},
+		{"no gate any more", `restrict,command="TEND gate" ` + key + " backplane-join", true, "", ""},
+		{"no gate any more, written by hand with other spaces", "command=\"TEND  gate\",restrict\t" + key, true, "", ""},
+		{"limits by hand", `restrict,from="192.0.2.10",command="TEND gate" ` + key + " backplane-join", false, `restrict,from="192.0.2.10",command="TEND gate"`, ""},
+		{"limits in front, other options after them", `From="192.0.2.0/24,!192.0.2.9",no-pty,expiry-time="20990101",pty,command="TEND gate --read-only" ` + key, false, `restrict,From="192.0.2.0/24,!192.0.2.9",expiry-time="20990101",command="TEND gate --read-only"`, "pty"},
+		{"commas, spaces and quotes in values", `environment="A=\"x, from=\\\"y\" z",from="host a,\"b\"",command="/bin/other, gate" ` + key, false, `restrict,from="host a,\"b\"",command="TEND gate"`, "command environment"},
+		{"limits, and Backplane has a new key", `from="192.0.2.10" ssh-ed25519 AAAAold backplane-join`, false, `restrict,from="192.0.2.10",command="TEND gate"`, ""},
+		{"limits without a gate", "\t from=\"192.0.2.10\",restrict\t" + key + "\r", true, `restrict,from="192.0.2.10"`, ""},
+		{"limits in a comment", `# from="192.0.2.10" ` + key, false, `restrict,command="TEND gate"`, ""},
+		{"limits on every line", `from="192.0.2.10" ` + key + "\n" + `expiry-time="20990101" ssh-rsa AAAAold backplane-join`, false, `restrict,expiry-time="20990101",command="TEND gate"`, ""},
+		{"limits on one line of two", `from="192.0.2.10" ` + key + "\n" + key, false, `restrict,command="TEND gate"`, "from"},
+		{"no options, but words like them", key + ` from="192.0.2.10" backplane-join`, false, `restrict,command="TEND gate"`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -687,15 +698,24 @@ func TestJoinScriptLimitsKey(t *testing.T) {
 			); err != nil {
 				t.Fatal(err)
 			}
+			said := ""
 			run := func(steps string) error {
 				cmd := exec.Command(sh, "-s", home, tend)
 				cmd.Stdin = strings.NewReader(functions + "\nrunuser() { shift 3; \"$@\"; }\nuser=ops home=$1 tend=$2 tmp=$1\n" + steps)
 				out, err := cmd.CombinedOutput()
 				t.Logf("%s", out)
+				said += string(out)
 				return err
 			}
 			if err := run("find_gate\nadd_key\n"); (err != nil) != (tc.options == "") {
 				t.Fatalf("exit: %v", err)
+			}
+			_, gone, _ := strings.Cut(said, "options that are gone now: ")
+			gone, _, _ = strings.Cut(gone, ".")
+			names := strings.Fields(gone)
+			slices.Sort(names)
+			if got := strings.Join(names, " "); got != tc.gone {
+				t.Errorf("gone: %q, want %q", got, tc.gone)
 			}
 			want := before
 			if tc.options != "" {
