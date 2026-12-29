@@ -73,6 +73,8 @@ type HomeMachine struct {
 	Managed     bool
 	RemoteApply bool
 	Nightly     bool
+	Restarts    bool   // at night, when an update needs it
+	NoRestart   bool   // the machine itself doesn't allow that
 	ByHand      bool   // never updated by Backplane
 	Form        string // laptop | desktop, if it is known to be one
 	CanUpdate   bool
@@ -330,6 +332,7 @@ templ askToggle(label string) {
 templ machineBody(m HomeMachine, data HomeData) {
 	if m.Managed && (!m.ByHand || m.Nightly) {
 		@nightlySwitch(m.ID, m.Name, m.Nightly, m.RemoteApply, data.CanChange, data.NeedCode)
+		@restartSwitch(m.ID, m.Name, m.Restarts, m.NoRestart, m.RemoteApply, data.CanChange, data.NeedCode)
 	}
 	@homeLog(m.Log)
 	<div>
@@ -408,6 +411,31 @@ templ checkAgain(hostID int64) {
 }
 
 // changeForm posts a change at the click. It asks first only when a 2FA code is needed.
+// restartSwitch lets a machine restart at night. refused says that the machine itself doesn't allow it.
+templ restartSwitch(id int64, name string, on, refused, remoteApply, canChange, needCode bool) {
+	@changeForm(fmt.Sprintf("/fleet/hosts/%d/restarts", id), "Restart "+name+" at night when an update needs it?", needCode && !on) {
+		if !on {
+			<input type="hidden" name="on" value="1"/>
+		}
+		<button
+			type="submit"
+			role="switch"
+			aria-checked={ strconv.FormatBool(on) }
+			disabled?={ !on && (!remoteApply || !canChange) }
+			class="switch"
+			data-restart-switch
+		>
+			<span class="switch-track" aria-hidden="true"></span>
+			<span>Restart at night when an update needs it</span>
+		</button>
+	}
+	if on && refused {
+		<p class="text-xs text-mute">{ name } itself doesn't allow it yet. Connect it again in its <a class="underline underline-offset-2 hover:text-ink" href={ templ.SafeURL(fmt.Sprintf("/machines/%d?tab=settings#connect", id)) }>settings</a> and tick “Look after it at night”.</p>
+	} else if on || remoteApply {
+		<p class="text-xs text-mute">Only for machines nobody sits at. It waits while something important runs there.</p>
+	}
+}
+
 templ changeForm(url, question string, needCode bool) {
 	<form
 		method="POST"

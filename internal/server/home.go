@@ -589,7 +589,7 @@ func headline(data *views.HomeData, now time.Time, machines []homeMachine, syste
 func machineLine(m homeMachine, now time.Time, next fleet.Window) views.HomeMachine {
 	h, v, snap := m.Host, m.v, m.Snapshot
 	line := views.HomeMachine{
-		ID: h.ID, Name: h.Name, Nightly: m.nightly(), CanUpdate: m.canUpdate(), Blocked: v.UpdateBlocked, Waiting: m.canUpdate() && updatesCount(v) > 0,
+		ID: h.ID, Name: h.Name, Nightly: m.nightly(), Restarts: h.AutoRestart, NoRestart: v.HasTend && !v.Features.Reboot, CanUpdate: m.canUpdate(), Blocked: v.UpdateBlocked, Waiting: m.canUpdate() && updatesCount(v) > 0,
 		RemoteApply: h.AllowRemoteApply, Managed: h.Enabled && h.RackMode != "blueprint", ByHand: byHand(v), Log: machineLog(m, now), Form: machineForm(m),
 	}
 	set := func(icon, text string) { line.Icon, line.Status = icon, views.Sentence(text) }

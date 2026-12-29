@@ -205,27 +205,28 @@ type apiIntegration struct {
 }
 
 type apiMachine struct {
-	ID             int64      `json:"id"`
-	Name           string     `json:"name"`
-	Address        string     `json:"address"`
-	Tags           []string   `json:"tags"`
-	Notes          string     `json:"notes"`
-	DeviceID       *int64     `json:"device_id"`
-	RackID         *int64     `json:"rack_id"`
-	Enabled        bool       `json:"enabled"`
-	RemoteApply    bool       `json:"remote_apply"`
-	NightlyUpdates bool       `json:"nightly_updates"`
-	State          string     `json:"state"`     // reconcile, updating, offline, error, dirty, ready, review, restart, clean, unchecked, readonly, disabled
-	Summary        string     `json:"summary"`   // the line on the home page, for people to read
-	NeedsYou       bool       `json:"needs_you"` // something waits for its owner
-	Updates        apiUpdates `json:"updates"`
-	CheckedAt      *time.Time `json:"checked_at"`
-	Reachable      bool       `json:"reachable"`
-	Error          string     `json:"error"`
-	OS             string     `json:"os"`
-	ArcusVersion   string     `json:"arcus_version"`
-	TendVersion    string     `json:"tend_version"`
-	ActiveJob      *apiJob    `json:"active_job"`
+	ID              int64      `json:"id"`
+	Name            string     `json:"name"`
+	Address         string     `json:"address"`
+	Tags            []string   `json:"tags"`
+	Notes           string     `json:"notes"`
+	DeviceID        *int64     `json:"device_id"`
+	RackID          *int64     `json:"rack_id"`
+	Enabled         bool       `json:"enabled"`
+	RemoteApply     bool       `json:"remote_apply"`
+	NightlyUpdates  bool       `json:"nightly_updates"`
+	NightlyRestarts bool       `json:"nightly_restarts"`
+	State           string     `json:"state"`     // reconcile, updating, offline, error, dirty, ready, review, restart, clean, unchecked, readonly, disabled
+	Summary         string     `json:"summary"`   // the line on the home page, for people to read
+	NeedsYou        bool       `json:"needs_you"` // something waits for its owner
+	Updates         apiUpdates `json:"updates"`
+	CheckedAt       *time.Time `json:"checked_at"`
+	Reachable       bool       `json:"reachable"`
+	Error           string     `json:"error"`
+	OS              string     `json:"os"`
+	ArcusVersion    string     `json:"arcus_version"`
+	TendVersion     string     `json:"tend_version"`
+	ActiveJob       *apiJob    `json:"active_job"`
 }
 
 // apiUpdates counts what the last check found.
@@ -386,7 +387,7 @@ func newAPIMachine(m homeMachine, summary string) apiMachine {
 	out := apiMachine{
 		ID: h.Host.ID, Name: h.Host.Name, Address: h.Host.Address, Tags: orEmpty(h.Host.TagList()), Notes: h.Host.Notes,
 		DeviceID: h.Host.DeviceID, RackID: h.Host.RackID, Enabled: h.Host.Enabled, RemoteApply: h.Host.AllowRemoteApply,
-		NightlyUpdates: h.Host.AutoUpdateSince != nil, State: v.State, Summary: summary, NeedsYou: v.NeedsHumanAction,
+		NightlyUpdates: h.Host.AutoUpdateSince != nil, NightlyRestarts: h.Host.AutoRestart, State: v.State, Summary: summary, NeedsYou: v.NeedsHumanAction,
 		Updates: apiUpdates{
 			Packages: v.PackagesCount, PackagesMajor: v.PackagesMajor, AURToReview: v.AURNeedsReviewCount, DotfilesBehind: v.DotBehind,
 			SetupSteps: v.ArcusSteps, SetupReview: setupToReview(v), ServicesPending: len(v.ServicesPending),

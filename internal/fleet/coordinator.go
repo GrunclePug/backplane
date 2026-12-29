@@ -87,10 +87,12 @@ type Coordinator struct {
 	hostBlocked       map[int64]bool
 	running           map[int64]*runningHandle
 	liveStages        map[int64]LiveStageProgress
-	runEnded          chan struct{} // a batch of updates is done, so its problems show at once
+	runEnded          chan struct{} // a batch of updates or a restart is done, so what follows happens at once
 	reconcileWatching map[int64]bool
 	wakeRetryAt       map[int64]time.Time // when a host whose last wake check failed may be tried again
 	docker            map[int64]dockerHost
+	following         map[int64]bool // the jobs of restarts that something waits for
+	restart           restartTimes
 
 	answers func(ctx context.Context, h store.ManagedHost) bool // whether the SSH port accepts a connection
 
@@ -130,6 +132,8 @@ func NewCoordinator(cfg config.Config, st *store.Store, dialer bpssh.Dialer, bro
 		reconcileWatching: make(map[int64]bool),
 		wakeRetryAt:       make(map[int64]time.Time),
 		docker:            make(map[int64]dockerHost),
+		following:         make(map[int64]bool),
+		restart:           defaultRestartTimes,
 		answers:           answersTCP,
 		bgCtx:             bgCtx,
 		bgCancel:          bgCancel,
@@ -144,7 +148,7 @@ func (c *Coordinator) Configured() bool {
 // RecoverOrphans marks any stale running/queued fleet jobs left over from a prior crash
 // and schedules bounded background reconciliation for hosts with outcome_unknown tend runs.
 func (c *Coordinator) RecoverOrphans(ctx context.Context) error {
-	unknown, cancelled, err := c.store.RecoverOrphanedFleetJobs(ctx)
+	unknown, cancelled, err := c.store.RecoverOrphanedFleetJobs(ctx, c.dialer != nil)
 	if err != nil {
 		return err
 	}
@@ -261,6 +265,14 @@ func (c *Coordinator) hostSem(hostID int64) chan struct{} {
 
 func (c *Coordinator) isHostBusy(hostID int64) bool {
 	return len(c.hostSem(hostID)) > 0
+}
+
+// pingSchedule has the schedule look at the fleet now instead of in the next minute.
+func (c *Coordinator) pingSchedule() {
+	select {
+	case c.runEnded <- struct{}{}:
+	default:
+	}
 }
 
 func (c *Coordinator) publishFleet(detail string) {
@@ -735,6 +747,8 @@ func (c *Coordinator) runJob(job store.FleetJob) {
 		c.execApply(context.Background(), host, job, handle)
 	case "tend_run":
 		c.execTendRun(context.Background(), host, job, handle)
+	case store.RestartKind:
+		c.execTendReboot(context.Background(), host, job, handle)
 	case "tend_approve_aur":
 		c.execTendApproveAUR(context.Background(), host, job, handle)
 	case "tend_restart_service":

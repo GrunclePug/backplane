@@ -69,6 +69,7 @@ func TestRemoteCommands(t *testing.T) {
 		add(BuildTendRestartServiceCmd(bin, 2, "some-service"))
 		add(BuildTendDotFetchCmd(bin))
 		add(BuildTendContainersCmd(bin))
+		add(BuildTendRebootCmd(bin))
 	}
 
 	if *updateCommands {

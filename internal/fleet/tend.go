@@ -33,6 +33,7 @@ type TendFeatures struct {
 	Arcus    bool   `json:"arcus"`
 	AUR      string `json:"aur,omitempty"`
 	DotFetch bool   `json:"dot_fetch"` // tend can compare the dotfiles with their upstream
+	Reboot   bool   `json:"reboot"`    // the machine's own file allows restarts
 }
 
 // TendServicePending mirrors a watched service needing restart in tend Schema v2.

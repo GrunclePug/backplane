@@ -121,6 +121,14 @@ var undoMigration = map[int][]string{
 		`ALTER TABLE managed_hosts DROP COLUMN guest_integration_id`,
 		`ALTER TABLE managed_hosts DROP COLUMN guest_vmid`,
 	},
+	21: {
+		`ALTER TABLE managed_hosts DROP COLUMN auto_restart`,
+		`ALTER TABLE managed_hosts DROP COLUMN restart_problem`,
+		`ALTER TABLE managed_host_snapshots DROP COLUMN restart_due_since`,
+		`ALTER TABLE alert_webhooks DROP COLUMN home_url`,
+		`DROP TABLE told_decisions`,
+		`DROP TABLE told_nights`,
+	},
 }
 
 // stepBack gives the database the schema it had at an earlier version.

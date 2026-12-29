@@ -868,7 +868,7 @@ templ machineSettings(data FleetHostViewData) {
 			}
 			<button type="submit" class={ btn(true) }>Save settings</button>
 		</form>
-		<section>
+		<section id="connect">
 			<h2 class="fleet-heading">Connect it again</h2>
 			<p class="mb-4 text-mute">For a machine you reinstalled, or when tend or a sudo rule is missing. It keeps its name, history and settings.</p>
 			@joinForm("reconnect-line", fmt.Sprintf("/fleet/hosts/%d/join", data.Host.ID), "Connect again", btn(false), data.FleetConfigured && data.TransportAllowed, data.Require2FAOnFleet)

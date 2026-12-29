@@ -40,6 +40,16 @@ type machine struct {
 
 	checkTakes, runTakes time.Duration
 
+	noRestarts bool          // its own file doesn't allow restarts
+	due        bool          // an update left it in need of a restart
+	busyWith   string        // what a restart would interrupt
+	answer     string        // to "tend reboot" instead of the usual one; "-" breaks the connection
+	stuck      bool          // says that it restarts, but doesn't
+	downFor    time.Duration // how long a restart takes, a minute unless set
+	configErr  string        // an error in tend's config
+	asked      []time.Time   // to restart
+	restarted  []time.Time
+
 	docker  *bpssh.ExecResult // the answer about its containers, nil without Docker
 	oldTend bool              // tend can't list containers yet
 
@@ -184,6 +194,10 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 	case strings.HasSuffix(cmd, " containers --json"):
 		m.dockerAsked = append(m.dockerAsked, time.Now())
 	}
+	isRestart := strings.HasSuffix(cmd, " reboot --json")
+	if isRestart && !see.off {
+		m.asked = append(m.asked, time.Now())
+	}
 	l.mu.Unlock()
 
 	if see.off || isRun && see.dropsRun {
@@ -197,6 +211,25 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 		return bpssh.ExecResult{Stdout: string(b)}, err
 	}
 	switch {
+	case isRestart:
+		status := "restarting"
+		switch {
+		case see.answer != "" && see.answer != "-":
+			return bpssh.ExecResult{Stdout: see.answer, ExitCode: 1}, errors.New("exit status 1")
+		case see.noRestarts:
+			status = "off"
+		case !see.due:
+			status = "not_due"
+		case see.busyWith != "":
+			return bpssh.ExecResult{Stdout: `{"schema_version":2,"status":"busy","busy":[{"name":"players","reason":"` + see.busyWith + `"}]}`}, nil
+		}
+		if status == "restarting" && !see.stuck {
+			go l.goDown(m)
+		}
+		if see.answer == "-" {
+			return bpssh.ExecResult{StartUncertain: true}, errors.New("connection reset")
+		}
+		return bpssh.ExecResult{Stdout: `{"schema_version":2,"status":"` + status + `"}`}, nil
 	case strings.HasSuffix(cmd, " containers --json"):
 		answer := bpssh.ExecResult{Stdout: `{"schema_version":2,"status":"not_installed"}`}
 		if see.docker != nil {
@@ -253,11 +286,16 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 			Features: TendFeatures{Packages: true, Dotfiles: true, Arcus: true, AUR: "aurlock"},
 			Dot:      &TendDotStatus{Dirty: see.dirty},
 		}
+		chk.Advisories.RebootRequired = see.due
 		if see.oldTend {
 			chk.TendVersion = "0.6.3"
 		}
 		if see.bare {
 			chk.OSBackend, chk.Features, chk.Dot = "apt", TendFeatures{Packages: true}, nil
+		}
+		chk.Features.Reboot = !see.noRestarts
+		if see.configErr != "" { // then it looks at nothing else
+			chk.ConfigError, chk.Features, chk.Advisories = see.configErr, TendFeatures{}, TendAdvisories{}
 		}
 		if strings.Contains(cmd, "--probe-sudo") {
 			ready := true
@@ -275,6 +313,23 @@ func (l *lab) run(ctx context.Context, target bpssh.Target, cmd string, opts bps
 			`","approved":true,"approvals":{"status":"pushed","pushed_sha":"` + testSHA + `"},"status":"completed"}`}, nil
 	}
 	return bpssh.ExecResult{}, fmt.Errorf("unexpected command %q", cmd)
+}
+
+// goDown restarts a machine.
+func (l *lab) goDown(m *machine) {
+	time.Sleep(5 * time.Second)
+	var downFor time.Duration
+	l.change(m, func(m *machine) {
+		m.off, m.restarted = true, append(m.restarted, time.Now())
+		if downFor = m.downFor; downFor == 0 {
+			downFor = time.Minute
+		}
+	})
+	select {
+	case <-l.t.Context().Done():
+	case <-time.After(downFor):
+		l.change(m, func(m *machine) { m.off, m.due = false, false })
+	}
 }
 
 // offsets turns moments into times after the window opened, by the minute.

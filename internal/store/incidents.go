@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -52,7 +53,8 @@ func (s *Store) ResolveIncident(ctx context.Context, key, title, message string)
 // SyncIncidents makes the open incidents under prefix match want: new problems open and
 // ongoing ones are updated. An open incident that isn't in want resolves if over says its
 // problem has ended; a source that answered only in part can't tell that for all of them.
-// Nothing is written while nothing changes.
+// Nothing is written while nothing changes. What a message says after its first line is about dealing with
+// the problem, so its recovery leaves that out.
 func (s *Store) SyncIncidents(ctx context.Context, prefix string, want []Incident, over func(key string) bool) (changed bool, err error) {
 	open, err := s.openIncidents(ctx, prefix)
 	if err != nil {
@@ -80,7 +82,8 @@ func (s *Store) SyncIncidents(ctx context.Context, prefix string, want []Inciden
 			}
 		}
 		for _, inc := range toResolve {
-			if _, err := resolveIncidentTx(ctx, tx, inc.Key, "Resolved: "+inc.Title, inc.Message, now); err != nil {
+			problem, _, _ := strings.Cut(inc.Message, "\n")
+			if _, err := resolveIncidentTx(ctx, tx, inc.Key, "Resolved: "+inc.Title, problem, now); err != nil {
 				return err
 			}
 		}

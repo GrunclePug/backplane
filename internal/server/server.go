@@ -171,6 +171,7 @@ func (s *Server) routes() {
 	auth("POST /fleet/aur/advise", s.handleFleetAURAdvise)
 	auth("POST /fleet/aur/approve", s.handleFleetAURApprove)
 	auth("POST /fleet/hosts/{id}/nightly", s.handleFleetNightly)
+	auth("POST /fleet/hosts/{id}/restarts", s.handleFleetRestarts)
 	auth("POST /fleet/hosts/{id}/check", s.handleFleetCheckHost)
 	auth("POST /fleet/hosts/{id}/preview", s.handleFleetPreviewHost)
 	auth("POST /fleet/hosts/{id}/tend/restart", s.handleFleetTendRestartService)

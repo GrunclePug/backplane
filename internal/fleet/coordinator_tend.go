@@ -391,10 +391,7 @@ func (c *Coordinator) runBatch(
 
 	go func() {
 		allWG.Wait()
-		select {
-		case c.runEnded <- struct{}{}:
-		default:
-		}
+		c.pingSchedule()
 	}()
 
 	return batchID, jobs, skipped, nil

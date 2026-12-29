@@ -619,7 +619,7 @@ func TestBackupManagedHostsExportValidateAndImport(t *testing.T) {
 	if _, err := st.CreateFleetJob(ctx, FleetJob{HostID: hEdgeAfter.ID, Kind: "apply", Status: "running"}); err != nil {
 		t.Fatalf("CreateFleetJob orphan: %v", err)
 	}
-	unk, _, err := st.RecoverOrphanedFleetJobs(ctx)
+	unk, _, err := st.RecoverOrphanedFleetJobs(ctx, false)
 	if err != nil || unk != 1 {
 		t.Fatalf("RecoverOrphanedFleetJobs: unk=%d err=%v", unk, err)
 	}

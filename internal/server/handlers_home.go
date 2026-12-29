@@ -240,9 +240,24 @@ func (s *Server) handleFleetUpdate(w http.ResponseWriter, r *http.Request) {
 	fleetActionReply(w, r, "/", "ok", msg)
 }
 
-// handleFleetNightly turns the nightly update of a machine on or off. Only turning it on allows
-// Backplane to do more, so only that needs HTTPS and a 2FA code.
+// nightlySwitch is something that a machine does at night if its owner has allowed it.
+type nightlySwitch struct {
+	set           func(ctx context.Context, hostID int64, on bool) error
+	action        string // in the audit log
+	turnedOn, off string // what happens from now on, after the name of the machine
+}
+
 func (s *Server) handleFleetNightly(w http.ResponseWriter, r *http.Request) {
+	s.switchNightly(w, r, nightlySwitch{s.store.SetHostAutoUpdate, "fleet_nightly", "updates itself every night from now on", "waits for a click again"})
+}
+
+func (s *Server) handleFleetRestarts(w http.ResponseWriter, r *http.Request) {
+	s.switchNightly(w, r, nightlySwitch{s.store.SetHostAutoRestart, "fleet_restarts", "restarts at night when an update needs it", "isn't restarted at night any more"})
+}
+
+// switchNightly turns something a machine does at night on or off. Only turning it on allows Backplane
+// to do more, so only that needs HTTPS and a 2FA code.
+func (s *Server) switchNightly(w http.ResponseWriter, r *http.Request, sw nightlySwitch) {
 	sess := currentSession(r)
 	hostID, err := parseID(r.PathValue("id"))
 	if err != nil {
@@ -278,13 +293,13 @@ func (s *Server) handleFleetNightly(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.store.SetHostAutoUpdate(r.Context(), hostID, on); err != nil {
+	if err := sw.set(r.Context(), hostID, on); err != nil {
 		fleetActionReply(w, r, "/", "err", err.Error())
 		return
 	}
-	action, msg := "fleet_nightly_off", host.Name+" waits for a click again"
+	action, msg := sw.action+"_off", host.Name+" "+sw.off
 	if on {
-		action, msg = "fleet_nightly_on", host.Name+" updates itself every night from now on"
+		action, msg = sw.action+"_on", host.Name+" "+sw.turnedOn
 	}
 	s.recordAuditBestEffort(r.Context(), sess.Username, action, "managed_host", host.Name, "", "ok")
 	s.broker.Publish("fleet", fmt.Sprintf("host:%d:nightly", hostID))

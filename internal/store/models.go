@@ -865,6 +865,8 @@ type ManagedHost struct {
 	AllowRemoteApply         bool
 	AllowAutoApproveCleanAUR bool
 	AutoUpdateSince          *time.Time // when the nightly update was turned on; nil when it's off
+	AutoRestart              bool       // it may restart at night when an update needs it
+	RestartProblem           string     // what went wrong with its last nightly restart, until that is over
 	Tags                     string
 	Notes                    string
 	DeviceID                 *int64
@@ -878,6 +880,12 @@ type ManagedHost struct {
 	NeedsReconcile           bool
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
+}
+
+// RestartFailed reports whether the last nightly restart of a host went wrong and nobody has dealt with
+// it. A host that no longer takes part doesn't hold up the others.
+func (h ManagedHost) RestartFailed() bool {
+	return h.RestartProblem != "" && h.AutoRestart && h.Enabled && h.RackMode != "blueprint"
 }
 
 // TagList returns normalized non-empty comma-separated tags for h.
@@ -944,6 +952,7 @@ type ManagedHostSnapshot struct {
 	CompleteAt          *time.Time // last check that got everything it asked for
 	UnreachableSince    *time.Time // first failed check in a row; nil after a good one
 	TendSilentSince     *time.Time // first check in a row that tend didn't answer; nil once it has
+	RestartDueSince     *time.Time // when tend first said that a restart is due; nil when none is
 	Answered            bool       // false when nothing accepted the connection: the host is off
 }
 
@@ -953,7 +962,7 @@ type FleetJob struct {
 	HostID            int64
 	HostName          string
 	BatchID           string
-	Kind              string // status, fetch, merge_plan, preview, apply, on, off, rollback, tend_run, tend_approve_aur, tend_restart_service
+	Kind              string // status, fetch, merge_plan, preview, apply, on, off, rollback, tend_run, tend_approve_aur, tend_restart_service, tend_reboot
 	Actor             string
 	SessionTokenHash  string
 	Status            string // queued, running, succeeded, failed, cancelled, outcome_unknown
@@ -985,7 +994,7 @@ type FleetBatch struct {
 	Actor        string
 	AuthorizedAt time.Time
 	ExpiresAt    time.Time
-	Scheduled    bool // started by the nightly update instead of a session
+	Scheduled    bool // started by the nightly schedule instead of a session
 }
 
 // AURAICacheEntry stores a cached on-demand AI second opinion for an AUR (pkgbase, commit).
@@ -1000,7 +1009,7 @@ type AURAICacheEntry struct {
 // IsMutationKind reports whether a fleet job kind mutates remote host state.
 func IsMutationKind(kind string) bool {
 	switch kind {
-	case "merge_plan", "apply", "on", "off", "rollback", "tend_run", "tend_approve_aur", "tend_restart_service":
+	case "merge_plan", "apply", "on", "off", "rollback", "tend_run", "tend_approve_aur", "tend_restart_service", RestartKind:
 		return true
 	default:
 		return false

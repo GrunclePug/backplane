@@ -49,8 +49,8 @@ func (c *Coordinator) NextUpdate(now time.Time) Window {
 	return windowOn(now, 1, c.cfg.FleetUpdateAt)
 }
 
-// tick does everything that happens without being asked for: routine checks, nightly updates,
-// looking at containers, and working out which hosts have a problem. It runs once a minute and
+// tick does everything that happens without being asked for: routine checks, nightly updates and
+// restarts, looking at containers, and working out which hosts have a problem. It runs once a minute and
 // keeps no plan of its own, so a restart changes nothing.
 func (c *Coordinator) tick(ctx context.Context, now time.Time) {
 	if c.dialer == nil {
@@ -72,10 +72,12 @@ func (c *Coordinator) tick(ctx context.Context, now time.Time) {
 		c.logger.Warn("fleet schedule: list approvals", "err", err)
 		return
 	}
+	c.resumeRestarts(hosts)
 	hosts = managedLive(hosts)
 
 	c.syncProblems(ctx, now, hosts, runs, approved)
 	stale := c.updateNightly(ctx, now, hosts, runs, approved)
+	c.restartNightly(ctx, now, hosts, runs, approved, stale)
 	if c.cfg.FleetPollInterval > 0 {
 		for _, h := range hosts {
 			if !h.Occupied() && (h.Snapshot == nil || now.Sub(h.Snapshot.CheckedAt) >= c.cfg.FleetPollInterval) {
@@ -170,6 +172,9 @@ func (c *Coordinator) updateNightly(ctx context.Context, now time.Time, hosts []
 	// waits until the others are done, and nothing starts while it is updating.
 	othersBusy := false
 	for _, h := range hosts {
+		if h.ActiveJob.Changing() && h.ActiveJob.Kind == store.RestartKind {
+			return stale // nothing else changes until that host is back
+		}
 		if updateRuns(h, now) {
 			if isControllerHost(h.Host) {
 				return stale
@@ -246,6 +251,9 @@ func (c *Coordinator) syncProblems(ctx context.Context, now time.Time, hosts []s
 				Key: key, Severity: "warning", Source: h.Host.Name,
 				Title: h.Host.Name + " wasn't updated", Message: msg,
 			})
+		}
+		if h.Host.RestartFailed() {
+			want = append(want, store.RestartIncident(h.Host))
 		}
 		if s := h.Snapshot; h.Host.AutoUpdateSince != nil && s != nil && s.UnreachableSince != nil && now.Sub(*s.UnreachableSince) >= contactLostFor {
 			since := s.UnreachableSince.Local().Format("Mon 2 Jan 15:04")

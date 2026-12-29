@@ -48,6 +48,7 @@ type tendSnapshotMeta struct {
 	PackagesEnabled bool
 	DotfilesEnabled bool
 	ArcusEnabled    bool
+	RebootAllowed   bool // by the machine itself
 }
 
 func parseTendSnapshotMeta(raw string) tendSnapshotMeta {
@@ -69,6 +70,7 @@ func parseTendSnapshotMeta(raw string) tendSnapshotMeta {
 			Dotfiles bool   `json:"dotfiles"`
 			Arcus    bool   `json:"arcus"`
 			AUR      string `json:"aur"`
+			Reboot   bool   `json:"reboot"`
 		} `json:"features"`
 	}
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
@@ -85,6 +87,7 @@ func parseTendSnapshotMeta(raw string) tendSnapshotMeta {
 			PackagesEnabled: doc.Features.Packages,
 			DotfilesEnabled: doc.Features.Dotfiles,
 			ArcusEnabled:    doc.Features.Arcus,
+			RebootAllowed:   doc.Features.Reboot,
 		}
 	}
 	return tendSnapshotMeta{SchemaVersion: doc.SchemaVersion}
@@ -162,7 +165,7 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 			     tend_sudo_probed = 0, tend_sudo_ready = 0,
 			     tend_packages_count = 0, tend_packages_major = 0,
 			     tend_aur_count = 0, tend_aur_flagged = 0,
-			     tend_reboot_required = 0, tend_services_pending = 0, tend_lock_held = 0, tend_unknown = 0, tend_silent_since = NULL,
+			     tend_reboot_required = 0, restart_due_since = NULL, tend_services_pending = 0, tend_lock_held = 0, tend_unknown = 0, tend_silent_since = NULL,
 			     tend_json = '{}'
 			 WHERE host_id = ?`,
 			hostID,
@@ -216,6 +219,20 @@ func (s *Store) UpdateManagedHostTendSnapshot(ctx context.Context, hostID, expec
 		hostID,
 	); err != nil {
 		return fmt.Errorf("update tend snapshot %d: %w", hostID, err)
+	}
+	// With an error in its config, tend doesn't look for a restart that is due.
+	if meta := parseTendSnapshotMeta(u.TendJSON); meta.SchemaVersion >= 2 && meta.ConfigError == "" {
+		var due any
+		if u.RebootRequired {
+			due = time.Now().UTC()
+		} else if _, err := tx.ExecContext(ctx, `UPDATE managed_hosts SET restart_problem = '' WHERE id = ? AND restart_problem <> ''`, hostID); err != nil {
+			return fmt.Errorf("end restart problem of host %d: %w", hostID, err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE managed_host_snapshots SET restart_due_since = CASE WHEN ?1 IS NULL THEN NULL ELSE COALESCE(restart_due_since, ?1) END WHERE host_id = ?2`,
+			due, hostID); err != nil {
+			return fmt.Errorf("record due restart of host %d: %w", hostID, err)
+		}
 	}
 	return tx.Commit()
 }
@@ -285,6 +302,9 @@ func (s *Store) CreateTendRunJob(
 	now := time.Now().UTC()
 	scheduled, err := verifyMutationAuthTx(ctx, tx, batchID, sessionTokenHash, now)
 	if err != nil {
+		return FleetJob{}, err
+	}
+	if err := refuseDuringRestartTx(ctx, tx); err != nil {
 		return FleetJob{}, err
 	}
 	host, err := loadManagedHostTx(ctx, tx, hostID)
@@ -400,6 +420,9 @@ func (s *Store) CreateTendActionJob(
 
 	now := time.Now().UTC()
 	if err := verifyUnlockedSessionTx(ctx, tx, sessionTokenHash, now); err != nil {
+		return FleetJob{}, err
+	}
+	if err := refuseDuringRestartTx(ctx, tx); err != nil {
 		return FleetJob{}, err
 	}
 	host, err := loadManagedHostTx(ctx, tx, hostID)
@@ -631,32 +654,35 @@ func verifyMutationAuthTx(ctx context.Context, tx *sql.Tx, batchID, sessionToken
 	return scheduled, nil
 }
 
-// checkScheduledRun limits a scheduled batch to updates of hosts whose switch is on.
+// checkScheduledRun limits a scheduled batch to updates and restarts of hosts whose switch for that is on.
 func checkScheduledRun(host ManagedHost, kind string) error {
-	if kind != "tend_run" {
-		return fmt.Errorf("%w: a scheduled batch can only run updates", ErrConflict)
-	}
-	if host.AutoUpdateSince == nil {
+	switch {
+	case kind != "tend_run" && kind != RestartKind:
+		return fmt.Errorf("%w: a scheduled batch can only run updates and restarts", ErrConflict)
+	case kind == "tend_run" && host.AutoUpdateSince == nil:
 		return fmt.Errorf("%w: nightly updates are off for host %s", ErrConflict, host.Name)
+	case kind == RestartKind && !host.AutoRestart:
+		return fmt.Errorf("%w: nightly restarts are off for host %s", ErrConflict, host.Name)
 	}
 	return nil
 }
 
-// ActorSchedule is the actor of nightly updates.
+// ActorSchedule is the actor of nightly updates and restarts.
 const ActorSchedule = "schedule"
 
 // ranTendRun matches updates that reached their host. One that was refused when it was due to
 // start has no started_at, and one that couldn't connect is cancelled.
 const ranTendRun = `kind = 'tend_run' AND started_at IS NOT NULL AND status <> 'cancelled'`
 
-// HostRuns are the updates that matter for one host.
+// HostRuns are the updates and the restart that matter for one host.
 type HostRuns struct {
 	LastTry       time.Time // when the newest update was queued, whether or not it got anywhere
 	Last          *FleetJob // newest update that reached the host
 	LastSucceeded *FleetJob
+	LastRestart   *FleetJob // newest nightly restart, whether or not it got anywhere
 }
 
-// ListHostRuns returns the latest updates of every host that has had one.
+// ListHostRuns returns the latest updates and the latest restart of every host that has had one.
 func (s *Store) ListHostRuns(ctx context.Context) (map[int64]HostRuns, error) {
 	rows, err := s.read.QueryContext(ctx,
 		`SELECT `+selectFleetJobCols+`
@@ -665,6 +691,7 @@ func (s *Store) ListHostRuns(ctx context.Context) (map[int64]HostRuns, error) {
 		     SELECT MAX(id) FROM fleet_jobs WHERE kind = 'tend_run' GROUP BY host_id
 		     UNION SELECT MAX(id) FROM fleet_jobs WHERE `+ranTendRun+` GROUP BY host_id
 		     UNION SELECT MAX(id) FROM fleet_jobs WHERE kind = 'tend_run' AND status = 'succeeded' GROUP BY host_id
+		     UNION SELECT MAX(id) FROM fleet_jobs WHERE kind = '`+RestartKind+`' GROUP BY host_id
 		 ) ORDER BY j.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list host runs: %w", err)
@@ -677,6 +704,11 @@ func (s *Store) ListHostRuns(ctx context.Context) (map[int64]HostRuns, error) {
 			return nil, fmt.Errorf("scan host run: %w", err)
 		}
 		r := out[j.HostID]
+		if j.Kind == RestartKind {
+			r.LastRestart = &j
+			out[j.HostID] = r
+			continue
+		}
 		r.LastTry = j.CreatedAt.UTC()
 		if j.StartedAt != nil && j.Status != "cancelled" {
 			r.Last = &j
