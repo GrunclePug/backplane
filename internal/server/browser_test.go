@@ -1991,6 +1991,11 @@ func TestBrowser(t *testing.T) {
 		if saved() {
 			t.Error("nightly updates are still on")
 		}
+		// The buttons of a virtual machine follow the same switch.
+		env.open(t, fmt.Sprintf("/machines/%d", attic.ID))
+		env.exec(t, `document.querySelector("[data-machine-guest] button").click()`)
+		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden && document.activeElement?.id === "bp-confirm-totp-input"`, "dialog asking for a code before a virtual machine is turned on")
+		env.exec(t, `document.getElementById("bp-confirm-cancel-btn").click()`)
 	})
 
 	t.Run("refresh checks the machines without asking for a code", func(t *testing.T) {

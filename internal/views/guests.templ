@@ -65,7 +65,7 @@ func (g *MachineGuest) link() string {
 }
 
 // machineGuest shows the live state of the virtual machine that a machine is.
-templ machineGuest(id int64, g *MachineGuest) {
+templ machineGuest(id int64, g *MachineGuest, needCode bool) {
 	{{ state, text := g.state() }}
 	<section data-machine-guest>
 		<h2 class="fleet-heading">{ g.kind() }</h2>
@@ -83,7 +83,7 @@ templ machineGuest(id int64, g *MachineGuest) {
 				}
 			</p>
 			<div class="mt-4 flex flex-wrap items-center gap-1">
-				@guestPower(*g.Live, templ.Attributes{"hx-post": fmt.Sprintf("/actions/machines/%d/vm", id), "hx-swap": "none"})
+				@guestPower(*g.Live, needCode, templ.Attributes{"hx-post": fmt.Sprintf("/actions/machines/%d/vm", id), "hx-swap": "none"})
 				if link := g.link(); link != "" {
 					<a href={ templ.SafeURL(SafeHref(link)) } target="_blank" rel="noopener noreferrer" class="btn btn-small">Open in Proxmox VE</a>
 				}
@@ -117,11 +117,12 @@ func guestOps(g store.LiveGuest) []guestOp {
 	}
 }
 
-// guestPower is the buttons that turn a guest on and off. The attributes say where they post to.
-templ guestPower(g store.LiveGuest, post templ.Attributes) {
+// guestPower is the buttons that turn a guest on and off. Their question also asks for a 2FA code if
+// changes to machines need one. The attributes say where they post to.
+templ guestPower(g store.LiveGuest, needCode bool, post templ.Attributes) {
 	{{ ref := g.Ref() }}
 	for _, o := range guestOps(g) {
-		<form hx-confirm={ o.confirm } { post... }>
+		<form hx-confirm={ o.confirm } data-confirm-totp={ strconv.FormatBool(needCode) } { post... }>
 			<input type="hidden" name="vmid" value={ strconv.Itoa(g.VMID) }/>
 			<input type="hidden" name="runs_on" value={ RunsOn(store.ManagedHost{Guest: &ref}) }/>
 			<input type="hidden" name="op" value={ o.op }/>

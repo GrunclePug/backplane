@@ -496,7 +496,11 @@ func (s *Server) handleActionProxmoxVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	okMsg, errStr := s.powerGuest(r.Context(), currentSession(r).Username, op, guest)
+	sess := currentSession(r)
+	if !s.verifyOptionalFleet2FA(w, r, sess, fmt.Sprintf("/racks/%d", dev.RackID)) {
+		return
+	}
+	okMsg, errStr := s.powerGuest(r.Context(), sess.Username, op, guest)
 	data, err := s.buildDeviceInspector(r.Context(), devID, okMsg, errStr)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -580,7 +584,11 @@ func (s *Server) handleActionMachineVM(w http.ResponseWriter, r *http.Request) {
 		fleetActionReply(w, r, dest, "err", "Proxmox VE doesn't list this virtual machine right now")
 		return
 	}
-	okMsg, errMsg := s.powerGuest(r.Context(), currentSession(r).Username, op, *guest)
+	sess := currentSession(r)
+	if !s.verifyOptionalFleet2FA(w, r, sess, dest) {
+		return
+	}
+	okMsg, errMsg := s.powerGuest(r.Context(), sess.Username, op, *guest)
 	if errMsg != "" {
 		fleetActionReply(w, r, dest, "err", errMsg)
 		return

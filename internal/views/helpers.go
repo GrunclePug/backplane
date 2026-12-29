@@ -571,6 +571,7 @@ type DeviceInspectorData struct {
 	LiveDevices       []store.LiveDevice
 	Integration       *store.Integration
 	FleetHost         *FleetRackSummaryData
+	Require2FAOnFleet bool // before a guest is turned on or off
 	ViewFace          string
 	ActiveTab         string // overview | ports | drives | devices | outlets | arcus | settings
 	WarmingUp         bool

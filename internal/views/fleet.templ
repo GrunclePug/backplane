@@ -271,7 +271,7 @@ templ machineOverview(data FleetHostViewData) {
 		</div>
 		<div class="space-y-11">
 			if data.Guest != nil {
-				@machineGuest(data.Host.ID, data.Guest)
+				@machineGuest(data.Host.ID, data.Guest, data.Require2FAOnFleet)
 			}
 			<section>
 				<h2 class="fleet-heading">Details</h2>

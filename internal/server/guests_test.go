@@ -178,6 +178,53 @@ func TestMachineLinkedToGuest(t *testing.T) {
 	e.page("/")
 }
 
+// The buttons that turn a virtual machine on and off follow the switch for changes to machines.
+func TestGuestPower2FA(t *testing.T) {
+	for _, asks := range []bool{false, true} {
+		t.Run(fmt.Sprintf("switch %t", asks), func(t *testing.T) {
+			e := newHomeEnv(t, true, nil)
+			demo, node := e.demoLab()
+			m := box(1, "harbor")
+			m.Host.Guest = &store.GuestRef{IntegrationID: demo.ID, VMID: 101}
+			h := e.add(m)
+			code := e.enable2FA()
+			if !asks {
+				if err := e.st.UpdateAuthPolicies(t.Context(), e.userID, store.AuthPolicyUpdate{TOTPOnLogin: true, TOTPOnSensitive: true, IdleLockMinutes: 15}, code()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for page, power := range map[string]string{
+				fmt.Sprintf("/machines/%d", h.ID):                                   fmt.Sprintf("/actions/machines/%d/vm", h.ID),
+				fmt.Sprintf("/racks/%d/devices/%d/inspector", node.RackID, node.ID): fmt.Sprintf("/actions/devices/%d/vm", node.ID),
+			} {
+				body := e.page(page)
+				if n := strings.Count(body, fmt.Sprintf(`data-confirm-totp="%t" hx-post="%s"`, asks, power)); n == 0 || n != strings.Count(body, `hx-post="`+power+`"`) {
+					t.Errorf("%s: %d buttons say %t", page, n, asks)
+				}
+				before := e.audited("vm_reboot")
+				form := url.Values{"op": {"vm_reboot"}, "vmid": {"101"}, "runs_on": {views.RunsOn(h)}}
+				if asks {
+					for _, wrong := range []string{"", "000000"} {
+						form.Set("totp_code", wrong)
+						rec := e.do(http.MethodPost, power, form, "HX-Request")
+						if told := rec.Header().Get("HX-Trigger"); rec.Code != http.StatusNoContent || !strings.Contains(told, "2FA") || !strings.Contains(told, `"isError":true`) {
+							t.Errorf("%s with code %q: %d %s", power, wrong, rec.Code, told)
+						}
+					}
+					if n := e.audited("vm_reboot") - before; n != 0 {
+						t.Errorf("%s: %d went out without a code", power, n)
+					}
+					form.Set("totp_code", code())
+				}
+				e.do(http.MethodPost, power, form, "HX-Request")
+				if n := e.audited("vm_reboot") - before; n != 1 {
+					t.Errorf("%s: %d went out, want 1", power, n)
+				}
+			}
+		})
+	}
+}
+
 func TestUnlinkGuest(t *testing.T) {
 	e := newHomeEnv(t, true, nil)
 	demo, node := e.demoLab()

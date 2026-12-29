@@ -2061,7 +2061,7 @@ templ DeviceInspectorFragment(data DeviceInspectorData) {
 										}
 									</div>
 									<div class="flex shrink-0 items-center gap-1 pl-[18px]">
-										@guestPower(g, templ.Attributes{"hx-post": fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID), "hx-target": "#inspector-panel", "hx-swap": "innerHTML"})
+										@guestPower(g, data.Require2FAOnFleet, templ.Attributes{"hx-post": fmt.Sprintf("/actions/devices/%d/vm", data.Device.ID), "hx-target": "#inspector-panel", "hx-swap": "innerHTML"})
 									</div>
 								</div>
 							}

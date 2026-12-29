@@ -482,6 +482,7 @@ func (s *Server) buildDeviceInspector(ctx context.Context, devID int64, actionMs
 		Radios:            liveState.Radios[dev.ID],
 		Guests:            liveState.Guests[dev.ID],
 		GuestMachines:     guestMachines,
+		Require2FAOnFleet: sessionFromContext(ctx).Effective2FAOnFleet(),
 		Containers:        liveState.Containers[dev.ID],
 		Pools:             liveState.Pools[dev.ID],
 		Probes:            liveState.ProbesByDev[dev.ID],
