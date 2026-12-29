@@ -47,6 +47,7 @@ type netLink struct {
 	mbps   int
 	source string    // lldp, uplink
 	seen   time.Time // when it was last reported, if that wasn't just now
+	ports  time.Time // the same for its ports, if that is longer ago
 	shared bool      // others are on the same port, so something is in between
 }
 
@@ -60,6 +61,9 @@ func newestFirst(x, y time.Time) int {
 	}
 	return 1
 }
+
+// portsSeen is when the older of its ports was last reported, if that wasn't just now.
+func (l netLink) portsSeen() time.Time { return cmp.Or(l.ports, l.seen) }
 
 // netDevices finds the devices of a site by what others call them.
 type netDevices struct {
@@ -292,11 +296,7 @@ func (s *Server) reportedLinks(n *netDevices) []netLink {
 			for _, idx := range slices.Sorted(maps.Keys(l.ports)) {
 				p := l.ports[idx]
 				if to := n.find(p.LLDPNeighborMAC, p.LLDPNeighborName); to != nil {
-					r := netLink{a: n.at(keyOf(l.LiveDevice), idx), b: netPort{to, to.portNamed(p.LLDPNeighborPort)}, mbps: p.SpeedMbps, source: "lldp", seen: p.NeighborSeen}
-					if l.Stale {
-						r.seen = cmp.Or(r.seen, l.UpdatedAt)
-					}
-					reports = append(reports, r)
+					reports = append(reports, netLink{a: n.at(keyOf(l.LiveDevice), idx), b: netPort{to, to.portNamed(p.LLDPNeighborPort)}, mbps: p.SpeedMbps, source: "lldp", seen: p.NeighborSeen})
 				}
 			}
 		}
@@ -353,16 +353,16 @@ func (s *Server) reportedLinks(n *netDevices) []netLink {
 	// Ports that see a device, but not which port of it. When one is left on both sides, that's the
 	// two ends of one cable.
 	type pair struct{ from, to *netDevice }
-	left := map[pair][]netPort{}
+	left := map[pair][]netLink{}
 	for _, r := range reports {
-		if _, known := taken[r.a]; r.a.number > 0 && r.b.number == 0 && !known {
-			left[pair{r.a.d, r.b.d}] = append(left[pair{r.a.d, r.b.d}], r.a)
+		if _, known := taken[r.a]; r.a.number > 0 && r.b.number == 0 && !known && free(r.a, r, r.b.d) {
+			left[pair{r.a.d, r.b.d}] = append(left[pair{r.a.d, r.b.d}], r)
 		}
 	}
 	for _, r := range reports {
 		here, there := left[pair{r.a.d, r.b.d}], left[pair{r.b.d, r.a.d}]
-		if len(here) == 1 && len(there) == 1 && r.a == here[0] {
-			r.b = there[0]
+		if len(here) == 1 && len(there) == 1 && r.a == here[0].a {
+			r.b, r.ports = there[0].a, there[0].seen // the reports come newest first
 			add(r)
 		} else if r.a.number == 0 || r.b.number == 0 {
 			add(r)

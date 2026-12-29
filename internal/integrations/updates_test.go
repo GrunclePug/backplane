@@ -611,6 +611,39 @@ func TestHandshakeEndsWhenCancelled(t *testing.T) {
 	}
 }
 
+type unreachable struct{ Provider }
+
+func (unreachable) Poll(context.Context, *http.Client, store.Integration, *IntegrationSnapshot) (store.SnapshotPayload, error) {
+	return store.SnapshotPayload{}, errors.New("no route to host")
+}
+
+// What was read at the old address says nothing about the system at the new one.
+func TestNewAddressDropsLiveData(t *testing.T) {
+	inUpdatesLab(t, &pretender{answer: answers(nas)}, func(l *updatesLab) {
+		l.m.providers["truenas"] = unreachable{}
+		for _, step := range []struct {
+			name   string
+			change func()
+			reload func()
+			want   int
+		}{
+			{"another name", func() { l.it.Name = "NAS" }, func() { l.m.ReloadIntegration(l.t.Context(), l.it.ID) }, 1},
+			{"an import with the same settings", func() {}, func() { l.m.ReconcileAll(l.t.Context()) }, 1},
+			{"another address", func() { l.it.BaseURL = "https://nas-02.example" }, func() { l.m.ReloadIntegration(l.t.Context(), l.it.ID) }, 0},
+		} {
+			step.change()
+			if err := l.st.UpdateIntegration(l.t.Context(), l.it); err != nil {
+				t.Fatal(err)
+			}
+			step.reload()
+			synctest.Wait()
+			if got := len(l.m.Live().ListDevices(l.it.ID)); got != step.want {
+				t.Errorf("after %s: %d devices, want %d", step.name, got, step.want)
+			}
+		}
+	})
+}
+
 func TestNewSettingsDropUpdateAnswers(t *testing.T) {
 	p := &pretender{answer: answers(nas)}
 	inUpdatesLab(t, p, func(l *updatesLab) {

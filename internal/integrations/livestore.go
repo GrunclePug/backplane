@@ -309,11 +309,26 @@ func (ls *LiveStore) MarkFailure(integrationID, siteID int64, pollErr error) Int
 	for i := range snap.Guests {
 		snap.Guests[i].Stale = true
 	}
-	for i, c := range snap.Clients {
-		snap.Clients[i].LastSeen = cmp.Or(c.LastSeen, snap.LastSuccessAt)
+	date := func(seen *time.Time) { *seen = cmp.Or(*seen, snap.LastSuccessAt) }
+	for i := range snap.Clients {
+		date(&snap.Clients[i].LastSeen)
 	}
-	for i, l := range snap.Links {
-		snap.Links[i].LastSeen = cmp.Or(l.LastSeen, snap.LastSuccessAt)
+	for i := range snap.Links {
+		date(&snap.Links[i].LastSeen)
+	}
+	for _, outlets := range snap.OutletsByDev {
+		for i := range outlets {
+			date(&outlets[i].LastSeen)
+		}
+	}
+	for _, ports := range snap.PortsByDev {
+		for idx, p := range ports {
+			date(&p.NeighborSeen)
+			for i := range p.ConnectedClients {
+				date(&p.ConnectedClients[i].LastSeen)
+			}
+			ports[idx] = p
+		}
 	}
 	return cloneSnapshot(snap)
 }

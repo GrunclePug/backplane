@@ -89,25 +89,30 @@ func testPower(off string, plugs ...string) (PowerMap, map[string]Device) {
 	}
 	list := slices.SortedFunc(maps.Values(devs), func(x, y Device) int { return cmp.Compare(x.ID, y.ID) })
 	live := RackLiveState{Devices: make(map[int64]LiveDevice), Outlets: make(map[int64][]LiveOutlet)}
+	is := func(what string) bool { return slices.Contains(strings.Split(off, ", "), what) }
 	for _, name := range []string{"a", "b"} {
 		id := devs[name].ID
 		live.Devices[id] = LiveDevice{State: "online"}
-		if name == off {
+		if is(name) {
 			live.Devices[id] = LiveDevice{State: "offline"}
 		}
-		if name+" is lost" == off {
+		if is(name + " is lost") {
 			live.Devices[id] = LiveDevice{State: "connection_interrupted"}
 		}
-		if name+" updates" == off {
+		if is(name + " updates") {
 			live.Devices[id] = LiveDevice{State: "adopting"}
 		}
-		if "no "+name == off {
+		if is("no " + name) {
 			delete(live.Devices, id)
+		}
+		if is(name + " was never read") {
+			live.Devices[id] = LiveDevice{State: "online", OutletsUnread: true}
+			continue
 		}
 		for i := 1; i <= 4; i++ {
 			outlet := fmt.Sprintf("%s.%d", name, i)
-			o := LiveOutlet{Index: i, RelayState: outlet != off && outlet+" was" != off}
-			if name+" is unread" == off || outlet+" was" == off {
+			o := LiveOutlet{Index: i, RelayState: !is(outlet) && !is(outlet+" was")}
+			if is(name+" is unread") || is(outlet+" was") {
 				o.LastSeen = time.Now().Add(-time.Hour)
 			}
 			live.Outlets[id] = append(live.Outlets[id], o)
@@ -137,7 +142,11 @@ func TestPowerRisks(t *testing.T) {
 		{"one PDU isn't in the live data", []string{"pve.1>a.2", "pve.2>b.2"}, "no b", "pve [] [] [pve.2] "},
 		{"one PDU is in a state that nobody knows", []string{"pve.1>a.2", "pve.2>b.2"}, "b is lost", "pve [] [] [pve.2] "},
 		{"one PDU doesn't say what is on", []string{"pve.1>a.2", "pve.2>b.2"}, "b is unread", "pve [] [] [pve.2] "},
-		{"one was off when the PDU last said so", []string{"pve.1>a.2", "pve.2>b.2"}, "b.2 was", "pve [] [pve.2] [] "},
+		{"one was off when the PDU last said so", []string{"pve.1>a.2", "pve.2>b.2"}, "b.2 was", "pve [] [pve.2?] [] "},
+		{"one PDU has never said what is on", []string{"pve.1>a.2", "pve.2>b.2"}, "b was never read", "pve [] [] [pve.2] "},
+		{"none of the PDUs says what is on", []string{"pve.1>a.2", "pve.2>b.2"}, "a is unread, b was never read", ""},
+		{"one PDU doesn't answer and the other doesn't say what is on", []string{"pve.1>a.2", "pve.2>b.2"}, "a is unread, b", "pve [] [] [pve.1 pve.2] "},
+		{"none of the PDUs answers", []string{"pve.1>a.2", "pve.2>b.2"}, "a, b", ""},
 		{"the only PDU doesn't say what is on", []string{"pve.1>b.2", "pve.2>b.3"}, "b is unread", "pve [] [] [pve.1 pve.2] b"},
 		{"one PDU updates its firmware", []string{"pve.1>a.2", "pve.2>b.2"}, "b updates", ""},
 		{"the only PDU doesn't answer", []string{"pve.1>b.2", "pve.2>b.3"}, "b", "pve [] [] [pve.1 pve.2] b"},
@@ -155,6 +164,9 @@ func TestPowerRisks(t *testing.T) {
 				var silent []string
 				for _, s := range r.Silent {
 					silent = append(silent, s.Port.Name)
+				}
+				for _, name := range r.WasOff {
+					r.Off = append(r.Off, name+"?")
 				}
 				got = append(got, fmt.Sprint(r.Device.Name, " ", r.Unplugged, " ", r.Off, " ", silent, " ", source))
 			}
@@ -183,6 +195,7 @@ func TestPluggedInto(t *testing.T) {
 		{"the PDU of the other one isn't in the live data", []string{"pve.1>a.2", "pve.2>b.2"}, "no b", "pve.1 > pve.2?"},
 		{"the PDU of the other one is in a state that nobody knows", []string{"pve.1>a.2", "pve.2>b.2"}, "b is lost", "pve.1 > pve.2?"},
 		{"the PDU of the other one doesn't say what is on", []string{"pve.1>a.2", "pve.2>b.2"}, "b is unread", "pve.1 > pve.2?"},
+		{"the PDU of the other one has never said what is on", []string{"pve.1>a.2", "pve.2>b.2"}, "b was never read", "pve.1 > pve.2?"},
 		{"the other one was off when the PDU last said so", []string{"pve.1>a.2", "pve.2>b.2"}, "b.2 was", "pve.1 >"},
 		{"a cable between two PDUs has no direction", []string{"b.1>a.2"}, "", "nothing"},
 		{"a cable between two devices is no outlet", []string{"sw.1>pve.1", "pve.2>a.2"}, "", "pve.2 >"},

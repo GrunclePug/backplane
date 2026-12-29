@@ -263,7 +263,9 @@ func (l *topoLink) report(r netLink) {
 func (l *topoLink) name(r netLink) {
 	r = l.along(r)
 	if len(l.cables) == 0 && (l.asA == 0 && r.a.number > 0 || l.asB == 0 && r.b.number > 0) {
-		l.named = r.seen
+		if seen := r.portsSeen(); newestFirst(l.named, seen) < 0 {
+			l.named = seen
+		}
 	}
 	l.a.number, l.b.number = cmp.Or(l.a.number, r.a.number), cmp.Or(l.b.number, r.b.number)
 	l.asA, l.asB = cmp.Or(l.asA, r.a.number), cmp.Or(l.asB, r.b.number)

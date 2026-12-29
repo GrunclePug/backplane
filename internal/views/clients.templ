@@ -9,7 +9,7 @@ import (
 templ ClientsPage(meta PageMeta, data ClientsViewData) {
 	@AppShell(meta) {
 		<div class="lists">
-			@listHead("Clients", "Everything connected to your network now, and where it is plugged in.")
+			@listHead("Clients", "Everything connected to your network, and where it is plugged in.")
 			if data.TotalCount == 0 {
 				<h2 class="list-title">Nothing to show yet</h2>
 				<p class="mb-4 max-w-[60ch] text-mute">Backplane gets this list from UniFi. Connect your controller, and everything on your network shows up here.</p>

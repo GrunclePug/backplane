@@ -63,7 +63,7 @@ templ powerRows(data DeviceInspectorData, supplies []store.PowerSupply, face str
 					} else {
 						<div class="truncate text-xs text-mute tabular">
 							{ s.Outlet.Device.Name }, { s.Outlet.Port.Name }
-							if s.Off() && !s.Unread {
+							if s.Off() && s.Live.LastSeen.IsZero() {
 								<span class="ml-1.5 text-warn">switched off</span>
 							} else if s.Silent && !s.Unread {
 								<span class="ml-1.5 text-warn">doesn't answer</span>
@@ -71,7 +71,7 @@ templ powerRows(data DeviceInspectorData, supplies []store.PowerSupply, face str
 								<span class="ml-1.5">{ fmt.Sprintf("%.1f W", s.Live.PowerW) }</span>
 							}
 						</div>
-						if s.Unread {
+						if s.Live != nil && !s.Live.LastSeen.IsZero() {
 							<div class="text-xs text-warn">
 								if s.Off() {
 									Off
@@ -80,6 +80,8 @@ templ powerRows(data DeviceInspectorData, supplies []store.PowerSupply, face str
 								}
 								when { seenAgo(s.Live.LastSeen) }
 							</div>
+						} else if s.Unread {
+							<div class="text-xs text-warn">Nothing says whether it's on</div>
 						}
 					}
 				</div>
@@ -239,6 +241,9 @@ func PowerRiskText(r store.PowerRisk) string {
 	}
 	if n := len(r.Off); n > 0 {
 		texts = append(texts, fmt.Sprintf("%s of %s %s switched off.", List(r.Off), r.Device.Name, Verb(n, "is on an outlet that is", "are on outlets that are")))
+	}
+	if n := len(r.WasOff); n > 0 {
+		texts = append(texts, fmt.Sprintf("%s of %s %s switched off, and nothing says now whether %s.", List(r.WasOff), r.Device.Name, Verb(n, "is on an outlet that was", "are on outlets that were"), Verb(n, "it still is", "they still are")))
 	}
 	for _, s := range r.Silent {
 		if s.Unread {

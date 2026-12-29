@@ -151,7 +151,19 @@ func (m *Manager) ReloadIntegration(ctx context.Context, id int64) {
 		}
 		return
 	}
-	m.stopWorker(id)
+	m.restartWorker(it)
+}
+
+// restartWorker polls an integration with the settings it has now. If those lead somewhere else, what was read
+// before says nothing about it.
+func (m *Manager) restartWorker(it store.Integration) {
+	m.mu.Lock()
+	old := m.workers[it.ID]
+	m.mu.Unlock()
+	m.stopWorker(it.ID)
+	if old != nil && (old.cfg.Kind != it.Kind || old.cfg.BaseURL != it.BaseURL || old.cfg.SiteRef != it.SiteRef) {
+		m.live.Delete(it.ID)
+	}
 	m.startWorkerLockedCheck(it)
 }
 
@@ -186,8 +198,7 @@ func (m *Manager) ReconcileAll(ctx context.Context) {
 	m.live.RetainOnly(keepLive)
 
 	for _, it := range enabledByID {
-		m.stopWorker(it.ID)
-		m.startWorkerLockedCheck(it)
+		m.restartWorker(it)
 	}
 	if m.broker != nil {
 		m.broker.Publish("live", "reconciled")

@@ -600,6 +600,10 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 				}
 			} else if prev != nil {
 				for _, oldPort := range prev.PortsByDev[d.ID] {
+					// What is on it now is in the other answers, or is kept with its age.
+					oldPort.LLDPNeighborName, oldPort.LLDPNeighborMAC, oldPort.LLDPNeighborPort, oldPort.NeighborSeen = "", "", "", time.Time{}
+					oldPort.ConnectedClients, oldPort.ConnectedClientName, oldPort.ConnectedClientIP, oldPort.ConnectedClientMAC = nil, "", "", ""
+					applyPortClients(&oldPort, clientsByPort[portClientKey{d.ID, oldPort.PortIdx}])
 					ports = append(ports, oldPort)
 					if oldPort.PoEEnabled {
 						hasPoEPort = true
@@ -693,6 +697,10 @@ func (u *UniFiProvider) Poll(ctx context.Context, client *http.Client, cfg store
 		}); err != nil {
 			snap.PartialErrors = append(snap.PartialErrors, fmt.Sprintf("classic enrichment: %v", err))
 			clientsErr = err
+			for i := range snap.Devices {
+				d := &snap.Devices[i]
+				d.OutletsUnread = prev == nil || prev.DevicesByExt[d.ExternalID].ExternalID == "" || prev.DevicesByExt[d.ExternalID].OutletsUnread
+			}
 			if prev != nil {
 				keepOutlets(&snap, prev)
 				keepLinks(&snap, prev)
@@ -752,7 +760,6 @@ func keepLinks(snap *store.SnapshotPayload, prev *IntegrationSnapshot) {
 	for i := range snap.Ports {
 		p := &snap.Ports[i]
 		old := prev.PortsByDev[p.DeviceExternalID][p.PortIdx]
-		p.LLDPNeighborName, p.LLDPNeighborMAC, p.LLDPNeighborPort, p.NeighborSeen = "", "", "", time.Time{}
 		if (old.LLDPNeighborName != "" || old.LLDPNeighborMAC != "") && !moved[[2]string{p.DeviceExternalID, byMAC[old.LLDPNeighborMAC]}] {
 			p.LLDPNeighborName, p.LLDPNeighborMAC, p.LLDPNeighborPort = old.LLDPNeighborName, old.LLDPNeighborMAC, old.LLDPNeighborPort
 			p.NeighborSeen = cmp.Or(old.NeighborSeen, prev.LastSuccessAt)
@@ -1145,10 +1152,6 @@ func (u *UniFiProvider) enrichFromClassic(ctx context.Context, client *http.Clie
 	}
 	if err := cs.do(ctx, client, http.MethodGet, "/stat/device", nil, &statDev); err != nil {
 		return nil, err
-	}
-	for i := range snap.Ports { // some can be from an earlier poll, with the neighbours of that time
-		p := &snap.Ports[i]
-		p.LLDPNeighborName, p.LLDPNeighborMAC, p.LLDPNeighborPort, p.NeighborSeen = "", "", "", time.Time{}
 	}
 
 	// 3. Active stations (wired + wireless clients with SSID, signal dBm, channel, band, rates, uptime).

@@ -409,6 +409,7 @@ type LiveDevice struct {
 	UplinkRxBps     int64
 	Capabilities    []string
 	Stale           bool
+	OutletsUnread   bool // it may have outlets, but the account that reads them hasn't worked since the start
 	PartialError    string
 	UpdatedAt       time.Time
 }

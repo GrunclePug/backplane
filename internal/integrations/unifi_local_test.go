@@ -24,6 +24,8 @@ func TestUniFiKeepsWhatOnlyTheLocalAccountReports(t *testing.T) {
 		login, stations = true, true
 		apiClients      = true
 		detail          = true
+		swDetail        = true
+		moved           = false // the server and the printer are gone from the switch
 		uplink          = "sw"
 		clients         string
 	)
@@ -55,7 +57,9 @@ func TestUniFiKeepsWhatOnlyTheLocalAccountReports(t *testing.T) {
 				{"id":"ap","name":"ap","macAddress":"02:00:5e:00:00:03","state":"ONLINE"},
 				{"id":"plug","name":"plug","macAddress":"02:00:5e:00:00:04","state":"ONLINE"}`)
 		case site + "/devices/sw":
-			body = `{` + ports(5) + `}`
+			if swDetail {
+				body = `{` + ports(5) + `}`
+			}
 		case site + "/devices/sw2":
 			body = `{"uplink":{"deviceId":"sw"},` + ports(2) + `}`
 		case site + "/devices/ap":
@@ -75,6 +79,9 @@ func TestUniFiKeepsWhatOnlyTheLocalAccountReports(t *testing.T) {
 					{"local_port_idx":4,"chassis_id":"02:00:5e:00:00:99","port_id":"eno1","sys_name":"server"}]},
 				{"mac":"02:00:5e:00:00:02","uplink":{"uplink_mac":"02:00:5e:00:00:01","uplink_remote_port":5,"port_idx":2,"speed":1000}},
 				{"mac":"02:00:5e:00:00:04","outlet_table":[{"index":1,"name":"Modem","relay_state":true}]}]}`
+			if moved {
+				body = `{"data":[{"mac":"02:00:5e:00:00:04","outlet_table":[{"index":1,"name":"Modem","relay_state":true}]}]}`
+			}
 		case classic + "/stat/sta":
 			if stations {
 				body = `{"data":[
@@ -82,6 +89,9 @@ func TestUniFiKeepsWhatOnlyTheLocalAccountReports(t *testing.T) {
 					{"mac":"02:00:5e:00:00:11","name":"pi","is_wired":true,"sw_mac":"02:00:5e:00:00:01","sw_port":3},
 					{"mac":"02:00:5e:00:00:12","name":"phone","ap_mac":"02:00:5e:00:00:03","essid":"Home"},
 					{"mac":"02:00:5e:00:00:13","name":"printer","ip":"192.0.2.13","is_wired":true,"sw_mac":"02:00:5e:00:00:01","sw_port":3}]}`
+				if moved {
+					body = strings.Replace(body, `"sw_port":2`, `"sw_port":4`, 1)
+				}
 			}
 		}
 		if strings.HasSuffix(r.URL.Path, "/statistics/latest") {
@@ -161,7 +171,7 @@ func TestUniFiKeepsWhatOnlyTheLocalAccountReports(t *testing.T) {
 		if len(o) != 1 || !o[0].RelayState || o[0].CanToggle == !login || !login && !o[0].LastSeen.Equal(worked) || login && !o[0].LastSeen.IsZero() {
 			t.Errorf("%s: outlets = %+v", when, o)
 		}
-		if (len(snap.PartialErrors) > 0) != (!login || !stations || !apiClients || !detail) {
+		if (len(snap.PartialErrors) > 0) != (!login || !stations || !apiClients || !detail || !swDetail) {
 			t.Errorf("%s: problems = %q", when, snap.PartialErrors)
 		}
 	}
@@ -201,22 +211,56 @@ func TestUniFiKeepsWhatOnlyTheLocalAccountReports(t *testing.T) {
 	movedLinks, movedClients := "ap.0-sw2.0, sw.4>server (old), sw.5-sw2.2 (old), sw2.0-sw.0", "new sw.0, phone ap.0, pi sw2.0, printer (old) sw.3"
 	check("after a change", poll(), movedLinks, movedClients)
 	detail = false
-	moved := poll()
+	partly := poll()
 	detail = true
-	if i := slices.IndexFunc(moved.Links, func(l store.DiscoveredLink) bool { return l.DeviceAExtID == "ap" }); i < 0 || moved.Links[i].DeviceBExtID != "sw2" || moved.Links[i].LastSeen.IsZero() {
-		t.Errorf("without the details of the access point, links = %+v", moved.Links)
+	if i := slices.IndexFunc(partly.Links, func(l store.DiscoveredLink) bool { return l.DeviceAExtID == "ap" }); i < 0 || partly.Links[i].DeviceBExtID != "sw2" || partly.Links[i].LastSeen.IsZero() {
+		t.Errorf("without the details of the access point, links = %+v", partly.Links)
 	}
 
 	login, uplink, clients = true, "sw", everyone
 	check("with the local account again", poll(), links, onPorts)
+
+	// The local account says what is on the ports of a switch whose details can't be read.
+	moved, swDetail = true, false
+	snap = poll()
+	check("without the details of the switch", snap, "ap.0-sw.0, sw2.0-sw.0", "nas sw.4, phone ap.0, pi sw.3, printer sw.3")
+	if on := snap.PortsByDev["sw"]; len(on) != 5 || len(on[2].ConnectedClients) != 0 || on[2].ConnectedClientName != "" || len(on[3].ConnectedClients) != 2 {
+		t.Errorf("without the details of the switch, ports = %+v", on)
+	}
+	for id, d := range snap.DevicesByExt {
+		if d.OutletsUnread {
+			t.Errorf("the outlets of %s count as unread", id)
+		}
+	}
+
+	// After a restart nothing is known about the outlets until they are read.
+	live, login = NewLiveStore(), false
+	for range 2 {
+		if snap = poll(); len(snap.OutletsByDev) != 0 || !snap.DevicesByExt["plug"].OutletsUnread {
+			t.Errorf("after a restart without the local account: %+v, outlets %+v", snap.DevicesByExt["plug"], snap.OutletsByDev)
+		}
+	}
+	login = true
+	if snap = poll(); len(snap.OutletsByDev["plug"]) != 1 || snap.DevicesByExt["plug"].OutletsUnread {
+		t.Errorf("after a restart with the local account: %+v, outlets %+v", snap.DevicesByExt["plug"], snap.OutletsByDev)
+	}
+	login = false
+	if snap = poll(); snap.DevicesByExt["plug"].OutletsUnread {
+		t.Error("outlets that were read before count as unread")
+	}
 }
 
-func TestFailedPollDatesClientsAndLinks(t *testing.T) {
+func TestFailedPollDatesWhatWasReported(t *testing.T) {
 	live := NewLiveStore()
 	before := time.Now().Add(-time.Hour)
 	_, first := live.ReplaceSuccess(1, 1, store.SnapshotPayload{
 		Clients: []store.LiveClient{{Name: "nas"}, {Name: "printer", LastSeen: before}},
 		Links:   []store.DiscoveredLink{{Source: "uplink"}, {Source: "lldp", LastSeen: before}},
+		Outlets: []store.LiveOutlet{{DeviceExternalID: "pdu", Index: 1}, {DeviceExternalID: "pdu", Index: 2, LastSeen: before}},
+		Ports: []store.LivePort{
+			{DeviceExternalID: "sw", PortIdx: 1, LLDPNeighborName: "nas"},
+			{DeviceExternalID: "sw", PortIdx: 2, LLDPNeighborName: "far", NeighborSeen: before, ConnectedClients: []store.LiveClient{{Name: "nas"}, {Name: "printer", LastSeen: before}}},
+		},
 	})
 	for range 2 {
 		snap := live.MarkFailure(1, 1, errors.New("no answer"))
@@ -226,5 +270,15 @@ func TestFailedPollDatesClientsAndLinks(t *testing.T) {
 		if l := snap.Links; !l[0].LastSeen.Equal(first.LastSuccessAt) || !l[1].LastSeen.Equal(before) {
 			t.Errorf("links = %+v", l)
 		}
+		if o := snap.OutletsByDev["pdu"]; !o[0].LastSeen.Equal(first.LastSuccessAt) || !o[1].LastSeen.Equal(before) {
+			t.Errorf("outlets = %+v", o)
+		}
+		p := snap.PortsByDev["sw"]
+		if on := p[2].ConnectedClients; !p[1].NeighborSeen.Equal(first.LastSuccessAt) || !p[2].NeighborSeen.Equal(before) || !on[0].LastSeen.Equal(first.LastSuccessAt) || !on[1].LastSeen.Equal(before) {
+			t.Errorf("ports = %+v", p)
+		}
+	}
+	if on := first.PortsByDev["sw"][2].ConnectedClients; !on[0].LastSeen.IsZero() {
+		t.Error("the failure changed a snapshot that was handed out before")
 	}
 }

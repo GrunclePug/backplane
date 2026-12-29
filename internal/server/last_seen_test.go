@@ -18,11 +18,14 @@ import (
 func TestNeighboursFromBefore(t *testing.T) {
 	before := time.Now().Add(-time.Hour)
 	for _, tc := range []struct{ name, old, now, want string }{
+		// "the nas" cases: it reports a port that the rack doesn't have.
 		{"nothing newer", "far Port 2", "", "far 2 to sw 1: unsure 1000"},
 		{"the other end still sees it", "far Port 2", "sw Port 1", "far 2 to sw 1: live 1000"},
 		{"the other end still sees it, but not on which port", "far Port 2", "sw ", "far 2 to sw 1: live 1000 on old ports"},
-		{"only the other end knows its port", "far ", "sw ", "far 2 to sw 1: live 1000"},
+		{"only the other end knows its port", "far ", "sw ", "far 2 to sw 1: live 1000 on old ports"},
 		{"the other end sees another device", "far Port 2", "nas ", "far 2 to nas 0: live 1000"},
+		{"both ports are from before", "far ", "", "far 0 to sw 1: unsure 1000"},
+		{"the nas says that it is on the port", "far ", "sw ", "far 2 to sw 0: live 1000, nas 0 to sw 1: live 1000"},
 		{"something else is on the port", "nas eno1", "sw Port 1", "far 2 to sw 1: live 1000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,9 +46,22 @@ func TestNeighboursFromBefore(t *testing.T) {
 			}
 			e.srv.ints.Live().ReplaceSuccess(unifi, e.site, port("sw", 1, tc.old, before))
 			e.srv.ints.Live().ReplaceSuccess(snmp, e.site, port("far", 2, tc.now, time.Time{}))
+			if strings.HasPrefix(tc.name, "the nas") {
+				e.srv.ints.Live().ReplaceSuccess(e.integration("nas", "snmp"), e.site, port("nas", 7, "sw Port 1", time.Time{}))
+			}
 			var got []string
 			for _, l := range e.topology().links {
 				got = append(got, describe(l))
+			}
+			n, err := e.srv.siteDevices(t.Context(), e.site)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range e.srv.reportedLinks(n) {
+				old := strings.Contains(tc.want, "old ports") || strings.Contains(tc.want, "unsure")
+				if l.a.number > 0 && l.b.number > 0 && l.portsSeen().IsZero() == old {
+					t.Errorf("a cable between these ports would be suggested as last seen %v", l.portsSeen())
+				}
 			}
 			if slices.Sort(got); strings.Join(got, ", ") != tc.want {
 				t.Errorf("got %s, want %s", strings.Join(got, ", "), tc.want)
