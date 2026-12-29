@@ -1066,6 +1066,73 @@ func TestBrowser(t *testing.T) {
 		}
 	})
 
+	t.Run("the switch for restarts says what is missing on the machine", func(t *testing.T) {
+		tend := func(more string) {
+			t.Helper()
+			h, err := env.st.GetManagedHost(ctx, attic.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := env.st.UpdateManagedHostTendSnapshot(ctx, h.ID, h.ConfigVersion, store.TendSnapshotUpdate{
+				Version: "0.7.0", TendBin: fleet.TendBinaryPackage, OSBackend: "pacman", SudoProbed: true, SudoReady: true, RebootRequired: true,
+				TendJSON: `{"schema_version":2,"tend_version":"0.7.0","features":{"packages":true` + more + `},"os_backend":"pacman","sudo_ready":true,"advisories":{"reboot_required":true}}`,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			env.broker.Publish("fleet", "")
+		}
+		const text = `document.querySelector('[data-machine="attic"]').textContent`
+		defer env.run(t, chromedp.ResetViewport())
+		env.run(t, chromedp.EmulateViewport(390, 900))
+		env.open(t, "/")
+		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
+		env.exec(t, `document.querySelector('[data-machine="attic"] summary').click()`)
+		if got := eval[string](t, env, text); !strings.Contains(got, "Only for machines nobody sits at.") {
+			t.Errorf("the switch that is off says: %s", got)
+		}
+		for _, on := range []bool{true, false} {
+			if !eval[bool](t, env, fmt.Sprintf(focusOn, `[data-machine="attic"] [data-restart-switch]`)) {
+				t.Fatal("the switch can't be focused")
+			}
+			env.run(t, chromedp.KeyEvent(" "))
+			env.waitJS(t, fmt.Sprintf(`document.querySelector('[data-machine="attic"] [data-restart-switch]').getAttribute("aria-checked") === "%t"`, on), fmt.Sprintf("switch shows %t", on))
+			if h, err := env.st.GetManagedHost(ctx, attic.ID); err != nil || h.AutoRestart != on {
+				t.Fatalf("saved %v (err %v), want %t", h.AutoRestart, err, on)
+			}
+			if !eval[bool](t, env, `document.activeElement?.hasAttribute("data-restart-switch")`) {
+				t.Error("the switch lost the focus")
+			}
+			if !on {
+				break
+			}
+			tend("")
+			env.waitJS(t, text+`.includes("attic itself doesn't allow it yet.")`, "what the machine lacks")
+			if got := eval[int64](t, env, `document.documentElement.scrollWidth`); got > 390 {
+				t.Errorf("the page is %d wide on a phone", got)
+			}
+			tend(`,"reboot":true`)
+			env.waitJS(t, text+`.includes("Restarts tonight to finish an update")`, "a restart tonight")
+			if got := eval[string](t, env, text); strings.Contains(got, "doesn't allow it") {
+				t.Errorf("a machine that allows it: %s", got)
+			}
+		}
+
+		// The note about the missing file leads to the form that writes it.
+		if err := env.st.SetHostAutoRestart(ctx, attic.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		tend("")
+		env.waitJS(t, `document.querySelector('[data-machine="attic"] a[href$="#connect"]')?.checkVisibility()`, "link to the form")
+		env.exec(t, `document.querySelector('[data-machine="attic"] a[href$="#connect"]').click()`)
+		env.waitJS(t, `location.hash === "#connect" && document.querySelector("#connect form.join")?.checkVisibility()`, "form to connect it again")
+		if err := env.st.SetHostAutoRestart(ctx, attic.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		env.open(t, "/")
+		env.exec(t, `document.querySelector('[data-machine="attic"] summary').click()`)
+		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
+	})
+
 	t.Run("a refresh leaves the open tab of a machine alone", func(t *testing.T) {
 		env.open(t, fmt.Sprintf("/machines/%d", studio.ID))
 		env.waitJS(t, `document.getElementById("sse-status-label")?.textContent === "Live"`, "SSE connected")
@@ -1174,7 +1241,7 @@ func TestBrowser(t *testing.T) {
 
 	t.Run("the line that adds a machine can be copied and survives a refresh", func(t *testing.T) {
 		for _, c := range []struct{ page, button, live string }{
-			{"/", `#add-machine button`, "home-live"},
+			{"/", `#add-machine form button`, "home-live"},
 			{fmt.Sprintf("/machines/%d?tab=settings", studio.ID), `form[action$="/join"] button`, "fleet-host-inspector"},
 		} {
 			env.open(t, c.page)
@@ -1183,6 +1250,7 @@ func TestBrowser(t *testing.T) {
 				window.__bp = { swaps: 0, copied: "" };
 				document.addEventListener("htmx:after:swap", (e) => { if (e.target?.id === %q) window.__bp.swaps++; });
 				Object.defineProperty(navigator, "clipboard", { value: { writeText: (text) => { window.__bp.copied = text; return Promise.resolve(); } } });
+				document.querySelector("#add-machine summary")?.click();
 				document.querySelector(%q).click();
 			})()`, c.live, c.button))
 			env.waitJS(t, `document.querySelector("[data-join-line]")?.offsetParent`, "the line on "+c.page)
@@ -1206,6 +1274,50 @@ func TestBrowser(t *testing.T) {
 				t.Errorf("a refresh of %s changed the line to %q", c.page, got)
 			}
 		}
+	})
+
+	t.Run("a tick sets up the nights with the same line", func(t *testing.T) {
+		for _, width := range []int64{390, 1440} {
+			env.run(t, chromedp.EmulateViewport(width, 900))
+			for _, page := range []string{"/", fmt.Sprintf("/machines/%d?tab=settings", studio.ID)} {
+				env.open(t, page)
+				env.exec(t, `(() => {
+					document.querySelector("#add-machine summary")?.click();
+					window.__bp = { form: document.querySelector("form.join") };
+					window.__bp.shown = () => window.__bp.form.reboot_file.checkVisibility();
+				})()`)
+				if eval[bool](t, env, `window.__bp.shown()`) {
+					t.Errorf("%s at %d asks for the text without the tick", page, width)
+				}
+				env.exec(t, `window.__bp.form.nights.closest("label").click()`)
+				if got := eval[string](t, env, `(() => {
+					const file = window.__bp.form.reboot_file.getBoundingClientRect(), page = document.documentElement.scrollWidth;
+					if (!window.__bp.shown() || file.height < 100 || file.width < 240) return "text field " + file.width + " x " + file.height;
+					return page > innerWidth ? "page " + page + " wide" : "";
+				})()`); got != "" {
+					t.Errorf("%s at %d: %s", page, width, got)
+				}
+
+				// A text that can't work is refused, and stays for a correction.
+				env.exec(t, `(() => {
+					window.__bp.form.reboot_file.value = "[[busy]]\nname = \"backup\"\nrun = [\"false\"]";
+					window.__bp.form.querySelector("button").click();
+				})()`)
+				env.waitJS(t, `document.getElementById("bp-toast")?.textContent.includes("needs the line enabled = true")`, "refusal of the text")
+				env.exec(t, `(() => {
+					window.__bp.form.reboot_file.value = "enabled = true\n" + window.__bp.form.reboot_file.value;
+					window.__bp.form.querySelector("button").click();
+				})()`)
+				env.waitJS(t, `document.querySelector("[data-join-line]")?.checkVisibility()`, "the line on "+page)
+				if !eval[bool](t, env, `document.body.textContent.includes("The command also writes that file")`) {
+					t.Errorf("%s at %d doesn't say that the command writes a file", page, width)
+				}
+				if got := eval[int64](t, env, `document.documentElement.scrollWidth`); got > width {
+					t.Errorf("%s with the line is %d wide in a window of %d", page, got, width)
+				}
+			}
+		}
+		env.run(t, chromedp.ResetViewport())
 	})
 
 	t.Run("the connect form asks only what the chosen kind needs", func(t *testing.T) {
@@ -2153,7 +2265,7 @@ func TestBrowser(t *testing.T) {
 	t.Run("2FA for machines asks for a code first", func(t *testing.T) {
 		code := env.require2FA(t, "browserpass123")
 		env.open(t, "/")
-		env.exec(t, `document.querySelector("#add-machine button").click()`)
+		env.exec(t, `document.querySelector("#add-machine form button").click()`)
 		env.waitJS(t, `!document.getElementById("bp-confirm-modal").hidden`, "dialog before a line is made")
 		env.exec(t, `document.getElementById("bp-confirm-cancel-btn").click()`)
 		env.waitJS(t, `document.getElementById("bp-confirm-modal").hidden`, "dialog closed")
