@@ -1079,6 +1079,16 @@ func TestBrowser(t *testing.T) {
 		if got := eval[string](t, env, `window.__copied`); got != token || !strings.HasPrefix(token, "bp_") {
 			t.Errorf("copied %q, the page shows %q", got, token)
 		}
+		// The token works while Backplane is locked, so the lock screen has to keep it from others.
+		env.lock(t)
+		const reach = `(() => { const b = document.querySelector("[data-copy-text]"); b.focus(); return document.activeElement === b; })()`
+		if eval[bool](t, env, reach) {
+			t.Error("the keyboard reaches the token behind the lock screen")
+		}
+		env.unlock(t)
+		if !eval[bool](t, env, reach) {
+			t.Error("the page stays out of reach after the unlock")
+		}
 
 		env.open(t, "/account")
 		if eval[bool](t, env, `document.documentElement.outerHTML.includes("bp_")`) {
