@@ -291,6 +291,7 @@ type pretender struct {
 	mu          sync.Mutex
 	polls, asks int
 	firmware    string // of nas-01 in the poll
+	down        bool   // polls fail
 	answer      func(ctx context.Context, cfg store.Integration) ([]System, error)
 }
 
@@ -298,6 +299,9 @@ func (p *pretender) Poll(context.Context, *http.Client, store.Integration, *Inte
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.polls++
+	if p.down {
+		return store.SnapshotPayload{}, errors.New("no route to host")
+	}
 	return store.SnapshotPayload{Devices: []store.LiveDevice{{ExternalID: "nas-01", Name: "nas-01", Firmware: p.firmware}}}, nil
 }
 
@@ -611,12 +615,6 @@ func TestHandshakeEndsWhenCancelled(t *testing.T) {
 	}
 }
 
-type unreachable struct{ Provider }
-
-func (unreachable) Poll(context.Context, *http.Client, store.Integration, *IntegrationSnapshot) (store.SnapshotPayload, error) {
-	return store.SnapshotPayload{}, errors.New("no route to host")
-}
-
 // What was read at the old address says nothing about the system at the new one.
 func TestNewAddressDropsLiveData(t *testing.T) {
 	p := &pretender{answer: answers(nas)}
@@ -635,10 +633,10 @@ func TestNewAddressDropsLiveData(t *testing.T) {
 			{"a first local account", func() { l.it.LocalUsername, l.it.LocalPassword = "local", "p" }, false, false},
 			{"another local account", func() { l.it.LocalPassword = "q" }, false, true},
 		} {
-			l.m.providers["truenas"] = p
+			p.set(func() { p.down = false })
 			l.after(time.Hour)
 			before, _ := l.m.Live().Snapshot(l.it.ID)
-			l.m.providers["truenas"] = unreachable{}
+			p.set(func() { p.down = true })
 			step.change()
 			if err := l.st.UpdateIntegration(l.t.Context(), l.it); err != nil {
 				t.Fatal(err)
