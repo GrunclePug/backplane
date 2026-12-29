@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -747,17 +748,64 @@ func TestJoinScriptLimitsKey(t *testing.T) {
 		name, before string
 		noGate       bool
 		options      string // of the new line, or empty when the script stops
+		gone         string // the options that get lost
 	}{
-		{"new", "", false, `restrict,command="TEND gate"`},
-		{"from before the gate", "restrict " + key + " backplane-join", false, `restrict,command="TEND gate"`},
-		{"added by hand", key, false, `restrict,command="TEND gate"`},
-		{"added by hand, with CRLF", key + "\r", false, `restrict,command="TEND gate"`},
-		{"read-only", `restrict,command="TEND gate --read-only" ` + key + " backplane-join", false, `restrict,command="TEND gate --read-only"`},
-		{"read-only, and Backplane has a new key", `restrict,command="TEND gate --read-only" ssh-ed25519 AAAAold backplane-join`, false, `restrict,command="TEND gate --read-only"`},
-		{"read-only, written by hand with other spaces and CRLF", "command=\"TEND  gate   --read-only\",restrict ssh-ed25519 AAAAold\tbackplane-join\r", false, `restrict,command="TEND gate --read-only"`},
-		{"no gate", "restrict " + key + " backplane-join", true, "restrict"},
-		{"no gate any more", `restrict,command="TEND gate" ` + key + " backplane-join", true, ""},
-		{"no gate any more, written by hand with other spaces", "command=\"TEND  gate\",restrict\t" + key, true, ""},
+		{"new", "", false, `restrict,command="TEND gate"`, ""},
+		{"from before the gate", "restrict " + key + " backplane-join", false, `restrict,command="TEND gate"`, ""},
+		{"added by hand", key, false, `restrict,command="TEND gate"`, ""},
+		{"added by hand, with CRLF", key + "\r", false, `restrict,command="TEND gate"`, ""},
+		{"read-only", `restrict,command="TEND gate --read-only" ` + key + " backplane-join", false, `restrict,command="TEND gate --read-only"`, ""},
+		{"read-only, and Backplane has a new key", `restrict,command="TEND gate --read-only" ssh-ed25519 AAAAold backplane-join`, false, `restrict,command="TEND gate --read-only"`, ""},
+		{"read-only, written by hand with other spaces and CRLF", "command=\"TEND  gate   --read-only\",restrict ssh-ed25519 AAAAold\tbackplane-join\r", false, `restrict,command="TEND gate --read-only"`, ""},
+		{"no gate", "restrict " + key + " backplane-join", true, "restrict", ""},
+		{"no gate any more", `restrict,command="TEND gate" ` + key + " backplane-join", true, "", ""},
+		{"no gate any more, written by hand with other spaces", "command=\"TEND  gate\",restrict\t" + key, true, "", ""},
+		{"limits by hand", `restrict,from="192.0.2.10",command="TEND gate" ` + key + " backplane-join", false, `restrict,from="192.0.2.10",command="TEND gate"`, ""},
+		{"limits in front, other options after them", `From="192.0.2.0/24,!192.0.2.9",no-pty,expiry-time="20990101",pty,command="TEND gate --read-only" ` + key, false, `restrict,From="192.0.2.0/24,!192.0.2.9",expiry-time="20990101",command="TEND gate --read-only"`, "pty"},
+		{"commas, spaces and quotes in values", `environment="A=\"x, from=\\\"y\" z",from="host a,\"b\"",command="TEND gate" ` + key, false, `restrict,from="host a,\"b\"",command="TEND gate"`, "environment"},
+		{"limits, and Backplane has a new key", `from="192.0.2.10" ssh-ed25519 AAAAold backplane-join`, false, `restrict,from="192.0.2.10",command="TEND gate"`, ""},
+		{"limits without a gate", "\t from=\"192.0.2.10\",restrict\t" + key + "\r", true, `restrict,from="192.0.2.10"`, ""},
+		{"limits in a comment", `# from="192.0.2.10" ` + key, false, `restrict,command="TEND gate"`, ""},
+		{"no options, but words like them", key + ` from="192.0.2.10" backplane-join`, false, `restrict,command="TEND gate"`, ""},
+		{"the same limits on every line", `from="192.0.2.10",pty ` + key + "\n" + `restrict,from="192.0.2.10" ssh-rsa AAAAold backplane-join`, false, `restrict,from="192.0.2.10",command="TEND gate"`, "pty"},
+		{"two lines without limits", "restrict " + key + "\n" + key, false, `restrict,command="TEND gate"`, ""},
+		{"different limits", `from="192.0.2.10" ` + key + "\n" + `from="192.0.2.11" ssh-rsa AAAAold backplane-join`, false, "", ""},
+		{"limits on the first line of two", `from="192.0.2.10" ` + key + "\n" + key, false, "", ""},
+		{"limits on the last line of two", key + "\n" + `from="192.0.2.10" ` + key, false, "", ""},
+		{"a quote that isn't closed", `restrict,from="192.0.2.10 ` + key + " backplane-join", false, "", ""},
+		{"a quote that isn't opened", `restrict,from=192.0.2.10" ` + key + " backplane-join", false, "", ""},
+		{"a quote that a comment closes", `from="192.0.2.10 ` + key + ` "backplane`, false, "", ""},
+		{"a limit without quotes", `from=192.0.2.10 ` + key, false, "", ""},
+		{"a limit twice", `from="192.0.2.10",From="192.0.2.11" ` + key, false, "", ""},
+		{"more after the end of a limit", `from="192.0.2.10"x ` + key, false, "", ""},
+		{"a name that is mistyped", `restrict,form="192.0.2.10" ` + key, false, "", ""},
+		{"a line that is disabled", "disabled " + key, false, "", ""},
+		{"commas too many", `,restrict,,from="192.0.2.10", ` + key, false, `restrict,from="192.0.2.10",command="TEND gate"`, ""},
+		{"every other option", `NO-touch-required,verify-required,no-pty,permitopen="a:1",permitlisten="1",tunnel="0",x11-forwarding,agent-forwarding,port-forwarding,user-rc, ` + key, false, `restrict,command="TEND gate"`, "agent-forwarding no-touch-required permitlisten permitopen port-forwarding tunnel user-rc verify-required x11-forwarding"},
+		{"a limit after the type of the key", strings.Replace(key, " ", ` from="192.0.2.10" `, 1), false, "", ""},
+		{"a limit at the type of the key", strings.Replace(key, " ", `,from="192.0.2.10" `, 1), false, "", ""},
+		{"a limit between type and key", "restrict " + strings.Replace(key, " ", ` from="192.0.2.10" `, 1), false, "", ""},
+		{"a limit at the end of the key", strings.TrimSpace(key) + `,from="192.0.2.10" backplane-join`, false, "", ""},
+		{"no comma in front of a limit", `restrict,command="TEND gate"from="192.0.2.10" ` + key, false, "", ""},
+		{"no comma after environment", `environment="A=b"from="192.0.2.10" ` + key, false, "", ""},
+		{"another character instead of the comma", `restrict;from="192.0.2.10" ` + key, false, "", ""},
+		{"a quote missing in the command", `command="TEND gate,from="192.0.2.10"" ` + key, false, "", ""},
+		{"a flag with a value", `restrict=from="192.0.2.10" ` + key, false, "", ""},
+		{"only for certificates", `cert-authority,principals="p" ` + key, false, "", ""},
+		{"a command twice", `command="TEND gate",command="TEND gate" ` + key, false, "", ""},
+		{"options that may be there twice", `permitopen="a:1",permitopen="b:1",environment="A=\"b\"",environment="C==",from="192.0.2.10" ` + key, false, `restrict,from="192.0.2.10",command="TEND gate"`, "environment permitopen"},
+		{"an escaped quote outside of quotes", `environment=\""A=b,from=192.0.2.10" ` + key, false, "", ""},
+		{"an escaped quote after a flag", `restrict\" ` + key, false, "", ""},
+		{"disabled at the type of the key", strings.Replace(key, " ", "-disabled ", 1), false, "", ""},
+		{"another type than the key has", "restrict " + strings.Replace(key, "ssh-ed25519", "ssh-rsa", 1), false, "", ""},
+		{"an end that is there twice", `expiry-time="20990101",expiry-time="20980101" ` + key, false, `restrict,expiry-time="20990101",expiry-time="20980101",command="TEND gate"`, ""},
+		{"another command", `command="/opt/wrapper" ` + key, false, "", ""},
+		{"another command, and no gate", `command="/opt/wrapper" ` + key, true, "", ""},
+		{"read-only that is mistyped", `restrict,command="TEND gate --raed-only" ` + key, false, "", ""},
+		{"a space after a comma", `restrict, from="192.0.2.10" ` + key + " backplane-join", false, "", ""},
+		{"read-only in other letters", `restrict,Command="TEND gate --read-only" ` + key + " backplane-join", false, `restrict,command="TEND gate --read-only"`, ""},
+		{"no gate any more, in other letters", `COMMAND="TEND gate" ` + key, true, "", ""},
+		{"words like the gate's in another option", `environment="command=gate --read-only" ` + key, false, `restrict,command="TEND gate"`, "environment"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -775,15 +823,22 @@ func TestJoinScriptLimitsKey(t *testing.T) {
 			); err != nil {
 				t.Fatal(err)
 			}
-			run := func(steps string) error {
+			run := func(steps string) (string, error) {
 				cmd := exec.Command(sh, "-s", home, tend)
 				cmd.Stdin = strings.NewReader(functions + "\nrunuser() { shift 3; \"$@\"; }\nuser=ops home=$1 tend=$2 tmp=$1\n" + steps)
 				out, err := cmd.CombinedOutput()
 				t.Logf("%s", out)
-				return err
+				return string(out), err
 			}
-			if err := run("find_gate\nadd_key\n"); (err != nil) != (tc.options == "") {
+			out, err := run("read_old_key\nfind_gate\nadd_key\necho \"gone:$lost\"\n")
+			if (err != nil) != (tc.options == "") {
 				t.Fatalf("exit: %v", err)
+			}
+			_, gone, _ := strings.Cut(out, "gone:")
+			names := strings.Fields(gone)
+			slices.Sort(names)
+			if got := strings.Join(names, " "); got != tc.gone {
+				t.Errorf("gone: %q, want %q", got, tc.gone)
 			}
 			want := before
 			if tc.options != "" {
@@ -798,7 +853,7 @@ func TestJoinScriptLimitsKey(t *testing.T) {
 			if tc.options == "" {
 				return
 			}
-			if err := run("restore_key\nforget_old_key\n"); err != nil {
+			if _, err := run("restore_key\nforget_old_key\n"); err != nil {
 				t.Fatal(err)
 			}
 			if got, err := os.ReadFile(file); err != nil || string(got) != before {

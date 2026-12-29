@@ -307,7 +307,7 @@ func TestBuildCopyableSSHCommandOmitsPlanHashWhenInteractive(t *testing.T) {
 	host := store.ManagedHost{Name: "ws", Address: "192.0.2.77", SSHPort: 2222, SSHUser: "user"}
 	hash := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
-	cmdNonInt, err := BuildCopyableSSHCommand(host, "apply", "", hash, false, false)
+	cmdNonInt, err := BuildCopyableSSHCommand(host, "apply", "", hash, false)
 	if err != nil {
 		t.Fatalf("BuildCopyableSSHCommand non-interactive: %v", err)
 	}
@@ -315,20 +315,12 @@ func TestBuildCopyableSSHCommandOmitsPlanHashWhenInteractive(t *testing.T) {
 		t.Fatalf("expected -plan-hash and -p 2222, got %q", cmdNonInt)
 	}
 
-	cmdInt, err := BuildCopyableSSHCommand(host, "apply", "", hash, false, true)
+	cmdInt, err := BuildCopyableSSHCommand(host, "apply", "", hash, true)
 	if err != nil {
 		t.Fatalf("BuildCopyableSSHCommand interactive: %v", err)
 	}
 	if strings.Contains(cmdInt, "-plan-hash") {
 		t.Fatalf("expected -plan-hash omitted when requiresInteractive=true, got %q", cmdInt)
-	}
-
-	// Force flag (-f) must be permitted for apply and rollback (only rejected for on).
-	if cmdForce, err := BuildApplyArgs("apply", "", hash, true); err != nil || !strings.Contains(cmdForce, " -f") {
-		t.Fatalf("expected apply -f allowed, got (%q, %v)", cmdForce, err)
-	}
-	if cmdRbForce, err := BuildPreviewArgs("rollback", "1111111111111111111111111111111111111111", true); err != nil || !strings.Contains(cmdRbForce, " -f ") {
-		t.Fatalf("expected rollback -f allowed, got (%q, %v)", cmdRbForce, err)
 	}
 }
 

@@ -376,7 +376,7 @@ func (c *Coordinator) execTendReboot(ctx context.Context, host store.ManagedHost
 		return
 	}
 	giveUp := time.AfterFunc(c.restart.answer, func() { handle.triggerDetach() })
-	res, runErr := c.dialer.Run(ctx, sshTarget(host), cmd, c.mutOpts(handle))
+	_, res, runErr := c.runTend(ctx, host, cmd, c.mutOpts(handle))
 	giveUp.Stop()
 	handle.setDetach(nil)
 

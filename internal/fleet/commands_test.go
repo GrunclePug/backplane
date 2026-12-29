@@ -43,8 +43,8 @@ func TestRemoteCommands(t *testing.T) {
 			{"off", "some_module"},
 			{"rollback", commit},
 		} {
-			addArgs(BuildPreviewArgs(a.action, a.target, false)) // no page asks for force
-			addArgs(BuildApplyArgs(a.action, a.target, plan, false))
+			addArgs(BuildPreviewArgs(a.action, a.target))
+			addArgs(BuildApplyArgs(a.action, a.target, plan))
 		}
 	}
 	for _, bin := range TendProbeOrderFor("") {

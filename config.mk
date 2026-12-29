@@ -1,5 +1,5 @@
 APP      = backplane
-VERSION = 0.37.0
+VERSION = 0.37.1
 PREFIX  ?= /usr/local
 
 GO       = go

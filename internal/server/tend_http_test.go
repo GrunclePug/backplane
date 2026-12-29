@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -596,4 +597,38 @@ type funcTendDialer struct {
 
 func (d *funcTendDialer) Run(ctx context.Context, target bpssh.Target, cmd string, opts bpssh.ExecOptions) (bpssh.ExecResult, error) {
 	return d.fn(ctx, target, cmd, opts)
+}
+
+// Both requests can only be made by hand.
+func TestFleetRequestsNoPageSends(t *testing.T) {
+	e := newHomeEnv(t, true, nil)
+	host := func(name, tendVersion string) store.ManagedHost {
+		h := e.add(store.ManagedHostWithStatus{
+			Host: store.ManagedHost{Name: name, Address: name + ".example.invalid", SSHPort: 22, SSHUser: "ops", Enabled: true, AllowRemoteApply: true},
+			Snapshot: &store.ManagedHostSnapshot{Reachable: true, ArcusVersion: "0.23.0", TendVersion: tendVersion, StateDir: "/state",
+				DotTracked: true, DotRepoRoot: "/opt/dot", DotBranch: "master", DotCommit: strings.Repeat("1", 40)},
+		})
+		if err := e.st.UpdateManagedHostDotFetch(t.Context(), h.ID, h.ConfigVersion, "master", strings.Repeat("1", 40), strings.Repeat("2", 40), false, "", 1, 0, "", "", time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	with, without := host("with", "0.7.0"), host("without", "")
+	merge := func(h store.ManagedHost) string {
+		return e.post(fmt.Sprintf("/fleet/hosts/%d/merge-plan", h.ID), url.Values{"pinned_sha": {strings.Repeat("2", 40)}})
+	}
+	if out := merge(with); out != "err: conflict: tend updates the dotfiles of with, if its config.toml names them" {
+		t.Errorf("a merge on a machine with tend: %s", out)
+	}
+	if out := merge(without); !strings.HasPrefix(out, "ok: ") {
+		t.Errorf("a merge on a machine without tend: %s", out)
+	}
+
+	if out := e.post(fmt.Sprintf("/fleet/hosts/%d/preview", with.ID), url.Values{"force": {"1"}}); !strings.HasPrefix(out, "ok: ") {
+		t.Errorf("a preview: %s", out)
+	}
+	jobs, err := e.st.ListFleetJobs(t.Context(), with.ID, 10)
+	if err != nil || len(jobs) != 1 || jobs[0].Kind != "preview" || jobs[0].ForceFlag {
+		t.Errorf("jobs of the machine with tend: %+v, %v", jobs, err)
+	}
 }

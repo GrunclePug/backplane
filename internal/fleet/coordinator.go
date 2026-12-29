@@ -425,11 +425,11 @@ func (c *Coordinator) EnqueueRefresh(ctx context.Context, hostID int64, actor st
 }
 
 // EnqueuePreview schedules a read-only `arcus apply|on|off|rollback -n -json` preview.
-func (c *Coordinator) EnqueuePreview(ctx context.Context, hostID int64, actor, action, target string, force bool) (store.FleetJob, error) {
+func (c *Coordinator) EnqueuePreview(ctx context.Context, hostID int64, actor, action, target string) (store.FleetJob, error) {
 	if c.dialer == nil {
 		return store.FleetJob{}, ErrFleetNotConfigured
 	}
-	if err := ValidateActionTarget(action, target, force); err != nil {
+	if err := ValidateActionTarget(action, target); err != nil {
 		return store.FleetJob{}, err
 	}
 	host, err := c.store.GetManagedHost(ctx, hostID)
@@ -452,7 +452,6 @@ func (c *Coordinator) EnqueuePreview(ctx context.Context, hostID int64, actor, a
 		Status:            "queued",
 		Action:            action,
 		TargetRef:         target,
-		ForceFlag:         force,
 		HostConfigVersion: host.ConfigVersion,
 		HostMutationSeq:   host.MutationSeq,
 	})
@@ -530,15 +529,13 @@ func validatePreviewForRemoteApply(host store.ManagedHost, _ store.ManagedHostSn
 	}
 	action := preview.Action
 	targetRef := preview.TargetRef
-	forceFlag := preview.ForceFlag
 	if preview.Kind == "merge_plan" {
 		action = "apply"
 		targetRef = ""
-		forceFlag = false
 	} else if action == "" {
 		action = "apply"
 	}
-	if _, err := BuildApplyArgs(action, targetRef, preview.ResultPlanHash, forceFlag); err != nil {
+	if _, err := BuildApplyArgs(action, targetRef, preview.ResultPlanHash); err != nil {
 		return fmt.Errorf("%w: %v", store.ErrConflict, err)
 	}
 	return nil
@@ -802,10 +799,21 @@ func (c *Coordinator) mutOpts(h *runningHandle) bpssh.ExecOptions {
 }
 
 // runArcus runs arcus on a host and returns the path it was at: lastBin, where the last check found
-// it, or the other one when it isn't there. The path is empty when arcus isn't installed. Where the
-// shell finds no arcus nothing has run, so a change can go on to the other path too.
+// it, or the other one when it isn't there. The path is empty when arcus isn't installed.
 func (c *Coordinator) runArcus(ctx context.Context, host store.ManagedHost, lastBin, args string, opts bpssh.ExecOptions) (bin string, res bpssh.ExecResult, err error) {
-	for _, bin := range ArcusProbeOrderFor(lastBin) {
+	return c.runAtEither(ctx, host, ArcusProbeOrderFor(lastBin), args, opts)
+}
+
+// runTend is the same for a command that starts with the path of tend.
+func (c *Coordinator) runTend(ctx context.Context, host store.ManagedHost, cmd string, opts bpssh.ExecOptions) (bin string, res bpssh.ExecResult, err error) {
+	lastBin, args, _ := strings.Cut(cmd, " ")
+	return c.runAtEither(ctx, host, TendProbeOrderFor(lastBin), args, opts)
+}
+
+// runAtEither tries the second path only where the shell finds no program at the first one. Nothing
+// has run then, so a change can't happen twice.
+func (c *Coordinator) runAtEither(ctx context.Context, host store.ManagedHost, bins [2]string, args string, opts bpssh.ExecOptions) (bin string, res bpssh.ExecResult, err error) {
+	for _, bin := range bins {
 		res, err = c.dialer.Run(ctx, sshTarget(host), bin+" "+args, opts)
 		if !isNotInstalledErr(res, err) {
 			return bin, res, err
@@ -827,7 +835,7 @@ func (c *Coordinator) execStatus(ctx context.Context, host store.ManagedHost, jo
 		StderrLog:      CapJobLog(res.Stderr),
 	}
 	switch {
-	case err != nil && ctx.Err() != nil:
+	case ctx.Err() != nil: // also after arcus has answered, because tend hasn't then
 		comp.Status, comp.ErrorText = "cancelled", "cancelled"
 	case err != nil:
 		comp.Status, comp.ErrorText = "failed", formatSSHError(err, res)
@@ -1022,7 +1030,7 @@ func (c *Coordinator) execPreview(ctx context.Context, host store.ManagedHost, j
 	if action == "" {
 		action = "apply"
 	}
-	args, err := BuildPreviewArgs(action, job.TargetRef, job.ForceFlag)
+	args, err := BuildPreviewArgs(action, job.TargetRef)
 	if err != nil {
 		_ = c.store.CompleteFleetJob(context.Background(), job.ID, store.FleetJobCompletion{
 			Status:    "failed",
@@ -1153,7 +1161,7 @@ func (c *Coordinator) execMergePlan(ctx context.Context, host store.ManagedHost,
 	}
 
 	// Merge succeeded and flock is released! Now run `arcus apply -n -json` and verify dot commit == pinnedSHA.
-	planArgs, _ := BuildPreviewArgs("apply", "", false)
+	planArgs, _ := BuildPreviewArgs("apply", "")
 	_, planRes, planErr := c.runArcus(ctx, host, snap.ArcusBin, planArgs, c.readOpts())
 	if planErr != nil || planRes.StdoutTruncated {
 		errText := "dot merged to " + shortSHA(pinnedSHA) + ", but apply preview failed: " + formatSSHError(planErr, planRes)
@@ -1216,7 +1224,7 @@ func (c *Coordinator) execApply(ctx context.Context, host store.ManagedHost, job
 	if action == "" {
 		action = job.Kind
 	}
-	args, err := BuildApplyArgs(action, job.TargetRef, job.ExpectedPlanHash, job.ForceFlag)
+	args, err := BuildApplyArgs(action, job.TargetRef, job.ExpectedPlanHash)
 	if err != nil {
 		c.completeJobDurable(job.ID, host.ID, true, store.FleetJobCompletion{
 			Status:    "failed",
