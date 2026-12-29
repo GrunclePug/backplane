@@ -15,6 +15,7 @@ export PATH LC_ALL=C
 
 key='@PUBLIC_KEY@'
 key_mark='backplane-join'
+is_ours='index($0, key) || $NF ~ "^" mark "\r?$"' # for awk: a line with this key, or with the one from last time
 account_mark='Made by the Backplane join script'
 sudoers=/etc/sudoers.d/zz-backplane # the last file wins in sudo
 tend_url=https://github.com/grunclepug/tend/releases/download/v0.6.3/tend-linux-amd64
@@ -158,16 +159,17 @@ rules() {
 # stays that way, and one that was limited never gets a shell back.
 find_gate() {
 	options=restrict
-	runuser -u "$user" -- grep -sF -e "${key#* }" -e " $key_mark" "$home/.ssh/authorized_keys" >"$tmp/old_key" || true
+	old=$(runuser -u "$user" -- awk -v key="${key#* }" -v mark="$key_mark" "$is_ours" "$home/.ssh/authorized_keys" 2>/dev/null) || true
 	if runuser -u "$user" -- env SSH_ORIGINAL_COMMAND=true "$tend" gate >/dev/null 2>&1; then
 		gate="$tend gate"
-		! grep -q 'tend gate --read-only"' "$tmp/old_key" || gate="$gate --read-only"
+		case $old in *command=*gate*--read-only*) gate="$gate --read-only" ;; esac
 		options="restrict,command=\"$gate\""
-	elif grep -q 'tend gate' "$tmp/old_key"; then
-		die "Backplane's key can only start 'tend gate' here, but this tend has none. Update tend first, or remove the line with that key from $home/.ssh/authorized_keys to give it a shell again."
-	else
-		echo "This tend can't limit Backplane's key, which can run any command as $user. Use Connect again when there is a newer tend."
+		return
 	fi
+	case $old in
+	*command=*gate*) die "Backplane's key can only start 'tend gate' here, but this tend has none. Update tend first, or remove the line with that key from $home/.ssh/authorized_keys to give it a shell again." ;;
+	esac
+	echo "This tend can't limit Backplane's key, which can run any command as $user. Use Connect again when there is a newer tend."
 }
 
 # add_key runs as the account. It replaces the line from last time and any other one with this key.
@@ -182,10 +184,10 @@ add_key() {
 		ln "$file" "$file.before-join"
 		new=$(mktemp "$file.XXXXXX")
 		trap "rm -f \"\$new\"" EXIT
-		awk -v key="${2#* }" -v mark="$3" "\$NF != mark && !index(\$0, key)" "$file" >"$new"
+		awk -v key="${2#* }" -v mark="$3" "!($5)" "$file" >"$new"
 		echo "$4 $2 $3" >>"$new"
 		mv -f "$new" "$file"
-	' sh "$home" "$key" "$key_mark" "$options"
+	' sh "$home" "$key" "$key_mark" "$options" "$is_ours"
 }
 
 restore_key() {

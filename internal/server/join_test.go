@@ -666,8 +666,10 @@ func TestJoinScriptLimitsKey(t *testing.T) {
 		{"added by hand, with CRLF", key + "\r", false, `restrict,command="TEND gate"`},
 		{"read-only", `restrict,command="TEND gate --read-only" ` + key + " backplane-join", false, `restrict,command="TEND gate --read-only"`},
 		{"read-only, and Backplane has a new key", `restrict,command="TEND gate --read-only" ssh-ed25519 AAAAold backplane-join`, false, `restrict,command="TEND gate --read-only"`},
+		{"read-only, written by hand with other spaces and CRLF", "command=\"TEND  gate   --read-only\",restrict ssh-ed25519 AAAAold\tbackplane-join\r", false, `restrict,command="TEND gate --read-only"`},
 		{"no gate", "restrict " + key + " backplane-join", true, "restrict"},
 		{"no gate any more", `restrict,command="TEND gate" ` + key + " backplane-join", true, ""},
+		{"no gate any more, written by hand with other spaces", "command=\"TEND  gate\",restrict\t" + key, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
