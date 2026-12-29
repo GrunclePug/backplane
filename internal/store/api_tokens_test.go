@@ -88,8 +88,16 @@ func TestAPITokenLife(t *testing.T) {
 
 // The jobs of a user with such a name would pass for those of a token, which are soon deleted.
 func TestUsernameIsNoToken(t *testing.T) {
-	if _, err := openTestStore(t).CreateInitialUser(t.Context(), "api:me", tokenTestPassword); err == nil {
-		t.Error("a user can be named like a token")
+	st := openTestStore(t)
+	if _, err := st.CreateInitialUser(t.Context(), "api:me", tokenTestPassword); err == nil || errors.Is(err, ErrSetupComplete) {
+		t.Errorf("a user named like a token: %v", err)
+	}
+	// Backplane tries the name in its environment at every start, and has to start with an old one too.
+	if _, err := st.CreateInitialUser(t.Context(), "admin", tokenTestPassword); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateInitialUser(t.Context(), "api:me", tokenTestPassword); !errors.Is(err, ErrSetupComplete) {
+		t.Errorf("the same name after the setup: %v", err)
 	}
 }
 
